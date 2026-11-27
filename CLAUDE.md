@@ -6,7 +6,7 @@ New session? `README.md` is the user manual and the record of what has been test
 ## What this is
 
 Scripts that send **unshielded** NIGHT (or another unshielded token) from a wallet whose seed lives only on an **offline "cold" machine**. An **online "hot"
-machine** syncs, pays the fee and submits. Midnight wallet SDK **2.0.0** (ledger 9), TypeScript, Node 22, ES modules.
+machine** syncs, pays the fee and submits. Midnight wallet SDK **2.0.1** (ledger 9, `ledger-v9` 1.0.2; 2.0.0 until 2026-11-26), TypeScript, Node 22, ES modules.
 
 Flow: the hot machine watches the cold address with its **public key only** (`hot-watch`) and writes a snapshot of its coins. The cold machine restores it, builds,
 signs and finalizes the transfer **itself, offline** (`payFees: false`) and writes `tx.hex` (`cold-transfer`). A separate **sponsor wallet** adds DUST and submits

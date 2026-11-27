@@ -5,7 +5,8 @@ The hot machine syncs, pays the fee with a separate sponsor wallet, and submits.
 
 **Status (11 November 2026): working on Preprod with wallet SDK 2.0.0 (ledger 9). Full end-to-end flow verified.**
 Preprod moved from ledger 8 to ledger 9 on 9 November 2026; wallet SDK 1.x can no longer transact there.
-The code targets wallet SDK 2.0.0 (see `MIGRATION-LEDGER9.md`). The full transfer flow has been verified
+The code targets wallet SDK 2.0.1 (ledger-v9 1.0.2) since 26 November 2026, and wallet SDK 2.0.0 before (see
+`MIGRATION-LEDGER9.md`); the results below are on 2.0.0 unless a test says otherwise (T49). The full transfer flow has been verified
 end to end on Preprod: `hot-watch` → `cold-transfer` → `sponsor-submit` → submit, with QR transfer on
 both directions (see section 4). `cold-public.json` and the snapshot changed format with the upgrade; the
 cold machine refuses a snapshot from before the ledger 9 era. SDK 1.2.0 results are retained in the test table.
@@ -266,6 +267,7 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T46 *new* | `sponsor-submit` checks the proof server (`GET /version`) before the sync and before `SUBMIT`; an unreachable one stops it with `tx.hex` kept | Check logic passed (`npm test`); against the real servers the unset local default fails and the LAN proof server answers 9.0.2. On Preprod (26 Nov 2026) a real run printed "Proof server: reachable (version 9.0.2)" and went on. The stop on Preprod: **not yet run** |
 | T47 *new* | `receiver.html` outlines the frame it read last and says how many frames until the next missing one | Passed in headless Chromium with pasted frames (26 Nov 2026). With a camera: **not yet run** |
 | T48 *new* | The cold-crossing merge (`MERGE-PLAN.md` phase 1) changes no flow: same scripts in `dist/`, same bundle, cold code reaches for no network | Passed (26 Nov 2026), on Node 22.23.4: every suite; the `dist/` JavaScript identical apart from three import lines; the cold page's SHA-256 unchanged; the bundle from `packages/cold/bundle/` installs the same 119 packages as before the merge; `cold-export-public` and `cold-shielded-transfer --address` under `unshare -rn`; `tests/boundary.test.ts`. The wnight CLI ran `wallets` on Preprod from `packages/wnight-cli`. A cold transfer from a rebuilt bundle: **not yet run** |
+| T49 *new* | Wallet SDK 2.0.1, prover client 2.0.1, ledger-v9 1.0.2, effect 3.22.5 (`MERGE-PLAN.md` phase 2): one Preprod unshielded transfer and one shielded transfer from a rebuilt bundle | Every suite passed on Node 22.23.4 (26 Nov 2026); `prover-keys/` still match; section 5's offline checks passed; new cold page SHA-256 `dc867873…`. On Preprod: **not yet run** |
 
 **How the new tests are run**
 
