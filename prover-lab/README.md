@@ -32,7 +32,7 @@ Key files are accepted by **hash**, not name: only files whose SHA-256 matches `
 | 2026-11-25 | Node 22, Linux laptop, 8 logical CPUs | 49–60 s (3 runs) | 65–222 ms | RSS ~455 MiB | `prover-lab:node` |
 | 2026-11-25 | Headless Chromium 158, same machine, `file://` page | 59.6 s | 257 ms | WebAssembly 223 MiB, JS heap 61 MiB | `test:prover-lab`, no network requests |
 | 2026-11-25 | Node 26, same laptop, **full shielded transfer on Preprod** (wnight project, `npm run wasm-transfer`) | 249 s for 1 spend + 2 outputs + 1 DUST spend (parallel workers) | accepted on chain: block 3,578,130, SUCCESS | not measured | Real wNIGHT coin; SDK `provers: { v9: { kind: 'wasm' } }`; 18.5 KB transaction |
-| | Tails, real offline machine | not yet run | | | |
+| 2026-11-28 | Tails 5.12 (2023-04-18), Tor Browser (Firefox 102), Intel i5-2467M 1.6 GHz, 2 logical CPUs, 3.2 GiB RAM, `file://` page | 112.4 s | 367 ms | WebAssembly 223 MiB | Security level Standard. At the higher levels the WebAssembly does not load. 5,323-byte transaction. Offline: Tails Offline Mode, no physical network interface (`ip a` showed only `lo` and Tails' internal `veth-*` links). The page's `online: true` is `navigator.onLine`, which those internal links set. The page blocks all requests anyway (`connect-src 'none'`) |
 
 Also checked once (ad hoc, not in the repo): flipping single bytes of a proven transaction made the ledger reject every
 one that still parsed (397 of 397) with `Invalid proof -- while verifying Zswap proof`, so "verified" is a real check.
