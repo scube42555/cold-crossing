@@ -27,7 +27,7 @@ git config tag.gpgsign true
 The pre-commit hook (`.githooks/pre-commit`) blocks these, and `.gitignore` keeps them out of `git status`:
 
 - Recovery phrases, seeds, passphrases, secret keys and Blockfrost tokens, in any file.
-- `.env` and `.env.*` (except `.env.example`), `wallet-state-*.json`, `*.snapshot.json`, `tx.hex`, `cold-public.json`.
+- `.env` and `.env.*` (except `.env.example`), `.wallet-state/` (and the older `wallet-state-*.json`), `*.snapshot.json`, `tx.hex`, `cold-public.json`.
 - QR transfer files (`*.mqr`, `received-*`, `*-qr.html`) and cold bundle material (`cold-bundle*`, `*.tar.gz`, `pylibs/`, `wheels/`).
 
 The hook is a safety net, not a scanner you can rely on. It reports the file and line and never the value. A harmless false

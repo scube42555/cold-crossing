@@ -1,9 +1,17 @@
 # wNIGHT — shielded 1:1 wrapper for tNIGHT (Midnight Preprod, test only)
 
 > **Moved into cold-crossing (2026-11-26).** This was the wnight repository. The contract is now `packages/contract`
-> and this CLI is `packages/wnight-cli`. Run the commands below **in this folder**: `.env`, `.wallet-state/`,
-> `.deployment.json` and `midnight-level-db/` live here, as they did in the old wnight folder. From the repository root
-> the same scripts are `npm run wnight:<script> -- <args>` (for example `npm run wnight:wallets -- B`).
+> and this CLI is `packages/wnight-cli`. Run the commands below **in this folder**: `.env`, `.deployment.json` and
+> `midnight-level-db/` live here, as they did in the old wnight folder. From the repository root the same scripts are
+> `npm run wnight:<script> -- <args>` (for example `npm run wnight:wallets -- B`).
+>
+> **Since phase 3 (`../../MERGE-PLAN.md`) the CLI runs on cold-crossing's hot wallet layer** (`packages/hot/src/wallet.ts`):
+> one sync, one saved state, one endpoint config. Each script first compiles the repository root (`tsc -b ../..`, quick
+> when nothing changed), because it imports the compiled `dist/`. Saved wallet states now live in the **repository root's**
+> `.wallet-state/`, as `<network>-<address>.json`, shared with the sponsor scripts. The first run of each wallet moves its
+> old `.wallet-state/<network>-<seed hash>.json` from this folder there. Settings that changed: `MIDNIGHT_PROOF_SERVER`
+> still works (`PROOF_SERVER_URL` is the new name), `MIDNIGHT_WALLET_STATE=off` is gone, and the DUST fork search is
+> `DUST_FORK_SEARCH` / `DUST_FORK_PROBE_TIMEOUT_MS` (the root README, section 8).
 
 Lock unshielded tNIGHT in a Compact contract, get the same amount of a shielded
 token (wNIGHT), move it privately between wallets, and redeem it back to tNIGHT.
@@ -18,16 +26,16 @@ Never put a seed that holds Mainnet funds in `.env`.
 |---|---|
 | Compact toolchain (`compact compile +0.36.1`) | 0.36.1, `language_version 0.28` |
 | Compact runtime / Compact JS | 0.21.0 / 3.0.2 |
-| Midnight.js, testkit-js | 5.0.1 |
+| Midnight.js | 5.0.1 |
 | Wallet SDK (`@midnightntwrk/wallet-sdk`) | 2.0.1 |
 | Proof server (`compose.yml`) | 9.0.2 |
 
 The official token tutorials still show ledger 8 versions (compactc 0.31.1,
 Midnight.js 4.1.1, wallet SDK 1.2.0), which Preprod no longer accepts. This
 project follows the ledger 9 `midnight-examples` repo instead
-(`examples/private-tip-jar`, `examples/private-party`). `src/wallet.ts`,
-`src/config.ts`, `../contract/src/test/sim.ts` and `../contract/src/test/coins.ts`
-are copied from it (Apache-2.0).
+(`examples/private-tip-jar`, `examples/private-party`). `src/wallet.ts` (now only
+its Midnight.js wallet provider), `../contract/src/test/sim.ts` and
+`../contract/src/test/coins.ts` are copied from it (Apache-2.0).
 
 ## Layout
 
@@ -36,6 +44,7 @@ are copied from it (Apache-2.0).
 ../contract/src/index.ts                CompiledContract wrapper for Midnight.js
 ../contract/src/test/wnight.sim.test.ts in-memory simulator tests
 src/wallets.ts                   wallets A/B from .env, DUST, Preprod guard
+src/wallet.ts                    the Midnight.js wallet provider, on the hot wallet layer
 src/{deploy,deposit,transfer,redeem}.ts
 ```
 
@@ -63,8 +72,8 @@ npm test
 
 Amounts are tNIGHT; the contract works in STAR (1 tNIGHT = 10^6 STAR).
 
-**Sync ahead.** Each script syncs only its own wallet, and saves it to
-`.wallet-state/`. When a script starts and the *other* wallet has never been
+**Sync ahead.** Each script syncs only its own wallet, and saves it to the
+repository root's `.wallet-state/`. When a script starts and the *other* wallet has never been
 synced here (or not for over a day), it says so up front, so that the slow sync
 can run now instead of at the step that needs it: run
 `npm run wallets -- B` (or `-- A`) in a second terminal. That is safe while
