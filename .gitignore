@@ -10,6 +10,7 @@ dist-types
 .env.*
 !.env.example
 wallet-state-*.json
+.wallet-state/
 *.snapshot.json
 tx.hex
 cold-public.json
@@ -19,7 +20,8 @@ received-*
 *.feed.json
 cold-shielded-txs.txt
 
-# Public chain data cached by src/dustfork.ts (where ledger 9 starts on the DUST timeline): rebuilt on demand
+# Public chain data cached by packages/hot/src/dustfork.ts (where ledger 9 starts on the DUST timeline), now in
+# .wallet-state/; older copies in the working folder: rebuilt on demand
 dust-fork-*.json
 
 # Cold bundle material: built per machine, large, and not source

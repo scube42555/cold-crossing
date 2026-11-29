@@ -184,6 +184,23 @@ class ServerTest(unittest.TestCase):
         self.assertIsInstance(states[0]["mtime"], int)
         self.assertNotIn(MARKER.encode(), raw)  # the file is never opened
 
+    def test_saved_sponsor_states_in_the_state_folder_are_listed_once(self):
+        state_dir = os.path.join(self.dir, ".wallet-state")
+        os.mkdir(state_dir)
+        with open(os.path.join(state_dir, "preprod-%s.json" % SPONSOR_ADDRESS), "w") as f:
+            f.write(MARKER)
+        old = os.path.join(self.dir, "wallet-state-%s.json" % SPONSOR_ADDRESS)
+        with open(old, "w") as f:
+            f.write(MARKER)
+        os.utime(old, (1_000_000, 1_000_000))
+        with open(os.path.join(state_dir, "dust-fork-preprod-example.json"), "w") as f:
+            f.write("{}")
+        res, raw = self.request("POST", "/api/state", {})
+        states = json.loads(raw)["sponsorStates"]
+        self.assertEqual([s["address"] for s in states], [SPONSOR_ADDRESS])
+        self.assertGreater(states[0]["mtime"], 1_000_000)  # the newer file's age
+        self.assertNotIn(MARKER.encode(), raw)
+
     def test_put_checks_and_writes_private_files(self):
         self.api("put", {"name": "cold-public.json", "text": json.dumps(dict(PUBLIC, network="preview"))}, expect=400)
         self.api("put", {"name": "tx.hex", "text": "not hex"}, expect=400)

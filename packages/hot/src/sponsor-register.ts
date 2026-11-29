@@ -6,20 +6,20 @@ import * as Rx from 'rxjs';
 import { NIGHT } from './txinfo.js';
 import { beep } from './beep.js';
 import { deriveAndWipe, readSeed } from './keys.js';
-import { buildWallet, describePhase, loadWalletState, onLedger9, saveWalletState, submitWithRetry, syncAndSave, walletStateFile } from './wallet.js';
+import { buildWallet, describePhase, loadWalletState, onLedger9, saveWalletState, submitWithRetry, syncAndSave, walletStateRef } from './wallet.js';
 
 checkColdPublicNetwork(NETWORK);
 console.log(`Network: ${NETWORK}`);
 
 const keys = deriveAndWipe(readSeed('SPONSOR'));
 const { unshieldedKeystore } = keys;
-const stateFile = walletStateFile(keys);
+const stateRef = walletStateRef(keys);
 
-const saved = await loadWalletState(stateFile);
-const wallet = await buildWallet(keys, saved);
+const saved = await loadWalletState(stateRef);
+const wallet = await buildWallet(keys, saved?.state);
 console.log(`Sponsor address: ${unshieldedKeystore.getBech32Address()}`);
 // Progress is printed and saved as it goes; the synced state is kept even if a later step fails.
-let state = await syncAndSave(wallet, stateFile);
+let state = await syncAndSave(wallet, stateRef);
 const nightStar = state.unshielded.balances[NIGHT] ?? 0n;
 console.log(`NIGHT (STAR):    ${nightStar}`);
 if (!saved) beep(3); // alert that the long first sync is done
@@ -55,6 +55,6 @@ state = await Rx.firstValueFrom(
 );
 console.log(`DUST (SPECK): ${state.dust.balance(new Date())}`);
 
-await saveWalletState(wallet, stateFile);
+await saveWalletState(wallet, stateRef);
 await wallet.stop();
 process.exit(0);

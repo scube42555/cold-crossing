@@ -44,7 +44,9 @@ MAX_SNAPSHOT = 4 * 1024 * 1024  # the same limit the QR tools use
 MAX_LOG = 2_000_000
 PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question
 
-STATE_RE = re.compile(r"wallet-state-(mn_addr_[a-z]+1[02-9ac-hj-np-z]{20,120})\.json")  # a sponsor's saved sync state
+# A saved sync state: "<network>-<address>.json" in .wallet-state/ (packages/hot/src/walletstate.ts), or the older
+# "wallet-state-<address>.json" in the folder itself.
+STATE_RE = re.compile(r"(?:wallet-state-|[a-z]+-)(mn_addr(?:_[a-z]+)?1[02-9ac-hj-np-z]{20,120})\.json")
 ADDRESS_RE = re.compile(r"mn_addr(_[a-z]+)?1[02-9ac-hj-np-z]{20,120}")
 HEX_RE = re.compile(r"(?:[0-9a-f]{2})+")
 KEY_HEX_RE = re.compile(r"[0-9a-f]{64}")
@@ -197,13 +199,22 @@ class Hot:
         return {"size": st.st_size, "mtime": int(st.st_mtime)}
 
     def sponsor_states(self):
-        """The saved wallet states in the folder: address (public, from the file name) and age only. Never opened."""
-        out = []
-        for n in sorted(os.listdir(self.dir)):
-            m = STATE_RE.fullmatch(n)
-            if m and os.path.isfile(self.path(n)):
-                out.append({"address": m.group(1), "mtime": int(os.stat(self.path(n)).st_mtime)})
-        return out
+        """The saved wallet states: address (public, from the file name) and age only, newest first, each address once.
+        Looked for in the state folder (MIDNIGHT_WALLET_STATE_DIR, default .wallet-state/) and in the folder itself.
+        Never opened."""
+        state_dir = os.environ.get("MIDNIGHT_WALLET_STATE_DIR", "").strip() or os.path.join(self.dir, ".wallet-state")
+        found = {}
+        for d in (state_dir, self.dir):
+            if not os.path.isdir(d):
+                continue
+            for n in sorted(os.listdir(d)):
+                m = STATE_RE.fullmatch(n)
+                p = os.path.join(d, n)
+                if m and os.path.isfile(p):
+                    mtime = int(os.stat(p).st_mtime)
+                    if mtime > found.get(m.group(1), -1):
+                        found[m.group(1)] = mtime
+        return [{"address": a, "mtime": t} for a, t in sorted(found.items(), key=lambda x: -x[1])]
 
     def sha_of(self, name):
         with open(self.path(name), "rb") as f:
