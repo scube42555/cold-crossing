@@ -25,6 +25,8 @@ import { deriveAndWipe, readSeed } from './keys.js';
 import { fromHex } from './hex.js';
 import { beep } from './beep.js';
 import { describePlan, declaredDustFee, formatDust, readTransaction, type TxDetails } from './txinfo.js';
+import { type CallInfo, describeContractPlan, readCalls } from './contractplan.js';
+import { WNIGHT_PINS } from './wnightpins.js';
 import { inspectSnapshot, type SnapshotInfo } from './snapshot.js';
 import { elapsed, localStamp } from './timefmt.js';
 import { buildWallet, describePhase, loadWalletState, onLedger9, saveWalletState, submitWithRetry, syncAndSave, walletStateRef } from './wallet.js';
@@ -129,14 +131,17 @@ const expiredMessage = (expires: Date): string[] => [
 // If the contents cannot be read, say so and carry on: the cold machine already showed you what it signed.
 // details is kept in scope so the TTL can be checked again after the sync (tx.hex may expire during a long sync).
 let details: TxDetails | undefined;
+let calls: CallInfo[] = [];
 try {
   details = readTransaction(decodeFinalized(bytes) as never, {
     addressOfKey: (key) => ledgerV9.addressFromKey(key as never), // the key is the decoded transaction's own SignatureVerifyingKey
     bech32: (addressHex) =>
       UnshieldedAddress.codec.encode(NETWORK_ID, new UnshieldedAddress(Buffer.from(addressHex, 'hex'))).asString(),
   });
+  calls = readCalls(decodeFinalized(bytes) as never);
   console.log('');
-  for (const line of describePlan(details, snapshot)) console.log(line);
+  const plan = calls.length > 0 ? describeContractPlan(details, calls, shielded, WNIGHT_PINS.contracts[NETWORK], snapshot) : describePlan(details, snapshot);
+  for (const line of plan) console.log(line);
   console.log('');
   if (details.expires && details.expires.getTime() <= Date.now()) {
     expiredMessage(details.expires).forEach((l) => console.error(l));
@@ -352,9 +357,13 @@ if (dryRun) {
 } else {
   const txId = await submitWithRetry(wallet, finalized);
   console.log(`Submitted transaction ${txId}`);
-  if (shielded.spends > 0) {
-    appendFileSync(coldTxList, `# ${new Date().toISOString()} cold shielded spend (sponsor-submit)\n${txId}\n`, { mode: 0o600 });
-    console.log(`Added it to ${coldTxList}: hot-zswap-feed includes it next time, so the cold wallet sees its change.`);
+  // A cold shielded spend leaves change for the cold wallet, and a cold wnight deposit mints its new wNIGHT: either way the
+  // next zswap feed must include this transaction.
+  const deposit = calls.some((c) => c.entryPoint === 'deposit') && shielded.outputs > 0;
+  if (shielded.spends > 0 || deposit) {
+    const what = deposit ? 'cold wnight deposit' : calls.length > 0 ? 'cold wnight redeem' : 'cold shielded spend';
+    appendFileSync(coldTxList, `# ${new Date().toISOString()} ${what} (sponsor-submit)\n${txId}\n`, { mode: 0o600 });
+    console.log(`Added it to ${coldTxList}: hot-zswap-feed includes it next time, so the cold wallet sees its ${deposit ? 'new wNIGHT' : 'change'}.`);
   }
 }
 
