@@ -63,14 +63,29 @@ How often this happens: only the owner's wallets call this deployment. A stale f
 (4 or 15 minutes on the cold machine), never funds. The same rule as the zswap feed applies: build the feed, prove and
 submit within one sitting. A contract with other users would need retries.
 
-### 4. Does `sponsor-submit` balance it with DUST only? Not yet answered
+### 4. Does `sponsor-submit` balance it with DUST only? Yes for deposit (Preprod, 30 Nov 2026); redeem to come
 
-This needs Preprod. Offline, the shape is known:
-- **Deposit:** the cold machine must add its own NIGHT inputs (and change) to the guaranteed unshielded offer and sign
-  them. That is the `cold-transfer` step, against the contract's `unshielded inputs 1` effect. The sponsor then adds
-  only DUST.
-- **Redeem:** the cold machine must add its own wNIGHT spend and change output (the `cold-shielded-transfer` step).
+`cold-deposit.ts` (offline under `unshare -rn`, wallet A as the cold wallet) built deposit(1 NIGHT) from a
+`hot-contract-feed.ts` feed, proved it in 2 min 57 s, let the wallet SDK add and sign one NIGHT input (4839 in, 4838
+change) from the `hot-watch` snapshot with `tokenKindsToBalance: ['unshielded']` (its proving stub was not called), and
+wrote a 12,241-byte `tx.hex`. `sponsor-submit` added DUST only, as for any cold transaction, and submitted
+`0005d8518c6a…cb410b` (fee 0.878 DUST). Afterwards the wnight CLI showed wallet A at 14896 tNIGHT (from 14897) and 40
+wNIGHT (from 39): the SDK wallet found the minted coin by its normal sync, which confirms answer 2 on chain.
 
-Proposed check (owner's terminal; throwaway wallet funded with a little tNIGHT and wNIGHT): a prototype builds, proves
-and signs one deposit and one redeem from a contract state feed, then `sponsor-submit` submits them. This is most of
-phase 5's `cold-deposit` and `cold-redeem`.
+**One fix was needed in `sponsor-submit`.** The wallet SDK's `validateTransaction` checks against `LedgerState.blank`,
+which holds no contracts, so it refuses every contract call: `call to non-existant contract`. The first try stopped
+there, before any fee. `sponsor-submit` now runs the ledger's own `wellFormed` for a transaction with contract actions,
+with signatures and zswap proofs verified and the contract proof left to the node (`verifyContractProofs = false`), with
+the block's real parameters for the final check. Transactions without contract actions go through the SDK as before.
+
+**Found for phase 5:**
+- `sponsor-submit`'s plan shows the NIGHT locked in the contract as an imbalance ("inputs and outputs of NIGHT differ by
+  1000000") and its "After" line ignores it. It should name the call and the amount the contract receives.
+- `sponsor-submit` appends a transaction to `cold-shielded-txs.txt` only when it spends shielded coins. A cold deposit
+  must be appended too, or `hot-zswap-feed` will not show the cold wallet its new wNIGHT.
+- The feed is not yet checked against the chain on the cold side, and the contract's key files are read by name. Both
+  should be pinned as the zswap feed and `prover-keys/` are.
+
+**Still to run:** a cold redeem. The cold side spends its own wNIGHT (the `cold-shielded-transfer` step: a coin from the
+zswap feed, its spend and change) together with Midnight.js's redeem call, so it needs both feeds. About 15 minutes of
+proving on the Tails laptop.
