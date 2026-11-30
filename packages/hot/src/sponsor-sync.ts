@@ -6,13 +6,12 @@
 // Ctrl-C saves what is synced so far; the next run (this or sponsor-submit) resumes from it.
 import { NETWORK, NETWORK_ID } from './config.js';
 import { checkColdPublicNetwork } from './crosscheck.js';
-import { statSync } from 'node:fs';
 import { DustAddress } from '@midnightntwrk/wallet-sdk';
 import { beep } from './beep.js';
 import { deriveAndWipe, readSeed } from './keys.js';
 import { formatDust, NIGHT } from './txinfo.js';
 import { elapsed, localStamp } from './timefmt.js';
-import { buildWallet, describePhase, loadWalletState, onLedger9, syncAndSave, walletStateFile } from './wallet.js';
+import { buildWallet, describePhase, loadWalletState, onLedger9, syncAndSave, walletStateRef } from './wallet.js';
 
 const startedAt = new Date();
 console.log(`Started:  ${localStamp(startedAt)}`);
@@ -21,15 +20,15 @@ console.log(`Network:  ${NETWORK}`);
 
 const keys = deriveAndWipe(readSeed('SPONSOR'));
 console.log(`Sponsor:  ${keys.unshieldedKeystore.getBech32Address().asString()}`);
-const stateFile = walletStateFile(keys);
-const saved = await loadWalletState(stateFile);
+const stateRef = walletStateRef(keys);
+const saved = await loadWalletState(stateRef);
 console.log(
   saved
-    ? `Resuming from ${stateFile} (last saved ${localStamp(statSync(stateFile).mtime)}).`
-    : `No saved state (${stateFile}): first sync. It can take hours; progress is saved every few minutes.`,
+    ? `Resuming from ${saved.from} (last saved ${localStamp(saved.savedAt)}).`
+    : `No saved state (${stateRef.file}): first sync. It can take hours; progress is saved every few minutes.`,
 );
-const wallet = await buildWallet(keys, saved);
-const state = await syncAndSave(wallet, stateFile);
+const wallet = await buildWallet(keys, saved?.state);
+const state = await syncAndSave(wallet, stateRef);
 if (!saved) beep(3); // the long first sync is done
 
 const dust = state.dust.balance(new Date());

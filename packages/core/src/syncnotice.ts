@@ -1,13 +1,23 @@
 // The "sync the sponsor early" notice, printed by the first step of each flow (src/syncprogress.ts decides what it says).
-import { readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { STATE_FILE_RE, sponsorNotice } from './syncprogress.js';
 
-/** Hot machine: look at the saved sponsor states in this folder (file names and ages only; nothing is read or decrypted). */
+/** The saved states in `dir` (names and ages only). */
+const statesIn = (dir: string) =>
+  existsSync(dir)
+    ? readdirSync(dir)
+        .filter((n) => STATE_FILE_RE.test(n))
+        .map((name) => ({ name, mtimeMs: statSync(resolve(dir, name)).mtimeMs }))
+    : [];
+
+/**
+ * Hot machine: look at the saved sponsor states (file names and ages only; nothing is read or decrypted): in the state
+ * folder (MIDNIGHT_WALLET_STATE_DIR, default `.wallet-state/` here) and, under their older names, in this folder.
+ */
 export const printSponsorNotice = (dir = '.'): void => {
-  const files = readdirSync(dir)
-    .filter((n) => STATE_FILE_RE.test(n))
-    .map((name) => ({ name, mtimeMs: statSync(resolve(dir, name)).mtimeMs }));
+  const stateDir = process.env.MIDNIGHT_WALLET_STATE_DIR?.trim() || resolve(dir, '.wallet-state');
+  const files = [...statesIn(stateDir), ...statesIn(dir)];
   const { level, lines } = sponsorNotice(files, Date.now(), resolve(dir));
   const out = level === 'warn' ? console.warn : console.log;
   out('');

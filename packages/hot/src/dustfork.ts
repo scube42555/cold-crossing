@@ -9,7 +9,10 @@
 // over the same subscription, then checked: the event at `cursor` is below the boundary and the next one is at or above it.
 //
 // Public chain data only. The indexer URL can carry the Blockfrost token: it is never printed (src/redact.ts also scrubs it).
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { indexerQuery } from './indexer.js';
+import { stateDir } from './walletstate.js';
 
 /** Ledger 9 boundary as a protocol version (V9NativeForkVersion). */
 export const V9_BOUNDARY = 2_000_000;
@@ -100,29 +103,20 @@ const search = async (wsUrl: string): Promise<DustForkStart | undefined> => {
   return start;
 };
 
-const indexerQuery = async <T>(url: string, query: string): Promise<T | undefined> => {
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ query }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    return res.ok ? ((await res.json()) as { data?: T }).data : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 /**
- * The DUST timeline's ledger 9 start: from `dust-fork-<network>-<indexer host>.json` in the current folder if its chain
- * check passes, else by searching (a minute or a few) and caching. Undefined when the chain never crossed ledger 9, the
+ * The DUST timeline's ledger 9 start: from `dust-fork-<network>-<indexer host>.json` in the wallet state folder
+ * (`.wallet-state/`, see walletstate.ts) if its chain check passes, else by searching (a minute or a few) and caching. Undefined when the chain never crossed ledger 9, the
  * search fails, or DUST_FORK_SEARCH=off; the DUST wallet then starts as before (replaying from genesis).
  */
-export const findDustForkStart = async (network: string, indexerHttpUrl: string, indexerWsUrl: string): Promise<DustForkStart | undefined> => {
+export const findDustForkStart = async (
+  network: string,
+  indexerHttpUrl: string,
+  indexerWsUrl: string,
+  dir = stateDir(),
+): Promise<DustForkStart | undefined> => {
   if (process.env.DUST_FORK_SEARCH === 'off') return undefined;
   const host = new URL(indexerHttpUrl).host;
-  const file = `dust-fork-${network}-${host}.json`;
+  const file = join(dir, `dust-fork-${network}-${host}.json`);
   if (existsSync(file)) {
     try {
       const c = JSON.parse(readFileSync(file, 'utf8')) as Cached;
@@ -160,6 +154,7 @@ export const findDustForkStart = async (network: string, indexerHttpUrl: string,
       forkVersion: start.version.toString(),
       chain: { height: tip.block.height, blockHash: tip.block.hash },
     };
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(`${file}.tmp`, JSON.stringify(cached, null, 2) + '\n');
     renameSync(`${file}.tmp`, file);
   }

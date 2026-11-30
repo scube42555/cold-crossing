@@ -12,7 +12,7 @@ import { httpClientProofProvider } from '@midnight-ntwrk/midnight-js-http-client
 import { NodeZkConfigProvider } from '@midnight-ntwrk/midnight-js-node-zk-config-provider';
 import { levelPrivateStateProvider } from '@midnight-ntwrk/midnight-js-level-private-state-provider';
 import { type MidnightWalletProvider } from './wallet.js';
-import { type NetworkConfig } from './config.js';
+import type { NetworkConfig } from './wallets.js';
 import { type ImpureCircuits } from '../../contract/src/index.js';
 
 export type WnightCircuits = keyof ImpureCircuits<unknown>;
@@ -33,9 +33,9 @@ export function buildProviders(
       privateStoragePasswordProvider: () => 'Wnight-Preprod-Store-Pw!',
       accountId: wallet.getCoinPublicKey(),
     }),
-    publicDataProvider: indexerPublicDataProvider(config.indexer, config.indexerWS),
+    publicDataProvider: indexerPublicDataProvider(config.endpoints.indexerHttpUrl, config.endpoints.indexerWsUrl),
     zkConfigProvider,
-    proofProvider: httpClientProofProvider(config.proofServer, zkConfigProvider),
+    proofProvider: httpClientProofProvider(config.endpoints.proofServer, zkConfigProvider),
     walletProvider: createLedger9WalletProvider(wallet),
     midnightProvider: createLedger9MidnightProvider((tx) => wallet.submitTx(tx)),
     config: { networkId: config.networkId, ttlSeconds: TX_TTL_SECONDS },

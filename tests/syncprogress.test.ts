@@ -41,3 +41,18 @@ test('the sponsor notice warns early when nothing is synced, and nudges when the
   assert.equal(old.level, 'info');
   assert.match(old.lines.join('\n'), /12\.0 days ago[\s\S]*hot:sponsor-sync/);
 });
+
+test('the sponsor notice reads the .wallet-state names too, lists an address once, and ignores the DUST fork cache', () => {
+  const now = Date.UTC(2026, 10, 28);
+  const addr = 'mn_addr_preprod1rwkswmczy5przerxkwn5anxtgjge40a5m6cputamv9styeplzx3q222lwj';
+  const files = [
+    { name: `preprod-${addr}.json`, mtimeMs: now - 3600_000 },
+    { name: `wallet-state-${addr}.json`, mtimeMs: now - 5 * 24 * 3600_000 },
+    { name: 'dust-fork-preprod-midnight-preprod.blockfrost.io.json', mtimeMs: now },
+  ];
+  const n = sponsorNotice(files, now, '/hot');
+  assert.equal(n.level, 'ok');
+  assert.equal(n.lines.filter((l) => l.includes('222lwj')).length, 1);
+  assert.match(n.lines.join('\n'), /last saved 1\.0 h ago/);
+  assert.equal(sponsorNotice([files[2]!], now, '/hot').level, 'warn');
+});

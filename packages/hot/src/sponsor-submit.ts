@@ -17,7 +17,7 @@
 import { ADDITIONAL_FEE_OVERHEAD, hotEndpoints, NETWORK, NETWORK_ID } from './config.js';
 import { checkProofServer, proofServerHelp } from './proofcheck.js';
 import { checkColdPublicNetwork } from './crosscheck.js';
-import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
 import { DustAddress, UnshieldedAddress } from '@midnightntwrk/wallet-sdk';
@@ -27,7 +27,7 @@ import { beep } from './beep.js';
 import { describePlan, declaredDustFee, formatDust, readTransaction, type TxDetails } from './txinfo.js';
 import { inspectSnapshot, type SnapshotInfo } from './snapshot.js';
 import { elapsed, localStamp } from './timefmt.js';
-import { buildWallet, describePhase, loadWalletState, onLedger9, saveWalletState, submitWithRetry, syncAndSave, walletStateFile } from './wallet.js';
+import { buildWallet, describePhase, loadWalletState, onLedger9, saveWalletState, submitWithRetry, syncAndSave, walletStateRef } from './wallet.js';
 
 /** Format an error without swallowing a blank message: show _tag, message and cause. */
 const fmtErr = (err: unknown): string => {
@@ -163,13 +163,13 @@ const proofServerIsSet = (process.env.PROOF_SERVER_URL ?? '').trim() !== '';
 
 const keys = deriveAndWipe(readSeed('SPONSOR'));
 console.log(`Sponsor:  ${keys.unshieldedKeystore.getBech32Address().asString()}`);
-const stateFile = walletStateFile(keys);
+const stateRef = walletStateRef(keys);
 
-const saved = await loadWalletState(stateFile);
+const saved = await loadWalletState(stateRef);
 if (saved) {
-  console.log(`Resuming sponsor wallet from ${stateFile} (last saved ${localStamp(statSync(stateFile).mtime)}).`);
+  console.log(`Resuming sponsor wallet from ${saved.from} (last saved ${localStamp(saved.savedAt)}).`);
 } else {
-  console.log(`No saved state (${stateFile}): this sponsor has not been synced in this folder.`);
+  console.log(`No saved state (${stateRef.file}): this sponsor has not been synced in this folder.`);
   // A first sync takes hours. A transaction that expires before it ends would be wasted, and an expired shielded spend
   // means a new feed and a new proof on the cold machine. Keep tx.hex and sync first, separately.
   const left = details?.expires ? details.expires.getTime() - Date.now() : undefined;
@@ -182,12 +182,12 @@ if (saved) {
   }
   console.log('Syncing from scratch, which is slow (hours). Next time run `npm run hot:sponsor-sync` early, at the first step.');
 }
-const wallet = await buildWallet(keys, saved);
+const wallet = await buildWallet(keys, saved?.state);
 
 // An unsynced sponsor gets error 170 (InvalidDustSpendProof), so wait for a full sync. Progress is printed and saved
 // as it goes (and on Ctrl-C), so an interrupted first sync resumes; the synced state is kept even if anything after this
 // fails (an expired tx.hex, a refused transaction).
-const synced = await syncAndSave(wallet, stateFile);
+const synced = await syncAndSave(wallet, stateRef);
 if (!saved) beep(3); // alert that the long first sync is done
 
 // A long sync can outlast the TTL. Reject now rather than let adoptTransaction fail with a blank error.
@@ -224,7 +224,7 @@ try {
 console.log(`Protocol phase: ${describePhase(synced.protocol)}`);
 if (!onLedger9(synced.protocol)) {
   console.error('The sponsor wallets are not settled on ledger 9, so they would refuse a ledger 9 transaction. Stopping before anything is balanced.');
-  await saveWalletState(wallet, stateFile);
+  await saveWalletState(wallet, stateRef);
   await wallet.stop();
   beep(2);
   process.exit(1);
@@ -269,7 +269,7 @@ console.log('');
   if (!check.ok) {
     proofServerHelp(check.reason, proofServerIsSet).forEach((l) => console.error(l));
     console.error('Nothing was balanced or locked; tx.hex is kept and the sponsor state is saved. Run this again once it answers.');
-    await saveWalletState(wallet, stateFile);
+    await saveWalletState(wallet, stateRef);
     await wallet.stop();
     beep(2);
     process.exit(1);
@@ -330,7 +330,7 @@ if (dryRun) {
   }
 }
 
-await saveWalletState(wallet, stateFile);
+await saveWalletState(wallet, stateRef);
 await wallet.stop();
 beep(2); // finished
 process.exit(0);

@@ -14,7 +14,7 @@ import { ttlOneHour } from '@midnight-ntwrk/midnight-js-utils';
 import {
   formatNight, loadDeployment, logBalances, logger, openWallet, warnIfOtherWalletUnsynced, parseNight, parseShieldedAddress, preprodConfig, runScript,
 } from './wallets.js';
-import { resetWasmProofEvents, wasmProofEvents } from './wasmProver.js';
+import { resetWasmProofEvents, wasmProofEvents } from 'cold-crossing/wasmprover.js';
 
 const USAGE = 'Usage: npm run wasm-transfer -- [amount in wNIGHT, default 1] [mn_shield-addr_preprod1..., default wallet B itself]';
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;

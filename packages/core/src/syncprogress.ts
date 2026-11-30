@@ -13,6 +13,12 @@ export const saveIntervalMs = (env: Record<string, string | undefined> = process
   return Number.isFinite(v) && v >= 10_000 ? v : 300_000;
 };
 
+/** MIDNIGHT_SYNC_STALL_TIMEOUT_MS: how long a sync may go without any update before it fails as stalled (default 30 min). */
+export const stallTimeoutMs = (env: Record<string, string | undefined> = process.env): number => {
+  const v = Number(env.MIDNIGHT_SYNC_STALL_TIMEOUT_MS);
+  return Number.isFinite(v) && v >= 60_000 ? v : 30 * 60_000;
+};
+
 export const isStrictlyComplete = (progress: unknown): boolean => {
   const p = progress as { isStrictlyComplete?: unknown } | null;
   return typeof p?.isStrictlyComplete === 'function' && (p.isStrictlyComplete as () => boolean).call(p) === true;
@@ -58,7 +64,8 @@ export const progressLine = (parts: Parts, updates: number, secondsIn: number): 
 
 // ---- The early notice: a later step (sponsor-submit) needs the sponsor wallet synced. ----
 
-export const STATE_FILE_RE = /^wallet-state-(mn_addr_[a-z]+1[02-9ac-hj-np-z]+)\.json$/;
+/** A saved wallet state's file name: `<network>-<address>.json` in `.wallet-state/`, or the older `wallet-state-<address>.json`. */
+export const STATE_FILE_RE = /^(?:wallet-state-|[a-z]+-)(mn_addr(?:_[a-z]+)?1[02-9ac-hj-np-z]+)\.json$/;
 const DAY_MS = 24 * 3600_000;
 
 export type SavedStateFile = { name: string; mtimeMs: number };
@@ -79,7 +86,9 @@ export const sponsorNotice = (
   const states = files
     .map((f) => ({ ...f, m: STATE_FILE_RE.exec(f.name) }))
     .filter((f) => f.m)
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    // An old and a new file for the same address (before the next save moves it): list the address once, newest first.
+    .filter((f, i, all) => all.findIndex((g) => g.m![1] === f.m![1]) === i);
   const how = 'npm run hot:sponsor-sync   (in this folder, with SPONSOR_MNEMONIC set; another terminal is fine)';
   if (states.length === 0) {
     return {

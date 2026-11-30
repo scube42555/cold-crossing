@@ -99,7 +99,7 @@ and `rpc.preprod.midnight.network`. Midnight retired those on 9 October 2026 (th
 410), and the mainnet equivalents on 30 September 2026. Preprod and mainnet now go through Blockfrost. If
 you set `INDEXER_HTTP_URL`, `INDEXER_WS_URL` or `NODE_URL` to the old values, remove them.
 
-**Saved wallet state from the retired indexer is not portable.** Discard `wallet-state-*.json` and any
+**Saved wallet state from the retired indexer is not portable.** Discard `wallet-state-*.json` (now `.wallet-state/`) and any
 snapshot made against the old indexer and sync from genesis. The docs warn that a full preprod sync can take
 over an hour.
 
@@ -154,7 +154,7 @@ The scripts delete the passphrase variable from the process environment after re
 
 **Sync the sponsor first.** The last step of every transfer, `sponsor-submit`, needs the sponsor wallet synced, and a
 first sync takes hours. So start it at the beginning, on the hot machine, in its own terminal (and in the folder the hot
-scripts run in): `npm run hot:sponsor-sync`. It only syncs and saves `wallet-state-<sponsor address>.json`; the last step
+scripts run in): `npm run hot:sponsor-sync`. It only syncs and saves `.wallet-state/<network>-<sponsor address>.json`; the last step
 then only catches up. The first step of each flow reminds you: `cold-export-public`, `cold-shielded-transfer --address` and
 the cold page say so, and `hot-watch`, `hot-zswap-feed` and the hot page look at the saved states in their folder and warn
 when there is none (or only an old one). With no saved state, `sponsor-submit` stops before syncing if `tx.hex` expires
@@ -268,6 +268,7 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T47 *new* | `receiver.html` outlines the frame it read last and says how many frames until the next missing one | Passed in headless Chromium with pasted frames (26 Nov 2026). With a camera: **not yet run** |
 | T48 *new* | The cold-crossing merge (`MERGE-PLAN.md` phase 1) changes no flow: same scripts in `dist/`, same bundle, cold code reaches for no network | Passed (26 Nov 2026), on Node 22.23.4: every suite; the `dist/` JavaScript identical apart from three import lines; the cold page's SHA-256 unchanged; the bundle from `packages/cold/bundle/` installs the same 119 packages as before the merge; `cold-export-public` and `cold-shielded-transfer --address` under `unshare -rn`; `tests/boundary.test.ts`. The wnight CLI ran `wallets` on Preprod from `packages/wnight-cli`. A cold transfer from a rebuilt bundle: passed on Preprod (2026-11-28, with the phase 2 bundle; see T49) |
 | T49 *new* | Wallet SDK 2.0.1, prover client 2.0.1, ledger-v9 1.0.2, effect 3.22.5 (`MERGE-PLAN.md` phase 2): one Preprod unshielded transfer and one shielded transfer from a rebuilt bundle | Every suite passed on Node 22.23.4 (26 Nov 2026); `prover-keys/` still match; section 5's offline checks passed; new cold page SHA-256 `dc867873…`. **Unshielded: passed on Preprod (2026-11-28).** Bundle rebuilt from `packages/cold/bundle/` (117 packages, 334 MB with `dist/` and `prover-keys/`), `ledger loads` and `prover-keys/` checked on Tails 5.12; `cold-transfer` signed 1 NIGHT there; `sponsor-submit` resumed the sponsor's saved state (5 s), fee 0.986 DUST as estimated, submitted `00d9d507…b9ecb6`, and the recipient received the NIGHT. **Shielded: passed on Preprod (2026-11-28).** Wallet B sent wNIGHT to A and A to the cold shielded address with the wnight CLI (SDK 2.0.1); on Tails, `cold-shielded-transfer` built and proved a wNIGHT transfer from a fresh `hot-zswap-feed` feed, `sponsor-submit` passed the dry run and submitted it, and the recipient received the wNIGHT |
+| T50 | One wallet layer (`MERGE-PLAN.md` phase 3): sponsor scripts and the wnight CLI save to `.wallet-state/<network>-<address>.json` (stamped, checked before a restore), move the old `wallet-state-<address>.json` and wnight's seed-hash files there on the first save, and a wallet synced by one side is resumed by the other | Offline: passed (29 Nov 2026, Node 22.23.4): every suite; `tests/walletstate.test.ts` (names, the three file kinds, the chain check against a stand-in indexer, the move); the wnight CLI loads on the hot layer; testkit removed from the wnight CLI (39 packages fewer in the root lockfile, none added). On Preprod: **passed** (30 Nov 2026): `wnight-cli npm run wallets` moved both seed-hash files to `.wallet-state/preprod-<address>.json` (wallet A caught up 3283 updates in 2 min 8 s, wallet B resumed in 3 s, balances unchanged, no faucet prompt); `hot:sponsor-sync` on the same wallet as B then resumed from the file the CLI had saved 42 s earlier and synced in 3 s |
 
 **How the new tests are run**
 
@@ -722,9 +723,16 @@ All three sync the sponsor the same way (`syncAndSave` in `packages/hot/src/wall
 - **A fresh sponsor's DUST wallet starts at the ledger 9 fork.** The fork emptied the DUST state and re-issued live DUST as
   ledger 9 events, so the ledger 8 DUST history (most of the old ~9.5 h first sync) holds nothing the sponsor needs.
   `packages/hot/src/dustfork.ts` finds that point on the DUST event timeline once (about 20 s on Preprod through Blockfrost) and caches
-  it in `dust-fork-<network>-<indexer host>.json` in the folder (public chain data, checked against the chain on each use).
+  it in `.wallet-state/dust-fork-<network>-<indexer host>.json` (public chain data, checked against the chain on each use).
   A restored wallet resumes from its own cursor and is not affected. The shielded wallet still syncs from the start.
+- **Done means all three parts strictly complete.** A sync that receives no update at all for `MIDNIGHT_SYNC_STALL_TIMEOUT_MS`
+  (30 minutes) stops as stalled, after saving. The limit is per update, not for the whole sync, so a long first sync is never cut off.
 - "Synced in N s (U updates)" when done, and the state is saved.
+- **Where the state is saved:** `.wallet-state/<network>-<address>.json` in the folder (`MIDNIGHT_WALLET_STATE_DIR` to put it
+  elsewhere), stamped with the indexer's host and a block. Before resuming, the script checks that this indexer still has that
+  block; if not (another indexer, or a network reset), it syncs afresh. An older `wallet-state-<address>.json` in the folder is
+  read once; the next save writes the new file and removes the old one. The wnight CLI (`packages/wnight-cli`) uses the same
+  folder in the repository root, so a wallet synced by one side is resumed by the other.
 
 | Setting | Effect |
 |---|---|
@@ -732,6 +740,8 @@ All three sync the sponsor the same way (`syncAndSave` in `packages/hot/src/wall
 | `BEEP_CMD="..."` | Also runs this command at each beep, for when the terminal bell is muted |
 | `MIDNIGHT_SYNC_LOG_INTERVAL_MS=60000` | Print a sync progress line at most this often (default 15000; a part finishing always prints) |
 | `MIDNIGHT_WALLET_SAVE_INTERVAL_MS=600000` | Save sync progress this often (default 300000) |
+| `MIDNIGHT_SYNC_STALL_TIMEOUT_MS=3600000` | Stop a sync that gets no update for this long (default 1800000, at least 60000) |
+| `MIDNIGHT_WALLET_STATE_DIR=...` | Where saved states and the DUST fork cache go (default `.wallet-state` in the folder) |
 | `DUST_FORK_SEARCH=off` | A fresh sponsor replays the ledger 8 DUST history, as before (slow) |
 | `DUST_FORK_PROBE_TIMEOUT_MS` | How long one indexer request of the fork search may take (default 120000, 3 tries each) |
 | `LOG_VERBOSE=1` | Show the full SDK log output instead of collapsing `Wallet.Sync` / `API-WS` lines. Applies to all scripts, including `cold-transfer`. |
@@ -891,7 +901,7 @@ python3 tools/hot_server.py                                  # options: --dir <f
 It prints the network, the folder, the page's SHA-256 and a URL such as `http://127.0.0.1:8765/#<token>`. Open that whole
 URL in a browser on the same machine. The proof server must be running for step 4, as for `sponsor-submit`. Stop the
 server with Ctrl+C; a script that is still running is stopped with it. `--dir` is the folder the scripts run in:
-`cold-public.json`, the snapshot, `tx.hex` and the sponsor's `wallet-state-*.json` live there (default: the current folder).
+`cold-public.json`, the snapshot, `tx.hex` and the sponsor's `.wallet-state/` live there (default: the current folder).
 
 **The steps on the page**
 

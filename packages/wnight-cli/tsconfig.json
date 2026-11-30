@@ -12,7 +12,9 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
-    "noEmit": true
+    "noEmit": true,
+    // The hot wallet layer, compiled into the repo root (npm run build there): types from dist-types/, code from dist/.
+    "paths": { "cold-crossing/*": ["../../dist-types/*", "../../dist/*"] }
   },
   "include": ["src/**/*.ts", "../contract/src/**/*.ts"]
 }

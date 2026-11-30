@@ -6,15 +6,16 @@
 // needed. Each run saves the synced state, so later scripts start quickly.
 
 import 'dotenv/config';
+import './proofserverenv.js'; // before anything reads the endpoints: MIDNIGHT_PROOF_SERVER still works
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 import pino from 'pino';
-import { type EnvironmentConfiguration } from '@midnight-ntwrk/testkit-js';
 import { unshieldedToken } from '@midnight-ntwrk/midnight-js-protocol/v9';
 import { MidnightBech32m, ShieldedAddress } from '@midnightntwrk/wallet-sdk';
-import { getConfig, type NetworkConfig } from './config.js';
-import { MidnightWalletProvider, savedStateFor, syncWallet, waitForNightThenDust, type WalletSecret } from './wallet.js';
+import { NETWORK, hotEndpoints, type Endpoints } from 'cold-crossing/config.js';
+import { waitForNightThenDust } from 'cold-crossing/funding.js';
+import { MidnightWalletProvider, savedStateFor, type WalletSecret } from './wallet.js';
 import { buildProviders, ledgerState, type WnightProviders } from './providers.js';
 import { ledger, zkConfigPath, type Ledger } from '../../contract/src/index.js';
 
@@ -41,18 +42,19 @@ export function formatNight(star: bigint): string {
   return `${star / STAR_PER_NIGHT}.${(star % STAR_PER_NIGHT).toString().padStart(6, '0')}`;
 }
 
+/** What the CLI needs to know about the network: the endpoints come from the hot layer's one config (core/config.ts). */
+export type NetworkConfig = { networkId: string; endpoints: Endpoints; faucet: string };
+
 /**
  * The network config, refusing anything but Preprod. This project must never
  * submit to Mainnet (real funds) and is only set up for Preprod.
  */
 export function preprodConfig(): NetworkConfig {
   const network = process.env['MIDNIGHT_NETWORK'];
-  if (network !== 'preprod') {
+  if (network !== 'preprod' || NETWORK !== 'preprod') {
     throw new Error(`MIDNIGHT_NETWORK must be 'preprod' (got '${network ?? ''}'). This project targets Preprod only.`);
   }
-  const config = getConfig();
-  if (config.networkId !== 'preprod') throw new Error(`Refusing network id '${config.networkId}'.`);
-  return config;
+  return { networkId: NETWORK, endpoints: hotEndpoints(), faucet: 'https://midnight-tmnight-preprod.nethermind.dev/' };
 }
 
 /** Decode a Bech32m shielded address, refusing any other address kind or network. */
@@ -66,10 +68,6 @@ export function parseShieldedAddress(s: string | undefined, networkId: string, u
         (err instanceof Error ? err.message : String(err)),
     );
   }
-}
-
-export function envConfig(config: NetworkConfig): EnvironmentConfiguration {
-  return { walletNetworkId: config.networkId, ...config };
 }
 
 export type WalletLabel = 'A' | 'B';
@@ -98,16 +96,17 @@ function secretFor(label: WalletLabel): WalletSecret {
  * the address and faucet URL, registers the tNIGHT for DUST and waits for it.
  */
 export async function openWallet(label: WalletLabel, config = preprodConfig()): Promise<MidnightWalletProvider> {
-  const env = envConfig(config);
-  const w = await MidnightWalletProvider.build(logger, env, secretFor(label));
-  await w.start();
+  const w = await MidnightWalletProvider.build(logger, secretFor(label));
   // A fresh Preprod wallet's first sync takes several minutes.
-  const state = await syncWallet(logger, w.wallet, 30 * 60_000);
+  const state = await w.sync();
   const dust = state.dust.availableCoins.length > 0 ? state.dust.balance(new Date()) : 0n;
   if (dust > 0n) {
     logger.info(`wallet ${label}: has ${dust} specks of DUST; no tNIGHT needed to pay fees.`);
   } else {
-    await waitForNightThenDust(logger, w.wallet, w.unshieldedKeystore, env, config.faucet, { label: `wallet ${label}` });
+    await waitForNightThenDust(w.wallet, w.unshieldedKeystore, config.endpoints.indexerHttpUrl, logger, {
+      faucet: config.faucet,
+      label: `wallet ${label}`,
+    });
   }
   return w;
 }
@@ -124,15 +123,14 @@ const DAY_MS = 24 * 3600_000;
  * (a first sync on Preprod takes minutes to hours) or the saved state is over a day old. The sync can then run now,
  * in another terminal, while this script works with its own wallet. Silent when that wallet is not set in .env.
  */
-export function warnIfOtherWalletUnsynced(using: WalletLabel, config = preprodConfig()): void {
+export function warnIfOtherWalletUnsynced(using: WalletLabel, _config = preprodConfig()): void {
   const other: WalletLabel = using === 'A' ? 'B' : 'A';
   let info: ReturnType<typeof savedStateFor>;
   try {
-    info = savedStateFor(config.networkId, secretFor(other));
+    info = savedStateFor(secretFor(other));
   } catch {
     return; // wallet not configured: nothing later can use it either
   }
-  if (!info) return; // saving is off
   const how = `Sync it now in another terminal (safe: this run uses only wallet ${using}): npm run wallets -- ${other}`;
   if (!info.savedAt) {
     logger.warn(`Wallet ${other} has never been synced here (no saved state). Later steps (${LATER_USE[other]}) will first sync it from scratch, which takes minutes to hours on Preprod. ${how}`);
