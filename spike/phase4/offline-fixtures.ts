@@ -9,7 +9,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as L from '@midnightntwrk/ledger-v9';
 import { DefaultForkSchedule, PublicKey, UnshieldedWallet } from '@midnightntwrk/wallet-sdk';
-import { ContractOperation, createConstructorContext, sampleContractAddress } from '@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime';
+import { ContractOperation, createCircuitContext, createConstructorContext, sampleContractAddress } from '@midnight-ntwrk/midnight-js-protocol/v9/compact-runtime';
 import { NETWORK, coldEndpoints, walletConfig } from 'cold-crossing/config.js';
 import { toHex } from 'cold-crossing/hex.js';
 import { deriveAndWipe, readSeed } from 'cold-crossing/keys.js';
@@ -41,13 +41,19 @@ for (const c of ['deposit', 'redeem']) {
   op.verifierKey = new Uint8Array(readFileSync(files[c]!.verifier));
   state.setOperation(c, op);
 }
+// One earlier deposit of 50 NIGHT, run in the runtime, so a redeem has supply to draw on.
+const contractAddress = sampleContractAddress();
+const ctx = createCircuitContext<undefined>({
+  circuitId: 'deposit', contractAddress, coinPublicKeyOrZswapState: '00'.repeat(32), contractState: state.data, privateState: undefined,
+});
+state.data = (await new Contract({}).impureCircuits.deposit(ctx, 50_000_000n, new Uint8Array(randomBytes(32)))).context.callContext.currentQueryContext.state;
 writeFileSync(
   join(dir, 'cold-contract.feed.json'),
   JSON.stringify({
     kind: 'wnight-contract-feed',
     version: 0,
     network: NETWORK,
-    contractAddress: sampleContractAddress(),
+    contractAddress,
     protocolVersion: 2001100,
     readAt: new Date().toISOString(),
     contractState: toHex(state.serialize()),
