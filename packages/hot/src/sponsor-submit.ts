@@ -242,10 +242,41 @@ try {
   process.exit(1);
 }
 
+/**
+ * The wallet SDK's validateTransaction checks against a blank ledger state, which holds no contracts, so it refuses every
+ * contract call ("call to non-existant contract"; found with a cold wnight deposit, 30 Nov 2026). For a transaction with
+ * contract actions, run the ledger's own check instead: signatures and the zswap proofs are verified, as before, and the
+ * contract's proof is left to the node, which holds the contract's verifier keys. Real parameters when the block is known.
+ */
+const validate = async (
+  handle: Parameters<typeof wallet.validateTransaction>[0],
+  raw: Uint8Array,
+  flags: { enforceBalancing: boolean; verifySignatures: boolean; enforceLimits: boolean },
+  blockData?: { ledgerParameters?: unknown },
+): Promise<void> => {
+  if ((details?.contractActions ?? 0) === 0) {
+    await wallet.validateTransaction(handle, { flags, ...(blockData ? { blockData: blockData as never } : {}) });
+    return;
+  }
+  const strictness = new ledgerV9.WellFormedStrictness();
+  strictness.enforceBalancing = flags.enforceBalancing;
+  strictness.verifySignatures = flags.verifySignatures;
+  strictness.enforceLimits = flags.enforceLimits;
+  strictness.verifyNativeProofs = true;
+  strictness.verifyContractProofs = false;
+  const state = ledgerV9.LedgerState.blank(NETWORK_ID as unknown as string);
+  if (blockData?.ledgerParameters instanceof ledgerV9.LedgerParameters) state.parameters = blockData.ledgerParameters;
+  decodeFinalized(raw).wellFormed(state, strictness, new Date());
+};
+
 // Structural check before anything is balanced: this is what catches a tampered tx.hex early, with a clear message.
 try {
-  await wallet.validateTransaction(userTx, { flags: { enforceBalancing: false, verifySignatures: true, enforceLimits: false } });
-  console.log('Validation: tx.hex is well formed and its signatures verify.');
+  await validate(userTx, bytes, { enforceBalancing: false, verifySignatures: true, enforceLimits: false });
+  console.log(
+    (details?.contractActions ?? 0) > 0
+      ? 'Validation: tx.hex is well formed, its signatures and zswap proofs verify (the contract proof is checked by the node).'
+      : 'Validation: tx.hex is well formed and its signatures verify.',
+  );
 } catch (err) {
   console.error(`${txFile} failed validation: ${fmtErr(err)}`);
   await wallet.stop();
@@ -309,10 +340,7 @@ try {
 }
 
 // The last structural check, with everything now in place. Reuses the block data fetched while balancing.
-await wallet.validateTransaction(finalized, {
-  flags: { enforceBalancing: true, verifySignatures: true, enforceLimits: true },
-  blockData: Reflect.get(recipe, 'blockData') as never,
-});
+await validate(finalized, finalized.serialize(), { enforceBalancing: true, verifySignatures: true, enforceLimits: true }, Reflect.get(recipe, 'blockData') as never);
 
 if (dryRun) {
   try {
