@@ -17,7 +17,7 @@ export const redact = (text: string): string => {
 const detectMode = (): FilterMode => {
   if (process.env.LOG_VERBOSE === '1') return 'verbose';
   const script = process.argv[1] ?? '';
-  if (/\/(cold-transfer|cold-export-public|probe-cold-era|keygen)(\.js)?$/.test(script)) return 'cold';
+  if (/\/(cold-transfer|cold-deposit|cold-redeem|cold-export-public|probe-cold-era|keygen)(\.js)?$/.test(script)) return 'cold';
   return 'hot';
 };
 
