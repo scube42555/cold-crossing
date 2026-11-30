@@ -8,19 +8,11 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { WNIGHT_FILES } from './wnight-files.mjs';
 
 const root = join(import.meta.dirname, '..');
 const managed = join(root, 'packages', 'contract', 'src', 'managed', 'wnight');
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
-export const WNIGHT_FILES = {
-  'contract.js': 'contract/index.js',
-  'deposit.prover': 'keys/deposit.prover',
-  'deposit.verifier': 'keys/deposit.verifier',
-  'deposit.bzkir': 'zkir/deposit.bzkir',
-  'redeem.prover': 'keys/redeem.prover',
-  'redeem.verifier': 'keys/redeem.verifier',
-  'redeem.bzkir': 'zkir/redeem.bzkir',
-};
 
 const files = Object.fromEntries(Object.entries(WNIGHT_FILES).map(([name, rel]) => [name, sha256(readFileSync(join(managed, rel)))]));
 const deployment = JSON.parse(readFileSync(join(root, 'packages', 'wnight-cli', '.deployment.json'), 'utf8'));

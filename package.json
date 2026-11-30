@@ -36,6 +36,8 @@
     "qr:decode": "node dist/qr-decode.js",
     "probe:cold-era": "node dist/probe-cold-era.js",
     "fetch:prover-keys": "node scripts/fetch-prover-keys.mjs",
+    "copy:wnight": "node scripts/copy-wnight.mjs",
+    "pin:wnight": "node scripts/pin-wnight.mjs",
     "build:prover-lab": "tsc -b --force && node scripts/build-prover-lab.mjs",
     "test:prover-lab": "node scripts/test-prover-lab.mjs",
     "prover-lab:node": "node scripts/prover-lab-node.mjs",
@@ -56,10 +58,12 @@
     "contract:test": "npm run -s -w @cold-crossing/contract test"
   },
   "dependencies": {
+    "@midnight-ntwrk/compact-runtime": "0.21.0",
     "@midnightntwrk/ledger-v9": "1.0.2",
     "@midnightntwrk/wallet-sdk": "2.0.1",
     "@midnightntwrk/wallet-sdk-prover-client": "2.0.1",
     "@midnightntwrk/zkir-v2": "2.2.0",
+    "@midnightntwrk/zkir-v3": "3.2.1",
     "@scure/bip39": "2.4.0",
     "effect": "3.22.5",
     "qrcode-generator": "1.4.4",
