@@ -1,0 +1,76 @@
+# Phase 4 spike: proving wnight's deposit and redeem on the cold machine
+
+`MERGE-PLAN.md` section 5 asks four questions before any cold wrap or redeem is built. This folder holds the throwaway
+code that answers them and the answers. Nothing here is part of the cold bundle or of `dist/`.
+
+`prove-contract.ts` runs offline and holds no secret. It draws throwaway keys, makes the contract state by running the
+compiled constructor (and, for redeem, one deposit) in the runtime, and registers the two verifier keys as a deploy
+would. It then builds the call with Midnight.js's `createUnprovenCallTxFromInitialStates`, the same function a cold
+script would use with a contract state feed. Finally it proves the call in-process with the contract's own key files and
+the zk parameters from `prover-keys/`:
+
+```bash
+PATH=<node 22.23.4>/bin:$PATH
+unshare -rn node_modules/.bin/tsx spike/phase4/prove-contract.ts deposit      # or redeem; SKIP_PROVE=1 stops before proving
+```
+
+## Answers (2026-11-30)
+
+### 1. Proving time and memory: yes, both fit the cold machine
+
+Measured offline under `unshare -rn`, with Node 22.23.4 on the hot laptop (i7-7820HQ, 8 logical CPUs; proving used one
+core). The Tails column scales by 1.64, the ratio measured for the zswap spend (1 spend + 2 outputs: 214 s here, 351 s on
+Tails on 30 Nov, README T41).
+
+| Call | Proofs in the transaction | Here | Peak RSS | Tails laptop (estimate) |
+|---|---|---|---|---|
+| `deposit` | contract `deposit` (k=14), zswap output for the minted coin (k=14) | **140 s** | 710 MiB | about 4 min |
+| `redeem`, as Midnight.js builds it | contract `redeem` (k=15), burn output (k=14), transient for the contract's coin (spend k=15 + output k=14) | **378 s** | 1.38 GiB | about 10 min |
+| `redeem`, complete | the above, plus the wallet's own wNIGHT spend and its change output, which balancing adds | about 540 s (378 + one spend and one output, from T41) | about 1.4 GiB | about 15 min |
+
+The deposit adds no zswap spend: the NIGHT it locks comes from unshielded inputs, which need only signatures. The cold
+machine has 3.2 GiB; 1.4 GiB fits.
+
+**Two provers are needed.** The contract was compiled with compactc 0.36.1 to **zkir v3**
+(`midnight:ir-source[v3-generic]`), but the zswap circuits in `prover-keys/` are **zkir v2**. The prover picks the runtime
+from each circuit's header, as the wallet SDK's `WasmProver` does. `@midnightntwrk/zkir-v3` 3.2.1 is already in the root
+lockfile (through `wallet-sdk-prover-client`), but not yet in the cold bundle: it would be a new cold dependency to review.
+
+**Key locations.** The ledger asks for contract keys as `contract:<address>/<circuit>?vk=<verifier key hash>`, and for
+zswap keys as `midnight/zswap/spend|output`. The cold side would pin `deposit.prover`, `redeem.prover` (22.5 MB and
+45 MB), their verifiers and `.bzkir` by SHA-256, as it pins `prover-keys/`. The parameters for k=14 and k=15 are already
+in `prover-keys/`.
+
+### 2. Finding the minted coin: by decryption, like any received coin
+
+The plan expected that minted coins carry no ciphertext, so the cold wallet would have to watch for them. That is not
+the case when the call is built by Midnight.js with the wallet's encryption key, as `createUnprovenCallTxFromInitialStates`
+requires. Applying the deposit's offer to an empty `ZswapLocalState` with the caller's keys finds the coin (value and
+wNIGHT type); with other keys it finds nothing. So `cold-shielded-transfer`'s rebuild from a feed already finds it once
+`sponsor-submit` appends the deposit's identifier to `cold-shielded-txs.txt`. No `watchFor` is needed.
+
+### 3. Stale contract state: the call fails whole, harmlessly
+
+Both calls put everything in the transaction's **guaranteed** part: the contract call has a guaranteed transcript and no
+fallible one, and the minted output, the burn and the NIGHT payout are in the guaranteed section. The transcript records
+every contract read with the value it expects (`popeq`): 4 checks for `deposit`, which reads the `deposits` counter and both totals, and 8 for `redeem`, which also reads
+the `redeemed` set. The ledger re-runs it against the state at inclusion. So any
+deposit or redeem by anyone between the feed and inclusion makes the guaranteed part fail. The whole transaction is then
+rejected, with no fee taken and nothing moved. The deposit's mint nonce depends on the counter as well, so the coin
+itself would differ.
+
+How often this happens: only the owner's wallets call this deployment. A stale feed costs a new feed and a new proof
+(4 or 15 minutes on the cold machine), never funds. The same rule as the zswap feed applies: build the feed, prove and
+submit within one sitting. A contract with other users would need retries.
+
+### 4. Does `sponsor-submit` balance it with DUST only? Not yet answered
+
+This needs Preprod. Offline, the shape is known:
+- **Deposit:** the cold machine must add its own NIGHT inputs (and change) to the guaranteed unshielded offer and sign
+  them. That is the `cold-transfer` step, against the contract's `unshielded inputs 1` effect. The sponsor then adds
+  only DUST.
+- **Redeem:** the cold machine must add its own wNIGHT spend and change output (the `cold-shielded-transfer` step).
+
+Proposed check (owner's terminal; throwaway wallet funded with a little tNIGHT and wNIGHT): a prototype builds, proves
+and signs one deposit and one redeem from a contract state feed, then `sponsor-submit` submits them. This is most of
+phase 5's `cold-deposit` and `cold-redeem`.
