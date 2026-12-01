@@ -1,7 +1,7 @@
 // A very small DevTools client for the page tests (Node's built-in WebSocket; no test dependency): starts headless
 // Chromium with a throwaway profile, opens one tab, records every request and every page error, and gives the helpers
-// the tests use. Set CHROMIUM to its path if it is not `chromium`. Used by test-cold-shielded-page.mjs; the older page
-// tests keep their own copy.
+// the tests use. Set CHROMIUM to its path if it is not `chromium`. Used by test-cold-page.mjs; the older page tests
+// (hot page, prover lab) keep their own copy.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ export const startBrowser = async () => {
   const profile = mkdtempSync(join(tmpdir(), 'page-test-'));
   const chromium = spawn(
     process.env.CHROMIUM ?? 'chromium',
-    ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', '--no-sandbox', 'about:blank'],
+    ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', '--disable-gpu', '--no-sandbox', 'about:blank'],
     { stdio: ['ignore', 'ignore', 'pipe'] },
   );
   const cleanUp = () => {

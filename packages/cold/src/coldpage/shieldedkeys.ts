@@ -1,11 +1,11 @@
-// From a recovery phrase to both of the cold wallet's keys the shielded page needs: the unshielded signing key (a wrap
+// From a recovery phrase to both of the cold wallet's keys the cold page needs: the unshielded signing key (a wrap
 // spends NIGHT) and the shielded seed (every flow spends or receives shielded coins). The SDK's own derivation, as in
 // coldpage/keys.ts, so the page and the Node scripts cannot disagree.
 import type * as LedgerV9 from '@midnightntwrk/ledger-v9';
 import { WalletSeeds, validateMnemonic } from '@midnightntwrk/wallet-sdk/hd';
 import { mnemonicToSeedSync } from '@scure/bip39';
-import { type ColdKeys, type NetworkName, keysFromUnshieldedSeed } from '../coldpage/core.js';
-import { type Ledger, encodeShieldedAddress } from './core.js';
+import { type ColdKeys, type NetworkName, keysFromUnshieldedSeed } from './core.js';
+import { type Ledger, encodeShieldedAddress } from './shielded.js';
 
 export type ShieldedColdKeys = {
   unshielded: ColdKeys;

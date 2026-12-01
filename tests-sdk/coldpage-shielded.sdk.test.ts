@@ -1,4 +1,4 @@
-// The cold shielded page's own code (packages/cold/src/shieldedpage/) against the wallet SDK: shielded addresses, keys,
+// The cold page's shielded code (packages/cold/src/coldpage/) against the wallet SDK: shielded addresses, keys,
 // and the NIGHT inputs a wrap adds to the deposit call, which cold-deposit gets from the SDK's balancer. Throwaway keys,
 // made-up snapshots, a stand-in contract state; offline, no proving. The wrap comparison needs the compiled contract
 // (packages/contract/src/managed/wnight) and is skipped without it.
@@ -25,8 +25,8 @@ import { NETWORK, NETWORK_ID, coldEndpoints, walletConfig } from 'cold-crossing/
 import { deriveAndWipe, seedFromMnemonic } from 'cold-crossing/keys.js';
 import { toHex } from 'cold-crossing/hex.js';
 import { type NetworkName, checkSnapshot, keysFromUnshieldedSeed } from 'cold-crossing/coldpage/core.js';
-import { addNightInputs, decodeShieldedAddress, encodeShieldedAddress, planNight } from 'cold-crossing/shieldedpage/core.js';
-import { deriveShieldedColdKeys } from 'cold-crossing/shieldedpage/keys.js';
+import { addNightInputs, decodeShieldedAddress, encodeShieldedAddress, planNight } from 'cold-crossing/coldpage/shielded.js';
+import { deriveShieldedColdKeys } from 'cold-crossing/coldpage/shieldedkeys.js';
 import { buildContractCall } from 'cold-crossing/coldcontract.js';
 
 const network = NETWORK as NetworkName;

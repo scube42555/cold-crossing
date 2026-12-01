@@ -36,8 +36,7 @@ plan and its phases.
 | `hot-contract-feed` | hot | no | Writes `cold-contract.feed.json`: the wnight contract's public states at one block, for a cold wrap or redeem (section 14) |
 | `cold-deposit` | cold | `COLD_MNEMONIC` or `COLD_SEED`; `COLD_PASSPHRASE` (optional) | Wraps NIGHT into wNIGHT: builds and proves wnight's `deposit` here, adds and signs the NIGHT inputs, writes `tx.hex` (section 14) |
 | `cold-redeem` | cold | `COLD_MNEMONIC` or `COLD_SEED`; `COLD_PASSPHRASE` (optional) | Redeems wNIGHT for NIGHT: spends the cold wallet's wNIGHT from the zswap feed into wnight's `redeem`, proves it all here, writes `tx.hex` (section 14) |
-| `dist/cold-page.html` | cold, in a browser | recovery phrase typed into the page | Does the work of `cold-export-public` and `cold-transfer` without Node (section 10). Two transfers passed on Preprod (T30–T32) |
-| `dist/cold-shielded-page.html` | cold, in a browser | recovery phrase typed into the page | Does the work of `cold-shielded-transfer`, `cold-deposit` and `cold-redeem` without Node: send shielded, wrap, redeem, every proof made in the browser (section 15). **Tested offline only; not yet run on Preprod** |
+| `dist/cold-page.html` | cold, in a browser | recovery phrase typed into the page | Does the work of `cold-export-public`, `cold-transfer`, `cold-shielded-transfer`, `cold-deposit` and `cold-redeem` without Node: unshielded transfer (signed), send shielded, wrap, redeem (proved in the browser) (sections 10 and 15). The unshielded page it replaced passed two transfers on Preprod (T30–T32). **The merged page is tested offline only (T54–T58)**
 | `tools/hot_server.py` + `dist/hot-page.html` | hot, in a browser | none typed into the page; the scripts it starts read `SPONSOR_*` and `BLOCKFROST_PROJECT_ID` from the terminal it was started in | Runs `hot-watch`, the two feeds and `sponsor-submit` from a local page and moves the files as QR codes (section 11). **Not yet run on a real network** |
 
 The cold and sponsor wallets use different variable names on purpose, so they cannot be mixed up.
@@ -55,10 +54,9 @@ npm install                               # creates package-lock.json: commit it
 npm run build                             # compiles packages/{core,cold,hot}/src/ to dist/; fix any type errors first
 npm test                                  # SDK-free unit tests (logfilter, snapshot, txinfo, mqr, cold page core)
 npm run test:sdk                          # cold page code compared with the wallet SDK (imports the SDK; offline)
-npm run test:page                         # dist/cold-page.html driven in headless Chromium (needs chromium)
+npm run test:page                         # dist/cold-page.html in headless Chromium: two unshielded transfers, and proves a wrap (~4 min; needs prover-keys/ and wnight/)
 npm run test:server                       # tools/hot_server.py with stand-in scripts (needs python3 and node)
 npm run test:hotpage                      # dist/hot-page.html and the server in headless Chromium, stand-in scripts
-npm run test:shieldedpage                 # dist/cold-shielded-page.html in headless Chromium; proves a wrap (~3 min; needs prover-keys/ and wnight/)
 ```
 
 If `npm run build` reports an error, send me the message. A renamed export or type is the most
@@ -277,10 +275,11 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T51 *new* | `cold-deposit` (`MERGE-PLAN.md` phase 5): from a `hot-contract-feed` feed and a `hot-watch` snapshot, builds wnight's deposit with compact-runtime (no Midnight.js on the cold machine), proves it in-process, adds and signs the NIGHT inputs offline; `sponsor-submit` shows the call and submits it with DUST only and lists it for `hot-zswap-feed`; the cold wallet's wNIGHT grows | The builder matches Midnight.js on transcript, call, commitments and payout (`tests-sdk/coldcontract.sdk.test.ts`). Dry run offline under `unshare -rn` (30 Nov 2026, throwaway wallet, real Preprod feed): pinned files accepted, proved in 2 min 54 s, NIGHT inputs added offline, final check passed. The phase 4 prototype of the same flow landed on Preprod. **With the CLI: passed on Preprod (30 Nov 2026)**, run offline under `unshare -rn` on the hot machine with wallet A as the cold wallet: `sponsor-submit` showed the wnight call, submitted `004429466f42…a725d0` and listed it as "cold wnight deposit" in `cold-shielded-txs.txt`; the next zswap feed gave the cold wallet the new coin (T52). **From a rebuilt bundle on Tails: passed (30 Nov 2026)**: proved in 3 min 19 s (total 3 min 58 s), `sponsor-submit` submitted `002667ba95c1…46cdcc` and listed it; wallet A 39 → 40 wNIGHT |
 | T52 *new* | `cold-redeem`: from a contract feed and a zswap feed, spends the cold wallet's wNIGHT into wnight's redeem (fresh coin for the contract, burned) with change back, proves it all in-process; `sponsor-submit` submits it with DUST only; the recipient gets the NIGHT | Builder checked against Midnight.js (as T51). The phase 4 prototype landed on Preprod (`0095c1d9…`, 9 min 13 s). **With the CLI: passed on Preprod (30 Nov 2026)**, offline on the hot machine with wallet A: found the deposit's coin in the zswap feed, redeemed 1 wNIGHT to A; `sponsor-submit` submitted `0055d58047d4…64f2a3ef`. Wallet A went 39 → 40 → 39 wNIGHT and 14897 → 14896 → 14897 tNIGHT over T51 and T52. **From a rebuilt bundle on Tails: passed (30 Nov 2026)**: found 40 wNIGHT in 2 coins, spent the 1 wNIGHT coin (no change), proved in 11 min 29 s (total 11 min 43 s), within the zswap feed's expiry; `sponsor-submit` submitted `00e5180f5b02…01473fb6`; wallet A back to 39 wNIGHT and 14897 tNIGHT |
 | T53 *new* | The cold side refuses a contract feed for another contract or with other verifier keys, and accepts the contract and its key files by SHA-256 only (`core/wnightpins.ts`) | Feed checks, hash acceptance and pins: unit tests (`tests/wnightcold.test.ts`). **On Tails from the rebuilt bundle: passed (30 Nov 2026)**: `cold-deposit` with the real feed's address set to `ff…ff` stopped with "…not the pinned wnight contract e90a10bc…. Refusing." before asking for the phrase |
-| T54 *new* | Cold shielded page (`MERGE-PLAN.md` phase 6): starts offline with the ledger, both provers, compact-runtime and the pinned contract inlined; derives the same unshielded and shielded addresses as the Node scripts; accepts key files by SHA-256 only; tells snapshot, zswap feed and contract feed apart (file, paste, QR frames); refuses a contract feed for another contract | **Offline: passed (30 Nov 2026).** `test:shieldedpage` in headless Chromium (no request but its own file, CSP refuses fetch and WebSocket), `tests/shieldedpage-core.test.ts`, `tests-sdk/shieldedpage.sdk.test.ts` (addresses and keys equal the SDK's). On Tails: **not yet run** |
-| T55 *new* | Cold shielded page, wrap: builds wnight's deposit, proves it in the browser, adds and signs the NIGHT inputs as the SDK balancer does for `cold-deposit`, and checks the result; `sponsor-submit` submits it | **Offline: passed (30 Nov 2026):** a wrap against a stand-in contract state at the pinned address, proved in headless Chromium in 147 s, then checked in Node (proofs, signatures, mint, NIGHT inputs and change); the NIGHT inputs and change equal the SDK balancer's for three amounts (`tests-sdk`). On Preprod: **not yet run** |
-| T56 *new* | Cold shielded page, redeem: spends wNIGHT from the zswap feed into wnight's redeem, proves it all in the browser (about 1.6 GiB of memory), pays the NIGHT out | The page's final check accepts the real Tails redeem `00e5180f5b02…` and refuses it for any other amount, recipient, spend count, change or contract (ad hoc, 30 Nov 2026). Build path shared with `cold-redeem` (T52). On Preprod, and memory on Tails: **not yet run** |
-| T57 *new* | Cold shielded page, shielded send; hot page feeds (step 2b): both feeds made from the page, shown as QR and read by the cold shielded page | Send: build path shared with `cold-shielded-transfer` (T41, T42); review refuses an old feed (`test:shieldedpage`). Hot page: feeds run with fixed arguments and decode as QR frames of their kinds (`test:server`, `test:hotpage`, stand-in scripts). On Preprod: **not yet run** |
+| T54 *new* | Cold page, shielded flows (`MERGE-PLAN.md` phase 6): starts offline with the ledger, both provers, compact-runtime and the pinned contract inlined; derives the same unshielded and shielded addresses as the Node scripts; accepts key files by SHA-256 only; tells snapshot, zswap feed and contract feed apart (file, paste, QR frames); refuses a contract feed for another contract | **Offline: passed (30 Nov 2026).** `test:shieldedpage` in headless Chromium (no request but its own file, CSP refuses fetch and WebSocket), `tests/shieldedpage-core.test.ts`, `tests-sdk/shieldedpage.sdk.test.ts` (addresses and keys equal the SDK's). On Tails: **not yet run** |
+| T55 *new* | Cold page, wrap: builds wnight's deposit, proves it in the browser, adds and signs the NIGHT inputs as the SDK balancer does for `cold-deposit`, and checks the result; `sponsor-submit` submits it | **Offline: passed (30 Nov 2026):** a wrap against a stand-in contract state at the pinned address, proved in headless Chromium in 147 s, then checked in Node (proofs, signatures, mint, NIGHT inputs and change); the NIGHT inputs and change equal the SDK balancer's for three amounts (`tests-sdk`). On Preprod: **not yet run** |
+| T56 *new* | Cold page, redeem: spends wNIGHT from the zswap feed into wnight's redeem, proves it all in the browser (about 1.6 GiB of memory), pays the NIGHT out | The page's final check accepts the real Tails redeem `00e5180f5b02…` and refuses it for any other amount, recipient, spend count, change or contract (ad hoc, 30 Nov 2026). Build path shared with `cold-redeem` (T52). On Preprod, and memory on Tails: **not yet run** |
+| T57 *new* | Cold page, shielded send; hot page feeds (step 2b): both feeds made from the hot page, shown as QR and read by the cold page | Send: build path shared with `cold-shielded-transfer` (T41, T42); review refuses an old feed (`test:page`). Hot page: feeds run with fixed arguments and decode as QR frames of their kinds (`test:server`, `test:hotpage`, stand-in scripts). On Preprod: **not yet run** |
+| T58 *new* | Cold page merged (one page for all four flows, phase 6): an unshielded transfer from the merged page on Tails lands on Preprod, as T30–T32 did with the old unshielded page | **Offline: passed (1 Dec 2026):** `test:page` signs two unshielded transfers (NIGHT with change, another token) and Node checks them, with the old page's checks (snapshot refusals, recipient from a phrase, own address, clock). On Tails: not run |
 
 **How the new tests are run**
 
@@ -363,7 +362,7 @@ Node tarball you will run offline. The examples use `node-v22.23.4-linux-x64.tar
    node --version                      # must print v22.23.4
    cd "$PROJECT"
    npm ci --ignore-scripts             # all dependencies, including dev, from the lockfile; no install scripts
-   npm run build                       # writes dist/, dist/receiver.html, dist/cold-page.html and dist/cold-shielded-page.html
+   npm run build                       # writes dist/, dist/receiver.html, dist/cold-page.html and dist/hot-page.html
    npm run fetch:prover-keys           # prover-keys/: 8 public files (~26 MB) for shielded spends (section 13)
    npm run copy:wnight                 # wnight/: the compiled contract and its key files (~68 MB), checked against the pins (section 14)
    ```
@@ -446,7 +445,7 @@ Only `cold-bundle.tar.gz`. It contains:
 | `cold-crossing/dist/` | The compiled scripts and `receiver.html` |
 | `cold-crossing/node_modules/` | Production dependencies only |
 | `cold-crossing/prover-keys/` | Public proving keys for shielded spends (section 13), with `SHA256SUMS`. Only if you spend shielded coins or use wnight |
-| `cold-crossing/wnight/` | The compiled wnight contract and its proving keys (section 14), with `SHA256SUMS`. Only if you wrap or redeem wNIGHT (with the scripts or `dist/cold-shielded-page.html`, section 15) |
+| `cold-crossing/wnight/` | The compiled wnight contract and its proving keys (section 14), with `SHA256SUMS`. Only if you wrap or redeem wNIGHT (with the scripts or `dist/cold-page.html`, section 15) |
 | `cold-crossing/tools/` | `qr_scan.py`, the Python QR scanner. Only if you use it |
 | `cold-crossing/pylibs/` | The unzipped OpenCV and NumPy wheels. Only if you use the Python scanner |
 | `cold-crossing/README.md` | These instructions, to read on the cold machine |
@@ -523,7 +522,9 @@ parsing it.
   comparison with `cold-transfer` output) and T22 (stale snapshot warning) were not explicitly checked.
 - The sponsor's DUST cap and regeneration rate lines read wallet internals and may not appear if the internal shape changes.
 - What 1AM means by "fee 1 DUST" (section 9).
-- **The cold page (`dist/cold-page.html`, section 10): three transfers verified, the rest not.** The third, on 2026-11-30 with the current page (wallet SDK 2.0.1 build), landed too (T31). On 2026-11-13 two NIGHT transfers
+- **The cold page (`dist/cold-page.html`, sections 10 and 15): merged on 2026-12-01 and not yet run on a network or on
+  Tails (T58).** The unshielded flow keeps the old page's code and checks (`coldpage/core.ts`), and `test:page` runs the old
+  page's steps on it; what follows was verified with the old unshielded page. Three transfers verified, the rest not. The third, on 2026-11-30 with the current page (wallet SDK 2.0.1 build), landed too (T31). On 2026-11-13 two NIGHT transfers
   built and signed by the page on Tails (Tor Browser) were submitted by `sponsor-submit` and landed on Preprod (T30–T32), the
   second with the snapshot loaded as a file, the recipient address worked out from that wallet's recovery phrase (the page
   warned about it on the review), and `tx.hex` returned by QR with the same SHA-256 shown by the page and by `qr-decode`. The
@@ -844,57 +845,84 @@ disconnects. The scripts now redact it (section 2). Revoke any token that has be
 
 ## 10. Cold page: the cold side in a browser
 
-`npm run build` also writes `dist/cold-page.html`: one self-contained file (about 15 MB) that does what `cold-export-public`
-and `cold-transfer` do, in a browser, with no Node on the cold machine. **Status: two NIGHT transfers made with it on Tails landed on
-Preprod (T30–T32, 2026-11-13); section 6 lists what is still not run.** The Node scripts remain the path with the most testing.
+`npm run build` also writes `dist/cold-page.html`: one self-contained file (about 28 MB) that does what `cold-export-public`,
+`cold-transfer`, `cold-shielded-transfer`, `cold-deposit` and `cold-redeem` do, in a browser, with no Node on the cold
+machine. Until phase 6 the unshielded transfer had a page of its own (about 15 MB, ledger only); the two were merged into
+this one (owner's choice, 2026-12-01). **Status: the merged page is tested offline only (`test:page`, T54 to T57). The old
+unshielded page made two NIGHT transfers on Tails that landed on Preprod (T30–T32, 2026-11-13); the merged page has not yet
+run on Tails or on a network.** Section 15 has the shielded flows; this section the page and the unshielded transfer.
 
-**What it is.** The page holds the ledger 9 WebAssembly module (the same one the wallet SDK uses), its JavaScript glue, and a
-few plain-JavaScript libraries: `@scure/bip39`, `@scure/bip32` and the SDK's HD package for the keys, `fflate` and
-`@noble/hashes` for QR frames, `qrcode-generator` and `jsqr` for the codes. The build prints the list and the file's SHA-256.
-It does **not** contain the wallet SDK's wallets or its network code. It builds the transfer with the same ledger calls the SDK
-makes for an unshielded transfer with `payFees: false` (`packages/cold/src/coldpage/core.ts`; `cold-transfer.ts` is the reference).
+**What it is.** The page holds the ledger 9, zkir v2 and zkir v3 WebAssembly modules, the onchain runtime v4,
+`compact-runtime` and the wnight contract (inlined only if its hash is the pinned one in `core/wnightpins.ts`), and a few
+plain-JavaScript libraries: `@scure/bip39`, `@scure/bip32` and the SDK's HD package for the keys, `fflate` and
+`@noble/hashes` for QR frames, `qrcode-generator` and `jsqr` for the codes. The build prints the list and the file's
+SHA-256. It does **not** contain the wallet SDK's wallets or its network code. It builds an unshielded transfer with the
+same ledger calls the SDK makes with `payFees: false` (`packages/cold/src/coldpage/core.ts`; `cold-transfer.ts` is the
+reference), and the shielded flows with the Node scripts' own code (section 15). The proving key files are not inside it:
+an unshielded transfer needs none.
 
 **No network.** Nothing is loaded from outside the file, and its security policy (`connect-src 'none'`) makes the browser refuse
 any connection the page might attempt. `test:page` checks both. The policy is a second lock: the machine should still be offline.
 
-**Using it**
+**Using it on Tails.** Tor Browser can only open files in `~/Tor Browser/`, and WebAssembly needs security level Standard.
+The key files are only needed for the shielded flows (section 15).
 
-1. Copy `dist/cold-page.html` to the cold machine and compare its SHA-256 with the one the build printed. Open it in a browser.
-2. **Your wallet:** choose the network, type the recovery phrase and passphrase, press *Derive address*. Compare the address with
-   the one you know. The first time, take `cold-public.json` to the hot machine (download, or QR kind `pubkey`) for `hot-watch`.
-3. **Snapshot:** bring a fresh `cold-unshielded.snapshot.json` from `hot-watch`: drop the file, paste it, drop or paste the
-   `.mqr` frames from `tools/qr_scan.py` (`--clipboard` puts them on the clipboard), or scan with the camera.
-4. **Transfer:** recipient, token, amount in the smallest unit (STAR for NIGHT), validity in minutes. *Review* shows the plan,
-   and the cold machine's clock in large type: check it, because the expiry is counted from it.
-   If the recipient is another wallet of yours and you have its recovery phrase but not its address, open *Or work out the
-   recipient address from the recipient wallet's recovery phrase*: the page fills in the address and clears the phrase. Only
-   the address is worked out; nothing is signed with that phrase. A mistyped passphrase gives a different, empty wallet with no
-   warning, so compare the address when you can.
-5. Type `SEND`. The page signs, decodes its own result again and compares it with the plan, then shows `tx.hex` as text, as a
-   download and as QR codes (kind `tx`). Take it to the hot machine and run `sponsor-submit` as usual.
+```bash
+cd ~/cold-bundle/cold-crossing
+sha256sum dist/cold-page.html                   # compare with the build's
+(cd prover-keys && sha256sum -c SHA256SUMS) && (cd wnight && sha256sum -c SHA256SUMS)
+mkdir -p ~/"Tor Browser"/cold
+cp dist/cold-page.html ~/"Tor Browser"/cold/
+find prover-keys wnight -type f ! -name SHA256SUMS -exec cp {} ~/"Tor Browser"/cold/ \;
+ls ~/"Tor Browser"/cold/                        # the page and 15 key files
+```
 
-**Checks it keeps** (the same rules as `cold-transfer`, plus one): the snapshot must be for the chosen network, for the derived
-address, and at protocol version 2000000 or above; pending coins give a warning; the recipient must be an unshielded address of
-the chosen network; the amount is digits (or proper thousands commas) and no more than the snapshot holds; mainnet needs a box
-ticked; nothing is signed without a typed `SEND`; the prover the ledger is given only rejects. New: after signing, the bytes are
-decoded and refused unless they spend exactly the planned coins with this wallet's key, pay exactly the planned outputs, carry
-the planned expiry, and contain nothing else. QR input goes through the same frame checks as `qr-decode` (one session, SHA-256,
-4 MB decompression limit).
+Both folders have a `SHA256SUMS`, so only the key files go into the one folder; the page checks each file against its
+own pins anyway. Files from the hot machine (snapshot, feeds) go into the same folder before you load them.
+
+1. **Your wallet:** open `~/Tor Browser/cold/cold-page.html`, choose the network, type the recovery phrase and passphrase,
+   press *Derive addresses*. Compare both addresses with the ones you know. The first time, take `cold-public.json` to the
+   hot machine (download, or QR kind `pubkey`) for `hot-watch`: an unshielded transfer and a wrap need it.
+2. **Key files:** only for a shielded send, a wrap or a redeem (section 15). Skip for an unshielded transfer.
+3. **From the hot machine:** for an unshielded transfer, a fresh `cold-unshielded.snapshot.json` from `hot-watch` (hot page
+   step 2a). Load or drop the file, paste it, paste the `.mqr` frames from `tools/qr_scan.py` (`--clipboard` puts them on the
+   clipboard), or scan with the camera if the browser can use one (Tails cannot). The page tells a snapshot and the two
+   feeds apart by content and says, for each, what it found.
+4. **What to do:** *Unshielded transfer*: recipient, token, amount in the smallest unit (STAR for NIGHT), validity in
+   minutes. If the recipient is another wallet of yours and you have its recovery phrase but not its address, open *Or work
+   out the recipient address from the recipient wallet's recovery phrase*: the page fills in the address and clears the
+   phrase. Only the address is worked out; nothing is signed with that phrase. A mistyped passphrase gives a different,
+   empty wallet with no warning, so compare the address when you can.
+5. **Review:** the plan, the coins it spends, and the cold machine's clock in large type: check it, because the expiry is
+   counted from it. Type `SEND` and press *Sign*. The page signs, decodes its own result again and compares it with the plan.
+6. **Take it to the hot machine:** `tx.hex` as text, as a download and as QR codes (kind `tx`). Run `sponsor-submit` as
+   usual (or hot page steps 3 and 4).
+
+**Checks it keeps for an unshielded transfer** (the same rules as `cold-transfer`, plus one): the snapshot must be for the
+chosen network, for the derived address, and at protocol version 2000000 or above, and hold coins; pending coins give a
+warning; the recipient must be an unshielded address of the chosen network; the amount is digits (or proper thousands
+commas) and no more than the snapshot holds; mainnet needs a box ticked; nothing is signed without a typed `SEND`; the
+prover the ledger is given only rejects. New: after signing, the bytes are decoded and refused unless they spend exactly the
+planned coins with this wallet's key, pay exactly the planned outputs, carry the planned expiry, and contain nothing else.
+QR input goes through the same frame checks as `qr-decode` (one session, SHA-256, 4 MB decompression limit).
 
 **What it cannot check.** How old the snapshot is: a transfer built from a stale one is refused by the network (nothing is
 lost). And the clock: the expiry is set from the cold machine's clock, which the page shows before you sign.
 
-**Differences from the Node scripts.** The signing key is held in the page's memory as text between *Derive address* and
-closing the tab (*Clear everything* drops it sooner); the Node script holds it for a few seconds. A browser is a larger program
-than Node with its own history and extensions: use a private window with no extensions, and close it afterwards. The page
-stores nothing (no cookies, no local storage). On Tor Browser the "Safer" and "Safest" levels turn WebAssembly off, and the page
-then says the ledger module could not start.
+**Differences from the Node scripts.** The keys are held in the page's memory between *Derive addresses* and editing the
+phrase, pressing *Clear everything* or closing the tab; the Node scripts hold them for a few seconds. A browser is a larger
+program than Node with its own history and extensions: use a private window with no extensions, and close it afterwards.
+The page stores nothing (no cookies, no local storage). On Tor Browser the "Safer" and "Safest" levels turn WebAssembly
+off, and the page then says it could not start. It is about 28 MB and starts four WebAssembly modules, so it takes longer to
+open than the old unshielded page did.
 
-**Tests.** `npm test` covers the page's pure code (amounts, addresses, coin choice, snapshot checks, QR frames in both
-directions between Node and the page). `npm run test:sdk` builds the same transfer with the page's code and with the SDK facade
-(random throwaway keys, made-up snapshots; NIGHT with change, several coins, exact amount, another token) and compares them, and
-checks keys, addresses and `cold-public.json` against the Node scripts. `npm run test:page` drives the built page in headless
-Chromium through the whole flow and checks its output with the Node code. All three use fake data: none of them is a run on a network.
+**Tests.** `npm test` covers the page's pure code (amounts, addresses, coin choice, snapshot checks, telling the inputs apart,
+QR frames in both directions between Node and the page). `npm run test:sdk` builds the same unshielded transfer with the
+page's code and with the SDK facade (random throwaway keys, made-up snapshots; NIGHT with change, several coins, exact
+amount, another token) and compares them, checks keys, addresses and `cold-public.json` against the Node scripts, and the
+wrap's NIGHT inputs against the SDK balancer. `npm run test:page` drives the built page in headless Chromium through two
+unshielded transfers and a proved wrap and checks the output with the Node code. All three use fake data: none of them is
+a run on a network.
 
 **After a wallet SDK or ledger upgrade**, run `test:sdk` before trusting a new page: it is what notices if the SDK starts
 building transfers differently from the page.
@@ -923,11 +951,28 @@ server with Ctrl+C; a script that is still running is stopped with it. `--dir` i
 
 **The steps on the page**
 
-0. **This server:** lists the saved sponsor states in the folder (address and age, from the file names) and warns when
-   there is none. *Sync the sponsor now* runs `sponsor-sync` (no arguments), so step 4 later only catches up; start it
+0. **This server:** shows the sponsor's address, which the server learns once at start from `sponsor-sync --address`
+   (derived from `SPONSOR_MNEMONIC`, offline, nothing saved; the terminal prints it as `Sponsor:`). It lists the saved
+   wallet states in the folder (address and age, from the file names), the sponsor's first and marked "the sponsor's",
+   any other as "another wallet's" (step 4 does not use those), and warns when the sponsor has none. *Sync the sponsor now* runs `sponsor-sync` (no arguments), so step 4 later only catches up; start it
    first. *Stop* saves what it has so far.
-1. **Public key file:** receive `cold-public.json` from the cold page (QR kind `pubkey`, a file, or paste). Once per wallet.
-2. **Snapshot:** *Take a snapshot* runs `hot-watch` and shows its output. Then *Show as QR for the cold machine* (kind
+
+   **What are you doing on the cold machine?** Choose the goal, and the page shows only the steps it needs (*Show every
+   step* is the default):
+
+   | Goal | Steps | Files for the cold machine |
+   |---|---|---|
+   | Unshielded transfer | 1, 2a, 3, 4, 5 | `cold-unshielded.snapshot.json` |
+   | Wrap | 1, 2a, 2b (contract feed), 3, 4, 5 | `cold-unshielded.snapshot.json`, `cold-contract.feed.json` |
+   | Send shielded | 2b (zswap feed), 3, 4 | `cold-zswap.feed.json` |
+   | Redeem | 2b (both feeds), 3, 4 | `cold-zswap.feed.json`, `cold-contract.feed.json` |
+
+   All four are done on the one cold page (sections 10 and 15).
+
+   A shielded send and a redeem need no `cold-public.json`: step 3 opens without it.
+1. **Public key file:** receive `cold-public.json` from the cold page (QR kind `pubkey`, a file, or paste). Once per
+   wallet.
+2a. **Snapshot:** *Take a snapshot* runs `hot-watch` and shows its output. Then *Show as QR for the cold machine* (kind
    `snapshot`) or download it. The SHA-256 shown is the one the cold page shows when it reads the snapshot.
 3. **Signed transfer:** receive `tx.hex` from the cold page (QR kind `tx`, a file, or paste). The page shows its SHA-256 and
    the same plan `sponsor-submit` prints (From, coins, To, Change, expiry).
@@ -936,10 +981,10 @@ server with Ctrl+C; a script that is still running is stopped with it. `--dir` i
 5. **Landed?** *Take a fresh snapshot and check* runs `hot-watch` again. If none of the coins the transfer spent are in the
    new snapshot, the page says it landed. That snapshot is also the one for the next transfer.
 
-**2b. Feeds for the cold shielded page** (section 15): *Make the zswap feed* runs `hot-zswap-feed --list cold-shielded-txs.txt
+**2b. Feeds** (section 15): *Make the zswap feed* runs `hot-zswap-feed --list cold-shielded-txs.txt
 --out cold-zswap.feed.json`, *Make the contract feed* runs `hot-contract-feed` (the pinned contract). Each feed can then be
 shown as QR codes (kinds `zswapfeed` and `contractfeed`) or downloaded. Both are public data and need no `cold-public.json`.
-Step 3 takes the `tx.hex` the cold shielded page makes like any other, and shows the plan `sponsor-submit` prints for a
+Step 3 takes the `tx.hex` of a shielded send, a wrap or a redeem like any other, and shows the plan `sponsor-submit` prints for a
 shielded send or a wnight call.
 
 **What protects it**
@@ -1115,43 +1160,26 @@ slow machine make the feeds just before carrying them over. Options: `--feed`, `
 (redeem), `--keys`, `--wnight`, `--out`; `TTL_MINUTES` for a deposit (default 60, at most 120).
 
 
-## 15. Cold shielded page: send shielded, wrap and redeem in a browser
+## 15. Cold page: send shielded, wrap and redeem in a browser
 
-`npm run build` also writes `dist/cold-shielded-page.html` (about 28 MB): what `cold-shielded-transfer`, `cold-deposit` and
-`cold-redeem` do, in a browser, with no Node on the cold machine. **Status: tested offline only (T54 to T57); not yet run on
-Preprod or on Tails.** It is a separate page on purpose: `dist/cold-page.html` (unshielded transfers, section 10) stays byte
-for byte the page tested on Tails.
+The cold page (section 10) also does what `cold-shielded-transfer`, `cold-deposit` and `cold-redeem` do, with every proof
+made in the browser. **Status: tested offline only (T54 to T57); not yet run on Preprod or on Tails.**
 
-**What it is.** One file holding the ledger 9, zkir v2 and zkir v3 WebAssembly modules, the onchain runtime v4,
-`compact-runtime` and the wnight contract (inlined only if its hash is the pinned one in `core/wnightpins.ts`), plus the
-same small libraries as the cold page. The build prints the list and the file's SHA-256. It builds every transaction with
-the code the Node scripts use (`coldshielded.ts`, `coldcontract.ts`, `wnightfiles.ts`) and proves it in the browser. It
-loads nothing, and its security policy (`connect-src 'none'`) refuses any connection. The key files are not inside it:
-you pick them, and each is accepted only if its SHA-256 is pinned (the wallet SDK's pins for the zswap files and the public
-parameters, `wnightpins.ts` for the wnight ones).
+**What it adds for these flows.** It builds every transaction with the code the Node scripts use (`coldshielded.ts`,
+`coldcontract.ts`, `wnightfiles.ts`) and proves it in the browser with the inlined zkir v2 and v3 provers. The key files
+are not inside the page: you pick them, and each is accepted only if its SHA-256 is pinned (the wallet SDK's pins for the
+zswap files and the public parameters, `wnightpins.ts` for the wnight ones).
 
-**Using it on Tails.** Tor Browser can only open files in `~/Tor Browser/`, and WebAssembly needs security level Standard.
+**Using it on Tails.** Copy the page and the key files into `~/Tor Browser/cold/` as in section 10, then:
 
-```bash
-cd ~/cold-bundle/cold-crossing
-sha256sum dist/cold-shielded-page.html          # compare with the build's
-(cd prover-keys && sha256sum -c SHA256SUMS) && (cd wnight && sha256sum -c SHA256SUMS)
-mkdir -p ~/"Tor Browser"/shielded
-cp dist/cold-shielded-page.html ~/"Tor Browser"/shielded/
-find prover-keys wnight -type f ! -name SHA256SUMS -exec cp {} ~/"Tor Browser"/shielded/ \;
-ls ~/"Tor Browser"/shielded/                    # the page and 15 key files
-```
-
-Both folders have a `SHA256SUMS`, so only the key files go into the one folder; the page checks each file against its
-own pins anyway.
-
-1. Open `~/Tor Browser/shielded/cold-shielded-page.html`. Type the phrase and passphrase, press *Derive addresses*, and
-   compare both addresses with the ones you know.
-2. *Load key files…*: select every file in that folder (about 95 MB; the page hashes each one). The list says, for each
-   flow, what it still needs.
-3. Bring what the flow needs from the hot machine (hot page step 2b, or `npm run hot:zswap-feed` / `hot:contract-feed` /
-   `hot:watch`): load or drop the files, paste them, or paste the frames `tools/qr_scan.py --clipboard` gives. Copy files
-   into `~/Tor Browser/shielded/` first. The page tells the three apart.
+1. **Your wallet:** as in section 10. For a wrap, the hot machine needs `cold-public.json` (once per wallet and network)
+   to take the snapshot.
+2. *Load key files…*: select every key file in that folder (about 95 MB; the page hashes each one). The list says, for
+   each flow, what it still needs.
+3. Bring what the flow needs from the hot machine (hot page steps 2a and 2b, or `npm run hot:watch` /
+   `hot:zswap-feed` / `hot:contract-feed`): a shielded send the zswap feed `cold-zswap.feed.json`; a wrap the contract feed
+   `cold-contract.feed.json` and the snapshot `cold-unshielded.snapshot.json`; a redeem both feeds. Load or drop the
+   files, paste them, or paste the frames `tools/qr_scan.py --clipboard` gives. The page tells them apart.
 4. Choose *Send shielded*, *Wrap* or *Redeem*, fill in the amount (and the recipient), press *Review*.
 5. Check the plan and the clock, type `SEND`, press *Build and prove*. **The page stops responding while it proves**:
    about 3½ minutes for a wrap, 11½ to 13 for a redeem and two minutes per coin and output for a send on the Tails laptop
@@ -1168,17 +1196,14 @@ one minted coin, exactly the planned NIGHT coins owned and signed by this wallet
 `redeem` call, the planned spends, the burn, change if any and exactly the planned NIGHT payout.
 
 **How a wrap's NIGHT gets in.** `cold-deposit` lets the wallet SDK's balancer add the NIGHT inputs and change to the proven
-call and sign them. The page does the same with the ledger directly (`addNightInputs` in `shieldedpage/core.ts`): smallest
-coins first, into the call's own intent, signed over that intent. `tests-sdk/shieldedpage.sdk.test.ts` checks it picks the
-same coins and change as the SDK.
+call and sign them. The page does the same with the ledger directly (`addNightInputs` in `coldpage/shielded.ts`): smallest
+coins first, into the call's own intent, signed over that intent. `tests-sdk/coldpage-shielded.sdk.test.ts` checks it picks
+the same coins and change as the SDK.
 
-**Differences from the Node scripts.** As for the cold page: the keys stay in the page's memory until the phrase is edited,
-*Clear everything* is pressed or the tab is closed; use a private window with no extensions. The page has no camera
-scanner; use `tools/qr_scan.py` and paste. compact-runtime's two uses of Node's `Buffer` (hex conversion) get a hex-only
-stand-in (`shieldedpage/buffer-shim.ts`).
+**Differences from the Node scripts.** As in section 10. compact-runtime's two uses of Node's `Buffer` (hex conversion) get
+a hex-only stand-in (`coldpage/buffer-shim.ts`).
 
-**Tests.** `npm run test:shieldedpage` drives the built page in headless Chromium: it starts offline, refuses network
-requests, derives the Node scripts' addresses, accepts key files by hash only, reads the real (old) Preprod zswap feed of
+**Tests.** `npm run test:page` also accepts key files by hash only, reads the real (old) Preprod zswap feed of
 `tests/fixtures`, refuses a contract feed for another contract, reads a contract feed sent as QR frames and a snapshot,
 and builds and proves a whole wrap against a stand-in contract state at the pinned address, which Node then checks. Send
 and redeem are not proved there (no coins in the fixture feed); their build code is the Node scripts', which passed on

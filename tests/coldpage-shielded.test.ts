@@ -1,9 +1,9 @@
-// The cold shielded page's pure parts (packages/cold/src/shieldedpage/core.ts): telling the three inputs apart, from
+// The cold page's shielded pure parts (packages/cold/src/coldpage/shielded.ts): telling the three inputs apart, from
 // text or QR frames, and choosing the wrap's NIGHT coins. The parts that need the SDK are in tests-sdk/.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { identifyInput, planNight } from 'cold-crossing/shieldedpage/core.js';
+import { identifyInput, planNight } from 'cold-crossing/coldpage/shielded.js';
 import { encodeFrames } from 'cold-crossing/mqr.js';
 
 const zswap = readFileSync(new URL('../../tests/fixtures/zswap-feed-preprod.json', import.meta.url), 'utf8');

@@ -1,4 +1,4 @@
-// What the cold shielded page does, without the page: shielded addresses, reading what crossed from the hot machine,
+// The cold page's shielded parts, without the page: shielded addresses, reading what crossed from the hot machine,
 // the NIGHT inputs of a wrap, and the checks on each finished transaction. The heavy parts are shared with the Node
 // scripts: coldshielded.ts (send), coldcontract.ts and wnightfiles.ts (wrap, redeem). The ledger is passed in (`L`), so
 // nothing here imports WebAssembly at run time and the tests run it under Node with the real ledger.
@@ -11,7 +11,7 @@ import type { SnapshotInfo } from '../snapshot.js';
 import { NIGHT } from '../txinfo.js';
 import { CONTRACT_FEED_KIND } from '../contractfeed.js';
 import { FEED_KIND } from '../zswapfeed.js';
-import { type ColdKeys, type NetworkName, wholeSeconds } from '../coldpage/core.js';
+import { type ColdKeys, type NetworkName, wholeSeconds } from './core.js';
 
 export type Ledger = typeof LedgerV9;
 
@@ -89,7 +89,7 @@ export const identifyInput = (text: string): { kind: InputKind; json: string; no
 export type NightCoin = { intentHash: string; outputNo: number; type: string; value: bigint };
 export type NightPlan = { amount: bigint; inputs: NightCoin[]; change: bigint };
 
-/** The same rule as the wallet SDK's balancer (and the cold page): smallest NIGHT coins first until the amount is covered. */
+/** The same rule as the wallet SDK's balancer (and planTransfer for an unshielded transfer): smallest NIGHT coins first until the amount is covered. */
 export const planNight = (info: Pick<SnapshotInfo, 'utxos'>, amount: bigint): NightPlan => {
   if (amount <= 0n) throw new Error('The amount must be positive.');
   const coins = info.utxos.filter((u) => u.type === NIGHT).sort((a, b) => (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));

@@ -1,5 +1,5 @@
 // compact-runtime converts to and from hex with Node's Buffer (utils.js fromHex/toHex, zswap.js), which browsers do not
-// have. scripts/build-cold-shielded-page.mjs injects this in the page bundle as `Buffer`: hex in, hex out, nothing more.
+// have. scripts/build-cold-page.mjs injects this in the page bundle as `Buffer`: hex in, hex out, nothing more.
 // Any other use fails loudly instead of doing something unexpected.
 import { fromHex, toHex } from '../hex.js';
 

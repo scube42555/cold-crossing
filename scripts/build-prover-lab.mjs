@@ -11,7 +11,8 @@ import { build } from 'esbuild';
 import { entry, packagesSrc } from './packages-src.mjs';
 import { pins, pinsSource, zkirDir } from './prover-lab-pins.mjs';
 
-// The ledger: found and started exactly as build-cold-page.mjs does (kept in step by hand; see that file for why).
+// The ledger: found and started as the unshielded cold page did before phase 6 (a classic script, started on demand).
+// The cold page now starts its modules with a top-level await instead (build-cold-page.mjs).
 const findLedgerDir = () => {
   let dir = dirname(fileURLToPath(import.meta.resolve('@midnightntwrk/wallet-sdk')));
   for (;;) {

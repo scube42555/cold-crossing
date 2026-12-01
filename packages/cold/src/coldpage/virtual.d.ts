@@ -1,4 +1,4 @@
-// Made by scripts/build-cold-shielded-page.mjs: each WebAssembly module inlined in the page and started (top-level
+// Made by scripts/build-cold-page.mjs: each WebAssembly module inlined in the page and started (top-level
 // await) before anything that imports it runs; the module is the package's own API. The pins are inlined at build time.
 declare module 'virtual:started-ledger-v9' {
   export * from '@midnightntwrk/ledger-v9';
