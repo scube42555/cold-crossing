@@ -37,3 +37,5 @@ __pycache__/
 
 # Prover lab experiment: public key files downloaded by scripts/fetch-prover-keys.mjs (large, not source)
 prover-keys/
+# The compiled wnight contract and its key files for the cold bundle, copied by scripts/copy-wnight.mjs (large, not source)
+wnight/

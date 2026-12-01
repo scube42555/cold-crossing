@@ -33,6 +33,9 @@ plan and its phases.
 | `cold-transfer` | cold | `COLD_MNEMONIC` or `COLD_SEED`; `COLD_PASSPHRASE` (optional) | Builds, signs, finalizes the transfer, writes `tx.hex` |
 | `sponsor-submit` | hot | `SPONSOR_MNEMONIC` or `SPONSOR_SEED`; `SPONSOR_PASSPHRASE` (optional) | Adds DUST for the fee and submits `tx.hex` |
 | `dust-watch` | hot | no | Lists the NIGHT coins that generate DUST for a DUST address and estimates the DUST generated, from public data (section 12). Passed on Preprod (T38); the estimate is not yet compared with a real balance |
+| `hot-contract-feed` | hot | no | Writes `cold-contract.feed.json`: the wnight contract's public states at one block, for a cold wrap or redeem (section 14) |
+| `cold-deposit` | cold | `COLD_MNEMONIC` or `COLD_SEED`; `COLD_PASSPHRASE` (optional) | Wraps NIGHT into wNIGHT: builds and proves wnight's `deposit` here, adds and signs the NIGHT inputs, writes `tx.hex` (section 14) |
+| `cold-redeem` | cold | `COLD_MNEMONIC` or `COLD_SEED`; `COLD_PASSPHRASE` (optional) | Redeems wNIGHT for NIGHT: spends the cold wallet's wNIGHT from the zswap feed into wnight's `redeem`, proves it all here, writes `tx.hex` (section 14) |
 | `dist/cold-page.html` | cold, in a browser | recovery phrase typed into the page | Does the work of `cold-export-public` and `cold-transfer` without Node (section 10). Two transfers passed on Preprod (T30–T32) |
 | `tools/hot_server.py` + `dist/hot-page.html` | hot, in a browser | none typed into the page; the scripts it starts read `SPONSOR_*` and `BLOCKFROST_PROJECT_ID` from the terminal it was started in | Runs `hot-watch` and `sponsor-submit` from a local page and moves the files as QR codes (section 11). **Not yet run on a real network** |
 
@@ -269,6 +272,9 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T48 *new* | The cold-crossing merge (`MERGE-PLAN.md` phase 1) changes no flow: same scripts in `dist/`, same bundle, cold code reaches for no network | Passed (26 Nov 2026), on Node 22.23.4: every suite; the `dist/` JavaScript identical apart from three import lines; the cold page's SHA-256 unchanged; the bundle from `packages/cold/bundle/` installs the same 119 packages as before the merge; `cold-export-public` and `cold-shielded-transfer --address` under `unshare -rn`; `tests/boundary.test.ts`. The wnight CLI ran `wallets` on Preprod from `packages/wnight-cli`. A cold transfer from a rebuilt bundle: passed on Preprod (2026-11-28, with the phase 2 bundle; see T49) |
 | T49 *new* | Wallet SDK 2.0.1, prover client 2.0.1, ledger-v9 1.0.2, effect 3.22.5 (`MERGE-PLAN.md` phase 2): one Preprod unshielded transfer and one shielded transfer from a rebuilt bundle | Every suite passed on Node 22.23.4 (26 Nov 2026); `prover-keys/` still match; section 5's offline checks passed; new cold page SHA-256 `dc867873…`. **Unshielded: passed on Preprod (2026-11-28).** Bundle rebuilt from `packages/cold/bundle/` (117 packages, 334 MB with `dist/` and `prover-keys/`), `ledger loads` and `prover-keys/` checked on Tails 5.12; `cold-transfer` signed 1 NIGHT there; `sponsor-submit` resumed the sponsor's saved state (5 s), fee 0.986 DUST as estimated, submitted `00d9d507…b9ecb6`, and the recipient received the NIGHT. **Shielded: passed on Preprod (2026-11-28).** Wallet B sent wNIGHT to A and A to the cold shielded address with the wnight CLI (SDK 2.0.1); on Tails, `cold-shielded-transfer` built and proved a wNIGHT transfer from a fresh `hot-zswap-feed` feed, `sponsor-submit` passed the dry run and submitted it, and the recipient received the wNIGHT |
 | T50 | One wallet layer (`MERGE-PLAN.md` phase 3): sponsor scripts and the wnight CLI save to `.wallet-state/<network>-<address>.json` (stamped, checked before a restore), move the old `wallet-state-<address>.json` and wnight's seed-hash files there on the first save, and a wallet synced by one side is resumed by the other | Offline: passed (29 Nov 2026, Node 22.23.4): every suite; `tests/walletstate.test.ts` (names, the three file kinds, the chain check against a stand-in indexer, the move); the wnight CLI loads on the hot layer; testkit removed from the wnight CLI (39 packages fewer in the root lockfile, none added). On Preprod: **passed** (30 Nov 2026): `wnight-cli npm run wallets` moved both seed-hash files to `.wallet-state/preprod-<address>.json` (wallet A caught up 3283 updates in 2 min 8 s, wallet B resumed in 3 s, balances unchanged, no faucet prompt); `hot:sponsor-sync` on the same wallet as B then resumed from the file the CLI had saved 42 s earlier and synced in 3 s |
+| T51 *new* | `cold-deposit` (`MERGE-PLAN.md` phase 5): from a `hot-contract-feed` feed and a `hot-watch` snapshot, builds wnight's deposit with compact-runtime (no Midnight.js on the cold machine), proves it in-process, adds and signs the NIGHT inputs offline; `sponsor-submit` shows the call and submits it with DUST only and lists it for `hot-zswap-feed`; the cold wallet's wNIGHT grows | The builder matches Midnight.js on transcript, call, commitments and payout (`tests-sdk/coldcontract.sdk.test.ts`). Dry run offline under `unshare -rn` (30 Nov 2026, throwaway wallet, real Preprod feed): pinned files accepted, proved in 2 min 54 s, NIGHT inputs added offline, final check passed. The phase 4 prototype of the same flow landed on Preprod. **With the CLI: passed on Preprod (30 Nov 2026)**, run offline under `unshare -rn` on the hot machine with wallet A as the cold wallet: `sponsor-submit` showed the wnight call, submitted `004429466f42…a725d0` and listed it as "cold wnight deposit" in `cold-shielded-txs.txt`; the next zswap feed gave the cold wallet the new coin (T52). **From a rebuilt bundle on Tails: passed (30 Nov 2026)**: proved in 3 min 19 s (total 3 min 58 s), `sponsor-submit` submitted `002667ba95c1…46cdcc` and listed it; wallet A 39 → 40 wNIGHT |
+| T52 *new* | `cold-redeem`: from a contract feed and a zswap feed, spends the cold wallet's wNIGHT into wnight's redeem (fresh coin for the contract, burned) with change back, proves it all in-process; `sponsor-submit` submits it with DUST only; the recipient gets the NIGHT | Builder checked against Midnight.js (as T51). The phase 4 prototype landed on Preprod (`0095c1d9…`, 9 min 13 s). **With the CLI: passed on Preprod (30 Nov 2026)**, offline on the hot machine with wallet A: found the deposit's coin in the zswap feed, redeemed 1 wNIGHT to A; `sponsor-submit` submitted `0055d58047d4…64f2a3ef`. Wallet A went 39 → 40 → 39 wNIGHT and 14897 → 14896 → 14897 tNIGHT over T51 and T52. **From a rebuilt bundle on Tails: passed (30 Nov 2026)**: found 40 wNIGHT in 2 coins, spent the 1 wNIGHT coin (no change), proved in 11 min 29 s (total 11 min 43 s), within the zswap feed's expiry; `sponsor-submit` submitted `00e5180f5b02…01473fb6`; wallet A back to 39 wNIGHT and 14897 tNIGHT |
+| T53 *new* | The cold side refuses a contract feed for another contract or with other verifier keys, and accepts the contract and its key files by SHA-256 only (`core/wnightpins.ts`) | Feed checks, hash acceptance and pins: unit tests (`tests/wnightcold.test.ts`). **On Tails from the rebuilt bundle: passed (30 Nov 2026)**: `cold-deposit` with the real feed's address set to `ff…ff` stopped with "…not the pinned wnight contract e90a10bc…. Refusing." before asking for the phrase |
 
 **How the new tests are run**
 
@@ -353,6 +359,7 @@ Node tarball you will run offline. The examples use `node-v22.23.4-linux-x64.tar
    npm ci --ignore-scripts             # all dependencies, including dev, from the lockfile; no install scripts
    npm run build                       # writes dist/, dist/receiver.html and dist/cold-page.html
    npm run fetch:prover-keys           # prover-keys/: 8 public files (~26 MB) for shielded spends (section 13)
+   npm run copy:wnight                 # wnight/: the compiled contract and its key files (~68 MB), checked against the pins (section 14)
    ```
 
 3. **Assemble a clean bundle.** It holds only production dependencies, so `typescript` and `jsqr` stay out of the offline machine.
@@ -364,7 +371,8 @@ Node tarball you will run offline. The examples use `node-v22.23.4-linux-x64.tar
    cp packages/cold/bundle/package.json packages/cold/bundle/package-lock.json "$BUNDLE/cold-crossing/"
    cp -r dist "$BUNDLE/cold-crossing/"
    cp README.md "$BUNDLE/cold-crossing/"
-   cp -r prover-keys "$BUNDLE/cold-crossing/"    # only needed for shielded spends (section 13)
+   cp -r prover-keys "$BUNDLE/cold-crossing/"    # only needed for shielded spends (section 13) and wnight (section 14)
+   cp -r wnight "$BUNDLE/cold-crossing/"         # only needed to wrap or redeem wNIGHT (section 14)
    cd "$BUNDLE/cold-crossing"
    npm ci --omit=dev --ignore-scripts
    find node_modules \( -name '*.node' -o -name '*.so' \)    # expect only @msgpackr-extract/... (see below)
@@ -373,7 +381,7 @@ Node tarball you will run offline. The examples use `node-v22.23.4-linux-x64.tar
 
    The bundle's `package.json` and lockfile come from `packages/cold/bundle/`, not the project root: the root lockfile
    also holds the wnight packages' tree, whose test kit npm 10 would otherwise pull onto the cold machine (Docker and SSH
-   clients). The two hold the same versions; `npm test` checks it. With Node 22.23.4's npm the bundle has 117 packages (119 before the SDK 2.0.1 upgrade).
+   clients). The two hold the same versions; `npm test` checks it. With Node 22.23.4's npm the bundle has 122 packages (117 before `compact-runtime` and `zkir-v3` came in for wnight in phase 5, 119 before the SDK 2.0.1 upgrade).
 
    `package.json` is required offline because `"type": "module"` in it makes the `dist/*.js` files load as ES modules.
    Native files in the `find` output would need to match the cold CPU and glibc, so look into them before going on. The
@@ -431,7 +439,8 @@ Only `cold-bundle.tar.gz`. It contains:
 | `cold-crossing/package-lock.json` | Records exact versions |
 | `cold-crossing/dist/` | The compiled scripts and `receiver.html` |
 | `cold-crossing/node_modules/` | Production dependencies only |
-| `cold-crossing/prover-keys/` | Public proving keys for shielded spends (section 13), with `SHA256SUMS`. Only if you spend shielded coins |
+| `cold-crossing/prover-keys/` | Public proving keys for shielded spends (section 13), with `SHA256SUMS`. Only if you spend shielded coins or use wnight |
+| `cold-crossing/wnight/` | The compiled wnight contract and its proving keys (section 14), with `SHA256SUMS`. Only if you wrap or redeem wNIGHT |
 | `cold-crossing/tools/` | `qr_scan.py`, the Python QR scanner. Only if you use it |
 | `cold-crossing/pylibs/` | The unzipped OpenCV and NumPy wheels. Only if you use the Python scanner |
 | `cold-crossing/README.md` | These instructions, to read on the cold machine |
@@ -455,6 +464,8 @@ node -e "import('@midnightntwrk/wallet-sdk/ledger/v9').then(() => console.log('l
 PYTHONPATH=pylibs python3 -c "import cv2, numpy; print(cv2.__version__)"
 # for shielded spends: every key file must say OK
 (cd prover-keys && sha256sum -c SHA256SUMS)
+# for wnight: every file must say OK
+(cd wnight && sha256sum -c SHA256SUMS)
 ```
 
 Run everything from your home folder. On Tails it is in RAM, so you copy the bundle again after each reboot unless you use
@@ -1040,3 +1051,53 @@ node dist/qr-send.js tx tx.hex --html tx-qr.html --chunk 600                    
 Settings: `COLD_TX_LIST` (default `cold-shielded-txs.txt`), `FEED_FILE` (default `cold-zswap.feed.json`); options
 `--list`, `--out` (hot), `--feed`, `--keys`, `--out` (cold). The feed and the list are wallet data: `.gitignore` and the
 pre-commit hook keep them out of commits.
+
+## 14. Wrap and redeem wNIGHT from the cold machine (wnight)
+
+wnight is the 1:1 shielded wrapper for NIGHT (`packages/contract`). `deposit(amount, nonce)` locks NIGHT in the contract and
+mints the same amount of wNIGHT to the caller's shielded key; `redeem(coin, recipient)` burns wNIGHT and pays the same
+amount of NIGHT from the contract to an unshielded address. `cold-deposit` and `cold-redeem` make both calls from the cold
+wallet, with its keys staying on the cold machine. Every proof that involves the cold wallet is made there, so a
+compromised hot machine cannot change who gets the minted wNIGHT or the redeemed NIGHT. `MERGE-PLAN.md` phase 4
+(`spike/phase4/README.md`) has the research behind it.
+
+**What the hot machine provides.** Besides the usual `hot-watch` snapshot (deposit) or zswap feed (redeem), the contract
+feed: `npm run hot:contract-feed` reads wnight's state, its zswap chain state and the ledger parameters at one block. All of
+it is public. The cold scripts refuse a feed for any contract but the one pinned in `packages/core/src/wnightpins.ts`
+(generated by `npm run pin:wnight` and committed), or whose verifier keys are not the pinned ones. A feed with false or
+stale values cannot move funds: both calls are entirely in the transaction's guaranteed part, and the ledger rechecks
+every value they read, so the whole transaction is rejected (no fee, nothing moved). Build the call within one sitting
+of making the feed; any deposit or redeem by anyone in between makes it fail that way.
+
+**What the cold machine needs.** The bundle's `wnight/` folder (the compiled contract and its proving keys, checked
+against the pins by `npm run copy:wnight` and accepted by hash only by the cold scripts) and `prover-keys/` (the zswap
+keys and the parameters for k = 14 and 15). The cold side builds the call with `compact-runtime` alone
+(`packages/cold/src/coldcontract.ts`), not Midnight.js: 5 more packages in the bundle instead of about 25.
+`tests-sdk/coldcontract.sdk.test.ts` checks it against Midnight.js.
+
+```bash
+# hot, first (its own terminal): sync the sponsor, so the last step only catches up
+npm run hot:sponsor-sync
+
+# WRAP 1 NIGHT
+npm run hot:watch                                # cold-unshielded.snapshot.json
+npm run hot:contract-feed                        # cold-contract.feed.json
+# cold (copy both over; amount in STAR, 1 NIGHT = 1,000,000):
+node dist/cold-deposit.js 1000000                # about 3 minutes of proving on a fast laptop, 3 1/2 on the Tails laptop
+# hot (copy tx.hex back): shows the call, the NIGHT locked and the mint; lists it in cold-shielded-txs.txt
+npm run hot:sponsor-submit
+
+# REDEEM 1 wNIGHT (to the cold wallet's own unshielded address unless a recipient is given)
+npm run hot:zswap-feed                           # cold-zswap.feed.json: must include the deposit (it does once listed)
+npm run hot:contract-feed
+# cold (copy both over; amount in wNIGHT's smallest unit, paid out as the same number of STAR):
+node dist/cold-redeem.js 1000000 [mn_addr_...]   # about 10 minutes of proving on a fast laptop, 11 1/2 to 13 on the Tails laptop
+# hot:
+npm run hot:sponsor-submit
+```
+
+Proving takes memory as well as time: about 0.7 GiB for a deposit and 1.4 to 1.6 GiB for a redeem (phase 4), within the
+Tails laptop's 3.2 GiB. A redeem's expiry comes from the zswap feed (spend within about 50 minutes of making it), so on a
+slow machine make the feeds just before carrying them over. Options: `--feed`, `--snapshot` (deposit), `--zswap-feed`
+(redeem), `--keys`, `--wnight`, `--out`; `TTL_MINUTES` for a deposit (default 60, at most 120).
+
