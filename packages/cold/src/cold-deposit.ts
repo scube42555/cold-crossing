@@ -6,7 +6,7 @@
 //
 // 1. The call is built here from the contract feed with compact-runtime (coldcontract.ts), against the pinned contract.
 // 2. It is proved here: the contract's deposit proof and the minted coin's output proof (about 3 minutes on a fast
-//    laptop, about 5 on the Tails laptop).
+//    laptop, 3 1/2 on the Tails laptop).
 // 3. The wallet SDK, offline, adds this wallet's NIGHT inputs and change from the snapshot, as cold-transfer does, and
 //    they are signed here. Its proving service refuses: that part needs no proof.
 // 4. tx.hex then goes to sponsor-submit, which adds the DUST fee and submits. Afterwards, list the transaction for
@@ -88,7 +88,7 @@ console.log(`From:      ${ownAddress}  (${formatNight(available)} NIGHT in the s
 console.log(`Lock:      ${amount} STAR (${formatNight(amount)} NIGHT) in the contract`);
 console.log(`Mint:      ${formatNight(amount)} wNIGHT (token ${color.slice(0, 8)}...${color.slice(-8)}) to this wallet's own shielded key`);
 console.log(`Expires:   ${localStamp(ttl)}  (TTL ${ttlMinutes} minutes)`);
-console.log('Proving:   here, in WebAssembly: about 3 minutes on a fast laptop, 5 on an old one');
+console.log('Proving:   here, in WebAssembly: about 3 minutes on a fast laptop, 3 1/2 on an old one');
 console.log("Fee:       paid by the hot machine's sponsor wallet");
 if (ageMinutes > 30) console.warn('WARNING:   the contract feed is over 30 minutes old. Any deposit or redeem since then makes this call fail (nothing is lost; make a new feed).');
 if (ageMinutes < -5) console.warn('WARNING:   the contract feed is dated in the future by this machine\'s clock. Check the clock: the expiry is counted from it.');

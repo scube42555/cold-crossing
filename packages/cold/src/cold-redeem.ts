@@ -9,8 +9,8 @@
 //
 // The coins are rebuilt from the zswap feed with this wallet's keys (as cold-shielded-transfer does). The call is built
 // from the contract feed with compact-runtime against the pinned contract, this wallet's spend and change are added in
-// the same guaranteed section, and everything is proved here: about 9 to 11 minutes on a fast laptop, 15 to 18 on the
-// Tails laptop. Nothing unshielded is signed: the NIGHT comes from the contract. sponsor-submit adds the DUST fee.
+// the same guaranteed section, and everything is proved here: about 9 to 11 minutes on a fast laptop, 11 1/2 to 13 on
+// the Tails laptop. Nothing unshielded is signed: the NIGHT comes from the contract. sponsor-submit adds the DUST fee.
 import { NETWORK, NETWORK_ID } from './config.js';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -92,7 +92,7 @@ console.log(`wNIGHT:    ${formatNight(have?.total ?? 0n)} in ${have?.count ?? 0}
 console.log(`Burn:      ${formatNight(amount)} wNIGHT; spends ${plan.inputs.length} coin(s) (${plan.inputs.map((c) => formatNight(c.value)).join(' + ')}), change ${formatNight(plan.change)} wNIGHT back to this wallet`);
 console.log(`Pay:       ${amount} STAR (${formatNight(amount)} NIGHT) from the contract to ${recipientText}${recipientText === ownAddress ? '  (this wallet)' : ''}`);
 console.log(`Expires:   ${localStamp(ttl)}  (the zswap feed's root is valid until ${localStamp(feedDeadline(zfeed))})`);
-console.log(`Proving:   here, in WebAssembly: about 10 minutes on a fast laptop, 15 to 18 on an old one`);
+console.log(`Proving:   here, in WebAssembly: about 10 minutes on a fast laptop, 11 1/2 to 13 on an old one`);
 console.log("Fee:       paid by the hot machine's sponsor wallet");
 if (ageMinutes > 30) console.warn('WARNING:   the contract feed is over 30 minutes old. Any deposit or redeem since then makes this call fail (nothing is lost; make a new feed).');
 console.log('');
