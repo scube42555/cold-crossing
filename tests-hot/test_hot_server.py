@@ -172,6 +172,23 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(state["files"], {"cold-public.json": None, "cold-unshielded.snapshot.json": None, "tx.hex": None,
                                           "cold-zswap.feed.json": None, "cold-contract.feed.json": None})
         self.assertEqual(state["sponsorStates"], [])
+        self.assertEqual(state["sponsorAddress"], SPONSOR_ADDRESS)  # from `sponsor-sync --address`, offline
+        self.assertIsNone(state["sponsorAddressNote"])
+
+    def test_the_sponsor_address_is_only_taken_from_a_well_formed_answer_for_this_network(self):
+        os.environ.pop("SPONSOR_MNEMONIC")
+        self.assertEqual(self.api("state", {})["sponsorAddress"], None)
+        self.assertIn("not set", self.api("state", {})["sponsorAddressNote"])
+        os.environ["SPONSOR_MNEMONIC"] = MARKER
+        for out in ("mn_addr1" + "q" * 52, "mn_addr_preview1" + "q" * 52, "junk", ""):
+            dist = os.path.join(self.dir, "dist-" + str(len(os.listdir(self.dir))))
+            os.mkdir(dist)
+            with open(os.path.join(dist, "sponsor-sync.js"), "w") as f:
+                f.write("console.log(%s);\n" % json.dumps(out))
+            hot = hot_server.Hot(self.dir, "preprod", "node", dist)
+            address, note = hot.sponsor_address()
+            self.assertIsNone(address, out)
+            self.assertIn("could not derive", note)
 
     def test_saved_sponsor_states_are_listed_by_name_and_age_only(self):
         name = "wallet-state-%s.json" % SPONSOR_ADDRESS

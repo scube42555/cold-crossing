@@ -16,7 +16,7 @@ const pageUrl = pathToFileURL(resolve('dist/prover-lab.html')).href;
 const profile = mkdtempSync(join(tmpdir(), 'prover-lab-test-'));
 const chromium = spawn(
   process.env.CHROMIUM ?? 'chromium',
-  ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', '--no-sandbox', 'about:blank'],
+  ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', '--disable-gpu', '--no-sandbox', 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] },
 );
 const cleanUp = () => {

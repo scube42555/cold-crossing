@@ -70,6 +70,9 @@ type State = {
   env: { sponsorSecret: boolean; blockfrost: boolean; needsBlockfrost: boolean; proofServerSet: boolean; allowMainnet: boolean };
   /** Saved wallet states in the server's folder: address (from the file name) and when it was last saved. */
   sponsorStates: { address: string; mtime: number }[];
+  /** The sponsor's address, derived by the server from SPONSOR_MNEMONIC (offline), or null with the reason. */
+  sponsorAddress: string | null;
+  sponsorAddressNote: string | null;
   built: boolean;
   /** hot-zswap-feed and hot-contract-feed are built. */
   feedsBuilt?: boolean;
@@ -378,20 +381,67 @@ const ageText = (seconds: number): string =>
 
 /** Sync ahead: say early whether step 4 will find a synced sponsor, so the slow sync can start now. */
 const sponsorStateChecks = (list: HTMLElement, s: State): void => {
-  const states = [...s.sponsorStates].sort((a, b) => b.mtime - a.mtime);
-  if (states.length === 0) {
-    check(list, 'warn', 'No saved sponsor wallet state in this folder: step 4 would sync the sponsor from scratch, which takes hours (and a shielded transfer expires about 50 minutes after its feed). Press "Sync the sponsor now" first.');
-    return;
-  }
+  const sponsor = s.sponsorAddress;
+  // The sponsor's own state first, then the others, newest first.
+  const states = [...s.sponsorStates].sort((a, b) => Number(b.address === sponsor) - Number(a.address === sponsor) || b.mtime - a.mtime);
+  const short = (a: string): string => `${a.slice(0, 18)}...${a.slice(-8)}`;
+  if (sponsor) check(list, 'info', `The sponsor (SPONSOR_MNEMONIC) is ${sponsor}.`);
+  else if (s.env.sponsorSecret) check(list, 'warn', `The sponsor's address is unknown: ${s.sponsorAddressNote ?? 'not derived'}. So this page cannot say which saved state below is the sponsor's.`);
   const now = Date.now() / 1000;
   for (const st of states) {
     const a = st.address;
-    check(list, now - st.mtime > DAY_S ? 'info' : 'ok', `Saved wallet state for ${a.slice(0, 18)}...${a.slice(-8)}, last saved ${ageText(now - st.mtime)} ago.${now - st.mtime > DAY_S ? ' Step 4 catches up first; to have that done early, press "Sync the sponsor now".' : ''}`);
+    const old = now - st.mtime > DAY_S;
+    const mine = sponsor !== null && a === sponsor;
+    const whose = mine ? 'the sponsor\'s' : sponsor ? 'another wallet\'s' : '';
+    check(
+      list,
+      sponsor && !mine ? 'info' : old ? 'info' : 'ok',
+      `Saved wallet state${whose ? ` (${whose})` : ''} for ${short(a)}, last saved ${ageText(now - st.mtime)} ago.` +
+        (old && (mine || !sponsor) ? ' Step 4 catches up first; to have that done early, press "Sync the sponsor now".' : '') +
+        (sponsor && !mine ? ' Step 4 does not use it.' : ''),
+    );
   }
-  check(list, 'info', 'Step 4 resumes from the saved state whose address is the sponsor\'s (SPONSOR_MNEMONIC). Another address means a sync from scratch.');
+  if (sponsor) {
+    if (!states.some((st) => st.address === sponsor)) {
+      check(list, 'warn', 'No saved state for the sponsor in this folder: step 4 would sync the sponsor from scratch, which takes hours (and a shielded transfer expires about 50 minutes after its feed). Press "Sync the sponsor now" first.');
+    }
+  } else if (states.length === 0) {
+    check(list, 'warn', 'No saved sponsor wallet state in this folder: step 4 would sync the sponsor from scratch, which takes hours (and a shielded transfer expires about 50 minutes after its feed). Press "Sync the sponsor now" first.');
+  } else {
+    check(list, 'info', 'Step 4 resumes from the saved state whose address is the sponsor\'s (SPONSOR_MNEMONIC). Another address means a sync from scratch.');
+  }
 };
 
+// ---------------------------------------------------------------- the goal: which steps this transfer needs
+
+type Goal = '' | 'unshielded' | 'wrap' | 'send' | 'redeem';
+const goal = (): Goal => (document.querySelector<HTMLInputElement>('input[name="goal"]:checked')?.value ?? '') as Goal;
+/** Per goal: the steps it needs, and the feeds of step 2b. Step 5 checks landing by the spent NIGHT coins, so only
+ * goals that spend them have it. */
+const GOALS: Record<Exclude<Goal, ''>, { pub: boolean; zfeed: boolean; cfeed: boolean; plan: string }> = {
+  unshielded: { pub: true, zfeed: false, cfeed: false, plan: 'Steps 1 and 2a: the snapshot (cold-unshielded.snapshot.json) for the cold page. No feeds. Then 3 to 5.' },
+  wrap: { pub: true, zfeed: false, cfeed: true, plan: 'Steps 1 and 2a: the snapshot (cold-unshielded.snapshot.json), and step 2b: the contract feed (cold-contract.feed.json). The cold page needs both. Then 3 to 5.' },
+  send: { pub: false, zfeed: true, cfeed: false, plan: 'Step 2b: the zswap feed (cold-zswap.feed.json) for the cold page. No public key file and no snapshot. Then 3 and 4.' },
+  redeem: { pub: false, zfeed: true, cfeed: true, plan: 'Step 2b: the zswap feed (cold-zswap.feed.json) and the contract feed (cold-contract.feed.json) for the cold page. No public key file and no snapshot. Then 3 and 4.' },
+};
+const applyGoal = (): void => {
+  const g = goal();
+  const want = g === '' ? { pub: true, zfeed: true, cfeed: true, plan: '' } : GOALS[g];
+  const off = (e: Element, on: boolean): void => {
+    e.classList.toggle('off', !on);
+  };
+  off($('s1'), want.pub);
+  off($('s2'), want.pub);
+  off($('s5'), want.pub);
+  off($('sF'), want.zfeed || want.cfeed);
+  for (const e of document.querySelectorAll('.zfeed')) off(e, want.zfeed);
+  for (const e of document.querySelectorAll('.cfeed')) off(e, want.cfeed);
+  $('goalPlan').textContent = want.plan || 'Every step is shown. Choose a goal above to see only the ones it needs.';
+};
+for (const r of document.querySelectorAll<HTMLInputElement>('input[name="goal"]')) r.addEventListener('change', () => render());
+
 const render = (): void => {
+  applyGoal();
   if (!state) return;
   const s = state;
   $('network').textContent = s.network;
@@ -432,7 +482,7 @@ const render = (): void => {
     show($('pubNow'), true);
   }
 
-  // Step 2
+  // Step 2a
   unlock('s2', pubOk);
   button('watchBtn').disabled = !pubOk || busy || !s.built;
   button('syncBtn').disabled = busy || !s.built || !s.env.sponsorSecret;
@@ -482,14 +532,17 @@ const render = (): void => {
     [FILE_CFEED, 'Contract feed', 'cfeedQr', 'cfeedDl'],
   ] as const) {
     const f = s.files[name];
+    const wanted = goal() === '' || (qr === 'zfeedQr' ? GOALS[goal() as Exclude<Goal, ''>].zfeed : GOALS[goal() as Exclude<Goal, ''>].cfeed);
+    if (!wanted) continue;
     if (f) check(feedList, 'info', `${label}: ${name}, ${f.size} bytes, made ${localStamp(new Date(f.mtime * 1000))} (this machine's clock).`);
     else check(feedList, 'info', `${label}: not made yet.`);
     button(qr).disabled = !f || busy;
     show($(dl), !!f);
   }
 
-  // Step 3
-  unlock('s3', pubOk);
+  // Step 3: inspecting tx.hex needs no cold-public.json; a shielded send or a redeem never has one to give.
+  const g = goal();
+  unlock('s3', pubOk || g === 'send' || g === 'redeem');
   const tx = i?.tx ?? null;
   let txOk = false;
   if (tx === null) {
@@ -531,7 +584,7 @@ const render = (): void => {
       out.textContent = `The snapshot (taken ${when}) is not for the sender of tx.hex, so it cannot tell whether the transfer landed.`;
       out.className = 'banner warn';
     } else if (tx.inputsInSnapshot === 0) {
-      out.textContent = `Landed: none of the ${tx.inputs} coin(s) the transfer spent are in the snapshot taken ${when}. The balances in step 2 are the wallet's new ones.`;
+      out.textContent = `Landed: none of the ${tx.inputs} coin(s) the transfer spent are in the snapshot taken ${when}. The balances in step 2a are the wallet's new ones.`;
       out.className = 'banner ok';
     } else {
       out.textContent = `Not seen yet: ${tx.inputsInSnapshot} of the ${tx.inputs} coin(s) the transfer spends are still in the snapshot taken ${when}. Wait a little and check again.`;

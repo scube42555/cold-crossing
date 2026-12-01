@@ -103,7 +103,7 @@ const token = new URL(openUrl).hash.slice(1);
 
 const chromium = spawn(
   process.env.CHROMIUM ?? 'chromium',
-  ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', '--no-sandbox', 'about:blank'],
+  ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', '--disable-gpu', '--no-sandbox', 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] },
 );
 const cleanUp = () => {
@@ -218,8 +218,42 @@ try {
     const checks = await text('envChecks');
     assert.match(checks, /BLOCKFROST_PROJECT_ID is not set/);
     assert.match(checks, /sponsor wallet's secret is set/);
+    assert.match(checks, /The sponsor \(SPONSOR_MNEMONIC\) is mn_addr_preprod1rwkswmczy5przerxkwn5anxtgjge40a5m6cputamv9styeplzx3q222lwj\./);
+    assert.match(checks, /No saved state for the sponsor in this folder/);
+    // With a saved state for the sponsor and one for another wallet, it says which is which.
+    const sponsorState = inFolder('wallet-state-mn_addr_preprod1rwkswmczy5przerxkwn5anxtgjge40a5m6cputamv9styeplzx3q222lwj.json');
+    const otherState = inFolder(`wallet-state-mn_addr_preprod1${'q'.repeat(52)}.json`);
+    writeFileSync(sponsorState, '{}');
+    writeFileSync(otherState, '{}');
+    await cdp('Page.navigate', { url: 'about:blank' });
+    await cdp('Page.navigate', { url: openUrl });
+    await until(`document.getElementById('envChecks').textContent.includes("another wallet's")`, 'the saved states');
+    const named = await text('envChecks');
+    assert.match(named, /Saved wallet state \(the sponsor's\) for mn_addr_preprod1rw\.\.\.3q222lwj, last saved 1 min ago\.(?! Step 4 does not)/);
+    assert.ok(named.indexOf("(the sponsor's)") < named.indexOf("(another wallet's)"), 'the sponsor first');
+    assert.match(named, /Saved wallet state \(another wallet's\) for mn_addr_preprod1qq\.\.\.qqqqqqqq, last saved 1 min ago\. Step 4 does not use it\./);
+    assert.doesNotMatch(named, /No saved state for the sponsor/);
+    rmSync(sponsorState);
+    rmSync(otherState);
     assert.equal(await locked('s2'), true);
     assert.equal(await disabled('watchBtn'), true);
+  });
+
+  await step('the goal shows only the steps it needs; a shielded send or a redeem needs no public key file', async () => {
+    const off = (id) => page(`document.getElementById(${JSON.stringify(id)}).classList.contains('off')`);
+    const want = {
+      goalSend: { s1: false, s2: false, s5: false, sF: true, zfeedBtn: true, cfeedBtn: false, s3open: true, plan: /cold-zswap\.feed\.json.*No public key file and no snapshot/ },
+      goalRedeem: { s1: false, s2: false, s5: false, sF: true, zfeedBtn: true, cfeedBtn: true, s3open: true, plan: /cold-zswap\.feed\.json.*cold-contract\.feed\.json/ },
+      goalWrap: { s1: true, s2: true, s5: true, sF: true, zfeedBtn: false, cfeedBtn: true, s3open: false, plan: /Steps 1 and 2a: the snapshot \(cold-unshielded\.snapshot\.json\), and step 2b: the contract feed \(cold-contract\.feed\.json\)\. The cold page needs both/ },
+      goalUnshielded: { s1: true, s2: true, s5: true, sF: false, zfeedBtn: false, cfeedBtn: false, s3open: false, plan: /Steps 1 and 2a: the snapshot.*No feeds/ },
+      goalAll: { s1: true, s2: true, s5: true, sF: true, zfeedBtn: true, cfeedBtn: true, s3open: false, plan: /Every step is shown/ },
+    };
+    for (const [radio, w] of Object.entries(want)) {
+      await click(radio);
+      for (const id of ['s1', 's2', 's5', 'sF', 'zfeedBtn', 'cfeedBtn']) assert.equal(!(await off(id)), w[id], `${radio}: ${id}`);
+      assert.equal(!(await locked('s3')), w.s3open, `${radio}: step 3`); // no cold-public.json in the folder yet
+      assert.match(await text('goalPlan'), w.plan);
+    }
   });
 
   await step('refuses a cold-public.json for another network, or frames of another kind', async () => {
@@ -265,7 +299,7 @@ try {
     assert.ok(await page(`document.querySelector('#snapQrBox svg') !== null`));
   });
 
-  await step('the feeds for the cold shielded page: each runs its script with fixed arguments and shows as QR frames of its kind', async () => {
+  await step('the feeds for the cold page: each runs its script with fixed arguments and shows as QR frames of its kind', async () => {
     assert.match(await text('feedChecks'), /Zswap feed: not made yet/);
     assert.match(await text('txListNote'), /cold-shielded-txs\.txt is not in the folder/);
     await click('zfeedBtn');

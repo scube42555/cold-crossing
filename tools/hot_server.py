@@ -6,14 +6,16 @@
 Start it in the terminal where you normally run the hot scripts, with the same environment (MIDNIGHT_NETWORK,
 BLOCKFROST_PROJECT_ID, SPONSOR_MNEMONIC and so on, set with `read -rs`). Open the URL it prints: it carries a
 one-time token after the #. The page receives cold-public.json and tx.hex from the cold machine (camera, dropped
-file or paste), shows the snapshot and the two feeds the cold shielded page needs as QR codes, and submits after you
+file or paste), shows the snapshot and the two feeds the cold page needs as QR codes, and submits after you
 type SUBMIT.
 
 All the Midnight work is done by the existing scripts in dist/ (hot-watch, hot-zswap-feed, hot-contract-feed,
 sponsor-sync, sponsor-submit, hot-inspect), started with fixed arguments in --dir. sponsor-sync can be started early, so that step 4 only catches
 up. The scripts inherit this process's environment and read the secrets themselves, as
 they do from a terminal. This server only checks WHETHER the sponsor secret and the Blockfrost token are set; it
-never copies, logs or sends them, and no request can change a script's arguments or environment.
+never copies, logs or sends them, and no request can change a script's arguments or environment. At start it runs
+`sponsor-sync --address` once (offline) to learn the sponsor's public address, so the page can say which saved
+wallet state is the sponsor's.
 
 Only 127.0.0.1 can connect. Every API call needs the token, and requests whose Host or Origin is not this server
 are refused, so other web pages open in the same browser cannot drive it.
@@ -180,6 +182,8 @@ class Hot:
         self.dist = dist or os.path.join(REPO, "dist")
         self.job = None
         self.lock = threading.Lock()
+        self.sponsor_lock = threading.Lock()
+        self.sponsor = None  # (address, note), derived once: the environment does not change while this runs
         # The scripts get this process's environment unchanged, apart from settings that would make them disagree
         # with this server about the network or the file names.
         self.env = dict(os.environ, MIDNIGHT_NETWORK=network)
@@ -220,6 +224,31 @@ class Hot:
                         found[m.group(1)] = mtime
         return [{"address": a, "mtime": t} for a, t in sorted(found.items(), key=lambda x: -x[1])]
 
+    def sponsor_address(self):
+        """The sponsor's unshielded address (public), so the page can say which saved state is the sponsor's. Derived
+        once by `sponsor-sync --address` from the secret in this server's environment: offline, no state read or
+        written. Returns (address, None), or (None, why not). Nothing from the script's error output is passed on."""
+        if not any(os.environ.get(n, "") != "" for n in ("SPONSOR_MNEMONIC", "SPONSOR_SEED")):
+            return None, "SPONSOR_MNEMONIC is not set"
+        if not os.path.isfile(self.script("sponsor-sync")):
+            return None, "the scripts are not built"
+        with self.sponsor_lock:
+            if self.sponsor is None:
+                prefix = "mn_addr1" if self.network == "mainnet" else "mn_addr_%s1" % self.network
+                try:
+                    r = subprocess.run([self.node, self.script("sponsor-sync"), "--address"], cwd=self.dir, env=self.env,
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+                    out = r.stdout.strip()
+                    if r.returncode == 0 and STATE_RE.fullmatch("wallet-state-%s.json" % out) and out.startswith(prefix):
+                        self.sponsor = (out, None)
+                    else:
+                        self.sponsor = (None, "could not derive it from SPONSOR_MNEMONIC (sponsor-sync --address "
+                                              "exited with %d); run `node dist/sponsor-sync.js --address` in the "
+                                              "server's terminal to see why" % r.returncode)
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    self.sponsor = (None, "could not derive it (%s)" % type(e).__name__)
+            return self.sponsor
+
     def tx_list_count(self):
         """How many transactions the list for hot-zswap-feed names (lines that are not blank or comments); None if absent."""
         p = self.path(TX_LIST)
@@ -236,6 +265,7 @@ class Hot:
 
     def state(self, _body):
         set_ = lambda *names: any(os.environ.get(n, "") != "" for n in names)  # noqa: E731  (is it set; never its value)
+        sponsor = self.sponsor_address()
         return {
             "network": self.network,
             "dir": self.dir,
@@ -248,6 +278,8 @@ class Hot:
                 "allowMainnet": os.environ.get("ALLOW_MAINNET") == "1",
             },
             "sponsorStates": self.sponsor_states(),
+            "sponsorAddress": sponsor[0],
+            "sponsorAddressNote": sponsor[1],
             "built": all(os.path.isfile(self.script(s)) for s in ("hot-watch", "sponsor-submit", "hot-inspect", "sponsor-sync")),
             "feedsBuilt": all(os.path.isfile(self.script(s)) for s in ("hot-zswap-feed", "hot-contract-feed")),
             "txList": self.tx_list_count(),
@@ -483,6 +515,8 @@ def main(argv=None):
     print("Network: %s" % network)
     print("Folder:  %s" % hot.dir)
     print("Page:    dist/hot-page.html sha256 %s" % page_hash)
+    sponsor, note = hot.sponsor_address()
+    print("Sponsor: %s" % (sponsor or "unknown: %s" % note))
     print("Open:    http://127.0.0.1:%d/#%s" % (args.port, token))
     print("Press Ctrl+C to stop. A script that is still running is stopped too.", flush=True)  # flushed: the output may be a pipe
     try:
