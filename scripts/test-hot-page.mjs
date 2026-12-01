@@ -265,6 +265,25 @@ try {
     assert.ok(await page(`document.querySelector('#snapQrBox svg') !== null`));
   });
 
+  await step('the feeds for the cold shielded page: each runs its script with fixed arguments and shows as QR frames of its kind', async () => {
+    assert.match(await text('feedChecks'), /Zswap feed: not made yet/);
+    assert.match(await text('txListNote'), /cold-shielded-txs\.txt is not in the folder/);
+    await click('zfeedBtn');
+    await until(`!document.getElementById('zfeedQr').disabled`, 'hot-zswap-feed to finish');
+    assert.match(await text('feedLog'), /ARGS \["--list","cold-shielded-txs\.txt","--out","cold-zswap\.feed\.json"\]/);
+    await click('cfeedBtn');
+    await until(`!document.getElementById('cfeedQr').disabled`, 'hot-contract-feed to finish');
+    assert.equal(await banner('feedErr'), '');
+    assert.match(await text('feedChecks'), /Contract feed: cold-contract\.feed\.json, \d+ bytes, made /);
+    for (const [btn, kind, file] of [['zfeedQr', 'zswapfeed', 'cold-zswap.feed.json'], ['cfeedQr', 'contractfeed', 'cold-contract.feed.json']]) {
+      await click(btn);
+      await until(`(document.querySelector('#feedQrBox pre')?.textContent ?? '').includes('MQR1:${kind}:')`, `the ${kind} QR codes`);
+      const back = decodeMqrText(await page(`document.querySelector('#feedQrBox pre').textContent`));
+      assert.equal(back.kind, kind);
+      assert.equal(back.payload.toString('utf8'), readFileSync(inFolder(file), 'utf8'));
+    }
+  });
+
   await step('refuses a tx.hex that is not hex', async () => {
     await type('txText', 'hello; this is not hex');
     await click('txUse');

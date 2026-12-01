@@ -156,7 +156,7 @@ class ServerTest(unittest.TestCase):
                                                            "X-Hot-Token": self.token})
             self.assertEqual(conn.getresponse().status, 400)
             conn.close()
-        self.api("put", {"name": "tx.hex", "text": "ab" * 40000}, expect=400)
+        self.api("put", {"name": "tx.hex", "text": "ab" * 130_000}, expect=400)
 
     # ---------- state and files
 
@@ -169,7 +169,8 @@ class ServerTest(unittest.TestCase):
                                         "allowMainnet": os.environ.get("ALLOW_MAINNET") == "1"})
         self.assertNotIn(MARKER.encode(), raw)
         self.assertTrue(state["built"])
-        self.assertEqual(state["files"], {"cold-public.json": None, "cold-unshielded.snapshot.json": None, "tx.hex": None})
+        self.assertEqual(state["files"], {"cold-public.json": None, "cold-unshielded.snapshot.json": None, "tx.hex": None,
+                                          "cold-zswap.feed.json": None, "cold-contract.feed.json": None})
         self.assertEqual(state["sponsorStates"], [])
 
     def test_saved_sponsor_states_are_listed_by_name_and_age_only(self):
@@ -244,6 +245,40 @@ class ServerTest(unittest.TestCase):
         self.assertEqual([s["address"] for s in self.api("state", {})["sponsorStates"]], [SPONSOR_ADDRESS])
         os.environ.pop("SPONSOR_MNEMONIC", None)
         self.api("run", {"job": "sync"}, expect=400)
+
+    def test_feeds_run_with_fixed_arguments_and_their_files_can_be_read(self):
+        os.environ["COLD_TX_LIST"] = "elsewhere.txt"  # the server's file names win over the terminal's settings
+        os.environ["FEED_FILE"] = "elsewhere.json"
+        hot = hot_server.Hot(self.dir, "preprod", "node", FAKE_DIST)
+        self.srv.RequestHandlerClass = hot_server.make_handler(hot, self.token, self.port, self.page)
+        self.hot.close()
+        self.hot = hot
+        self.assertIsNone(self.api("state", {})["txList"])
+        with open(os.path.join(self.dir, "cold-shielded-txs.txt"), "w") as f:
+            f.write("# cold wnight deposit\n" + "ab" * 32 + "\n\n" + "cd" * 32 + "\n")
+        state = self.api("state", {})
+        self.assertEqual(state["txList"], 2)
+        self.assertTrue(state["feedsBuilt"])
+        self.api("run", {"job": "zswapfeed", "argv": ["--list", "x"], "env": {"X": "1"}})
+        job = self.wait_job(lambda j: not j["running"], "hot-zswap-feed to end")
+        self.assertEqual(job["rc"], 0)
+        self.assertIn('ARGS ["--list","cold-shielded-txs.txt","--out","cold-zswap.feed.json"]', job["log"])
+        self.assertIn("ENV COLD_TX_LIST= FEED_FILE=", job["log"])
+        self.api("run", {"job": "contractfeed", "argv": ["ff" * 32]})
+        job = self.wait_job(lambda j: not j["running"], "hot-contract-feed to end")
+        self.assertEqual(job["rc"], 0)
+        self.assertIn("ARGS []", job["log"])
+        files = self.api("state", {})["files"]
+        self.assertIsNotNone(files["cold-zswap.feed.json"])
+        self.assertIsNotNone(files["cold-contract.feed.json"])
+        self.assertIn("midnight-zswap-feed", self.api("get", {"name": "cold-zswap.feed.json"})["text"])
+        self.assertIn("wnight-contract-feed", self.api("get", {"name": "cold-contract.feed.json"})["text"])
+        self.api("put", {"name": "cold-zswap.feed.json", "text": "{}"}, expect=400)  # only the scripts write feeds
+
+    def test_a_redeem_sized_tx_hex_is_accepted(self):
+        big = "ab" * 30_000  # a wnight redeem's tx.hex is about 55,000 characters
+        self.assertEqual(self.api("put", {"name": "tx.hex", "text": big})["saved"], "tx.hex")
+        self.api("put", {"name": "tx.hex", "text": "ab" * 200_000}, expect=400)
 
     def test_only_one_script_at_a_time_and_no_file_changes_meanwhile(self):
         self.put_files()

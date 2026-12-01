@@ -53,7 +53,7 @@ const token = location.hash.slice(1);
 
 type FileInfo = { size: number; mtime: number } | null;
 type JobView = {
-  kind: 'watch' | 'submit' | 'sync';
+  kind: 'watch' | 'submit' | 'sync' | 'zswapfeed' | 'contractfeed';
   running: boolean;
   rc: number | null;
   prompt: boolean;
@@ -71,6 +71,10 @@ type State = {
   /** Saved wallet states in the server's folder: address (from the file name) and when it was last saved. */
   sponsorStates: { address: string; mtime: number }[];
   built: boolean;
+  /** hot-zswap-feed and hot-contract-feed are built. */
+  feedsBuilt?: boolean;
+  /** How many transactions cold-shielded-txs.txt lists for the zswap feed; null when it does not exist. */
+  txList?: number | null;
   job: JobView | null;
 };
 type Problem = { error: string };
@@ -121,6 +125,8 @@ const api = async <T>(name: string, body: Record<string, unknown> = {}): Promise
 const FILE_PUBLIC = 'cold-public.json';
 const FILE_SNAPSHOT = 'cold-unshielded.snapshot.json';
 const FILE_TX = 'tx.hex';
+const FILE_ZFEED = 'cold-zswap.feed.json';
+const FILE_CFEED = 'cold-contract.feed.json';
 
 let state: State | undefined;
 let info: Inspect | undefined;
@@ -461,6 +467,27 @@ const render = (): void => {
   button('snapQr').disabled = !snapOk;
   show($('snapDl'), snapOk);
 
+  // Step 2b: the feeds. Public data, no cold-public.json needed; the zswap feed needs the cold wallet's transaction list.
+  const feedsReady = (s.feedsBuilt ?? false) && !busy;
+  button('zfeedBtn').disabled = !feedsReady;
+  button('cfeedBtn').disabled = !feedsReady;
+  $('txListNote').textContent =
+    s.txList === null || s.txList === undefined
+      ? 'cold-shielded-txs.txt is not in the folder: the zswap feed needs the transactions that paid the cold wallet\'s shielded address listed there (one per line). sponsor-submit adds the ones it submits from the cold side.'
+      : `cold-shielded-txs.txt lists ${s.txList} transaction(s); the zswap feed includes them.`;
+  const feedList = $('feedChecks');
+  feedList.replaceChildren();
+  for (const [name, label, qr, dl] of [
+    [FILE_ZFEED, 'Zswap feed', 'zfeedQr', 'zfeedDl'],
+    [FILE_CFEED, 'Contract feed', 'cfeedQr', 'cfeedDl'],
+  ] as const) {
+    const f = s.files[name];
+    if (f) check(feedList, 'info', `${label}: ${name}, ${f.size} bytes, made ${localStamp(new Date(f.mtime * 1000))} (this machine's clock).`);
+    else check(feedList, 'info', `${label}: not made yet.`);
+    button(qr).disabled = !f || busy;
+    show($(dl), !!f);
+  }
+
   // Step 3
   unlock('s3', pubOk);
   const tx = i?.tx ?? null;
@@ -586,6 +613,22 @@ const runWatch = async (): Promise<boolean> => {
   }
 };
 
+const runFeed = async (job: 'zswapfeed' | 'contractfeed'): Promise<void> => {
+  setErr('feedErr', '');
+  stopQr($('feedQrBox'));
+  show($('feedCancel'), true);
+  try {
+    await api('run', { job });
+    const end = await follow($('feedLog'));
+    if (end.rc !== 0) setErr('feedErr', `${job === 'zswapfeed' ? 'hot-zswap-feed' : 'hot-contract-feed'} stopped without a feed (exit code ${end.rc ?? 'none'}). Its output above says why.`);
+  } catch (e) {
+    setErr('feedErr', messageOf(e));
+  } finally {
+    show($('feedCancel'), false);
+    await refresh().catch(() => undefined);
+  }
+};
+
 const followSubmit = async (): Promise<void> => {
   setErr('submitErr', '');
   show($('submitDone'), false);
@@ -699,6 +742,45 @@ $('snapDl').addEventListener('click', (e) => {
   })();
 });
 
+button('zfeedBtn').addEventListener('click', () => void runFeed('zswapfeed'));
+button('cfeedBtn').addEventListener('click', () => void runFeed('contractfeed'));
+button('feedCancel').addEventListener('click', () => void api('cancel').catch((e) => setErr('feedErr', messageOf(e))));
+for (const [name, kind, qr, dl] of [
+  [FILE_ZFEED, 'zswapfeed', 'zfeedQr', 'zfeedDl'],
+  [FILE_CFEED, 'contractfeed', 'cfeedQr', 'cfeedDl'],
+] as const) {
+  button(qr).addEventListener('click', () => {
+    void (async () => {
+      try {
+        const { text } = await api<{ text: string }>('get', { name });
+        showQr($('feedQrBox'), kind, text, name);
+      } catch (e) {
+        setErr('feedErr', messageOf(e));
+      }
+    })();
+  });
+  // Fetched when asked for, as the snapshot's download is.
+  $(dl).addEventListener('click', (e) => {
+    const a = $<HTMLAnchorElement>(dl);
+    if (a.dataset.ready === '1') {
+      a.dataset.ready = '';
+      return;
+    }
+    e.preventDefault();
+    void (async () => {
+      try {
+        const { text } = await api<{ text: string }>('get', { name });
+        if (a.href.startsWith('blob:')) URL.revokeObjectURL(a.href);
+        a.href = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
+        a.dataset.ready = '1';
+        a.click();
+      } catch (err) {
+        setErr('feedErr', messageOf(err));
+      }
+    })();
+  });
+}
+
 button('submitStart').addEventListener('click', () => {
   void (async () => {
     setErr('submitErr', '');
@@ -754,6 +836,11 @@ void (async () => {
         show($('watchCancel'), true);
         await follow($('watchLog'));
         show($('watchCancel'), false);
+        await refresh();
+      } else if (job.kind === 'zswapfeed' || job.kind === 'contractfeed') {
+        show($('feedCancel'), true);
+        await follow($('feedLog'));
+        show($('feedCancel'), false);
         await refresh();
       } else {
         await followSubmit();

@@ -6,10 +6,11 @@
 Start it in the terminal where you normally run the hot scripts, with the same environment (MIDNIGHT_NETWORK,
 BLOCKFROST_PROJECT_ID, SPONSOR_MNEMONIC and so on, set with `read -rs`). Open the URL it prints: it carries a
 one-time token after the #. The page receives cold-public.json and tx.hex from the cold machine (camera, dropped
-file or paste), shows the snapshot as QR codes, and submits after you type SUBMIT.
+file or paste), shows the snapshot and the two feeds the cold shielded page needs as QR codes, and submits after you
+type SUBMIT.
 
-All the Midnight work is done by the existing scripts in dist/ (hot-watch, sponsor-sync, sponsor-submit,
-hot-inspect), started with fixed arguments in --dir. sponsor-sync can be started early, so that step 4 only catches
+All the Midnight work is done by the existing scripts in dist/ (hot-watch, hot-zswap-feed, hot-contract-feed,
+sponsor-sync, sponsor-submit, hot-inspect), started with fixed arguments in --dir. sponsor-sync can be started early, so that step 4 only catches
 up. The scripts inherit this process's environment and read the secrets themselves, as
 they do from a terminal. This server only checks WHETHER the sponsor secret and the Blockfrost token are set; it
 never copies, logs or sends them, and no request can change a script's arguments or environment.
@@ -37,9 +38,12 @@ NETWORKS = ("undeployed", "preview", "preprod", "mainnet")
 PUBLIC = "cold-public.json"
 SNAPSHOT = "cold-unshielded.snapshot.json"
 TX = "tx.hex"
-FILES = (PUBLIC, SNAPSHOT, TX)
+ZSWAP_FEED = "cold-zswap.feed.json"  # hot-zswap-feed, for a shielded send or a redeem
+CONTRACT_FEED = "cold-contract.feed.json"  # hot-contract-feed, for a wrap or a redeem
+TX_LIST = "cold-shielded-txs.txt"  # the transactions hot-zswap-feed includes; sponsor-submit appends to it
+FILES = (PUBLIC, SNAPSHOT, TX, ZSWAP_FEED, CONTRACT_FEED)
 
-MAX_REQUEST = 64_000  # cold-public.json and tx.hex are a few kilobytes
+MAX_REQUEST = 256_000  # cold-public.json is small; a wnight redeem's tx.hex is about 55,000 characters
 MAX_SNAPSHOT = 4 * 1024 * 1024  # the same limit the QR tools use
 MAX_LOG = 2_000_000
 PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question
@@ -179,7 +183,7 @@ class Hot:
         # The scripts get this process's environment unchanged, apart from settings that would make them disagree
         # with this server about the network or the file names.
         self.env = dict(os.environ, MIDNIGHT_NETWORK=network)
-        for name in ("COLD_PUBLIC_FILE", "SNAPSHOT_FILE", "npm_config_dry_run"):
+        for name in ("COLD_PUBLIC_FILE", "SNAPSHOT_FILE", "COLD_TX_LIST", "FEED_FILE", "npm_config_dry_run"):
             self.env.pop(name, None)
 
     def path(self, name):
@@ -216,6 +220,14 @@ class Hot:
                         found[m.group(1)] = mtime
         return [{"address": a, "mtime": t} for a, t in sorted(found.items(), key=lambda x: -x[1])]
 
+    def tx_list_count(self):
+        """How many transactions the list for hot-zswap-feed names (lines that are not blank or comments); None if absent."""
+        p = self.path(TX_LIST)
+        if not os.path.isfile(p):
+            return None
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return sum(1 for line in f if line.strip() and not line.lstrip().startswith("#"))
+
     def sha_of(self, name):
         with open(self.path(name), "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()
@@ -237,6 +249,8 @@ class Hot:
             },
             "sponsorStates": self.sponsor_states(),
             "built": all(os.path.isfile(self.script(s)) for s in ("hot-watch", "sponsor-submit", "hot-inspect", "sponsor-sync")),
+            "feedsBuilt": all(os.path.isfile(self.script(s)) for s in ("hot-zswap-feed", "hot-contract-feed")),
+            "txList": self.tx_list_count(),
             "job": self.job.view(1 << 60) if self.job else None,  # status only; the log comes from /api/job
         }
 
@@ -305,6 +319,12 @@ class Hot:
                 dry = body.get("dryRun") is True
                 argv = [self.node, self.script("sponsor-submit"), TX] + (["--dry-run"] if dry else [])
                 extra = {"dryRun": dry, "txSha": self.sha_of(TX)}
+            elif kind == "zswapfeed":
+                # Public data only: the coin tree, with the cold wallet's transactions from the list (no key involved).
+                argv, extra = [self.node, self.script("hot-zswap-feed"), "--list", TX_LIST, "--out", ZSWAP_FEED], {}
+            elif kind == "contractfeed":
+                # Public data only: the pinned wnight contract's state at one block.
+                argv, extra = [self.node, self.script("hot-contract-feed")], {}
             elif kind == "sync":
                 # Only syncs the sponsor and saves its state, so that step 4 later only catches up. Reads the sponsor
                 # secret itself, from the environment it inherits, like sponsor-submit.

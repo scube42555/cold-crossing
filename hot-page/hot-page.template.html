@@ -141,9 +141,31 @@ ul.plain { margin: 6px 0; padding-left: 20px; }
     </div>
   </section>
 
+  <section id="sF">
+    <h2><span class="n">2b</span>Feeds for the cold shielded page</h2>
+    <p>For <span class="mono">cold-shielded-page.html</span> (or the cold scripts): a shielded send needs the <strong>zswap feed</strong>;
+      a wrap needs the <strong>contract feed</strong> and the snapshot from step 2; a redeem needs both feeds. Both are public data.
+      Make them just before you go to the cold machine: a spend from the zswap feed must be on chain within about 50 minutes,
+      and any wrap or redeem by anyone makes an older contract feed fail (nothing is lost; make a new one).</p>
+    <div class="actions"><button id="zfeedBtn" type="button" disabled>Make the zswap feed</button>
+      <button id="cfeedBtn" type="button" disabled>Make the contract feed</button>
+      <button id="feedCancel" class="secondary" type="button" hidden>Stop</button></div>
+    <p class="qrmeta" id="txListNote"></p>
+    <pre id="feedLog" class="log" hidden></pre>
+    <div id="feedErr" class="banner err" hidden></div>
+    <ul id="feedChecks" class="checks"></ul>
+    <div class="actions">
+      <button id="zfeedQr" type="button" disabled>Show the zswap feed as QR</button>
+      <a id="zfeedDl" class="btn secondary" download="cold-zswap.feed.json" hidden>Download the zswap feed</a>
+      <button id="cfeedQr" type="button" disabled>Show the contract feed as QR</button>
+      <a id="cfeedDl" class="btn secondary" download="cold-contract.feed.json" hidden>Download the contract feed</a>
+    </div>
+    <div id="feedQrBox"></div>
+  </section>
+
   <section id="s3" class="locked">
     <h2><span class="n">3</span>Receive the signed transfer</h2>
-    <p>The cold page (step 5) shows <span class="mono">tx.hex</span> as text, a download and QR codes. Bring it here.</p>
+    <p>The cold page (step 5) and the cold shielded page (step 6) show <span class="mono">tx.hex</span> as text, a download and QR codes. Bring it here.</p>
     <div id="txRecv"></div>
     <div id="txErr" class="banner err" hidden></div>
     <div id="txOut" hidden>

@@ -6,8 +6,8 @@
 import type * as LedgerV9 from '@midnightntwrk/ledger-v9';
 import type * as ZkirV2 from '@midnightntwrk/zkir-v2';
 import { CIRCUITS as ZSWAP_CIRCUITS } from './coldshielded.js';
-import { keyLocationFor } from './coldcontract.js';
-import type { ContractFeed } from './contractfeed.js';
+import { type ContractStates, keyLocationFor } from './coldcontract.js';
+import { type ContractFeed, contractFeedAgeMinutes, inspectContractFeed } from './contractfeed.js';
 import { fromHex } from './hex.js';
 import { WNIGHT_PINS } from './wnightpins.js';
 
@@ -57,6 +57,58 @@ export const checkFeedAgainstPins = (
     }
   }
   return state;
+};
+
+export type CheckedFeed = { feed: ContractFeed; states: ContractStates; ageMinutes: number };
+
+/** Read a contract feed's text and refuse it unless it is for the pinned contract with the pinned verifier keys. */
+export const contractStatesFrom = (
+  L: typeof LedgerV9,
+  text: string,
+  network: string,
+  now: Date,
+  sha256hex: (b: Uint8Array) => string,
+  pins: Pins = WNIGHT_PINS,
+): CheckedFeed => {
+  const feed = inspectContractFeed(text);
+  const contractState = checkFeedAgainstPins(L, feed, network, sha256hex, pins);
+  return {
+    feed,
+    ageMinutes: contractFeedAgeMinutes(feed, now),
+    states: {
+      address: feed.contractAddress,
+      contractState,
+      zswapChainState: L.ZswapChainState.deserialize(fromHex(feed.zswapChainState)),
+      ledgerParameters: L.LedgerParameters.deserialize(fromHex(feed.ledgerParameters)),
+    },
+  };
+};
+
+/**
+ * The cold side's last check on a finalized transaction: well formed, signatures and zswap proofs verify, and the
+ * shielded part nets to exactly `expected` per token (nothing for a redeem; minus the minted amount for a deposit,
+ * whose new coin is balanced by the contract's mint, not by an input). The contract proof is left to the node, which
+ * holds the contract (verifying it needs the contract on the ledger).
+ */
+export const checkFinalWith = (
+  L: typeof LedgerV9,
+  tx: LedgerV9.FinalizedTransaction,
+  network: string,
+  expected: ReadonlyMap<string, bigint> = new Map(),
+): void => {
+  const s = new L.WellFormedStrictness();
+  s.enforceBalancing = false;
+  s.verifySignatures = true;
+  s.enforceLimits = true;
+  s.verifyNativeProofs = true;
+  s.verifyContractProofs = false;
+  tx.wellFormed(L.LedgerState.blank(network), s, new Date());
+  const deltas = tx.guaranteedOffer?.deltas ?? new Map<string, bigint>();
+  for (const type of new Set([...deltas.keys(), ...expected.keys()])) {
+    const got = deltas.get(type) ?? 0n;
+    const want = expected.get(type) ?? 0n;
+    if (got !== want) throw new Error(`The shielded part nets to ${got} of token ${type}, not the expected ${want}`);
+  }
 };
 
 const V3_HEADER = new TextEncoder().encode('midnight:ir-source[v3-generic]:');

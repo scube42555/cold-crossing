@@ -9,10 +9,8 @@ import * as R from '@midnight-ntwrk/compact-runtime';
 import * as zkirV2 from '@midnightntwrk/zkir-v2';
 import * as zkirV3 from '@midnightntwrk/zkir-v3';
 import { type KeyPins, acceptKeyFiles, diskName, missingKeyFiles } from './coldshielded.js';
-import type { CompiledContract, ContractStates } from './coldcontract.js';
-import { type ContractFeed, contractFeedAgeMinutes, inspectContractFeed } from './contractfeed.js';
-import { fromHex } from './hex.js';
-import { acceptWnightFiles, checkFeedAgainstPins, wnightKeyMaterial, wnightProvingProvider } from './wnightfiles.js';
+import type { CompiledContract } from './coldcontract.js';
+import { type CheckedFeed, acceptWnightFiles, checkFinalWith, contractStatesFrom, wnightKeyMaterial, wnightProvingProvider } from './wnightfiles.js';
 
 export const sha256hex = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
 
@@ -53,23 +51,9 @@ export const loadContract = async (files: ColdFiles): Promise<{ contract: Compil
   return { contract: new mod.Contract({}), wnightDomain: mod.pureCircuits.wnightDomain };
 };
 
-export type CheckedFeed = { feed: ContractFeed; states: ContractStates; ageMinutes: number };
-
 /** Read the contract feed and refuse it unless it is for the pinned contract with the pinned verifier keys. */
-export const readContractFeed = (path: string, network: string, now: Date): CheckedFeed => {
-  const feed = inspectContractFeed(readFileSync(path, 'utf8'));
-  const contractState = checkFeedAgainstPins(ledgerV9, feed, network, sha256hex);
-  return {
-    feed,
-    ageMinutes: contractFeedAgeMinutes(feed, now),
-    states: {
-      address: feed.contractAddress,
-      contractState,
-      zswapChainState: ledgerV9.ZswapChainState.deserialize(fromHex(feed.zswapChainState)),
-      ledgerParameters: ledgerV9.LedgerParameters.deserialize(fromHex(feed.ledgerParameters)),
-    },
-  };
-};
+export const readContractFeed = (path: string, network: string, now: Date): CheckedFeed =>
+  contractStatesFrom(ledgerV9, readFileSync(path, 'utf8'), network, now, sha256hex);
 
 /** The wnight color: tokenType(wnightDomain(), contract address), as the contract computes it. */
 export const wnightColor = (wnightDomain: () => Uint8Array, address: string): string => R.rawTokenType(wnightDomain(), address);
@@ -81,24 +65,6 @@ export const proveCall = async (unproven: ledgerV9.UnprovenTransaction, files: C
     ledgerV9.CostModel.initialCostModel(),
   );
 
-/**
- * The cold side's last check on a finalized transaction: well formed, signatures and zswap proofs verify, and the
- * shielded part nets to exactly `expected` per token (nothing for a redeem; minus the minted amount for a deposit,
- * whose new coin is balanced by the contract's mint, not by an input). The contract proof is left to the node, which
- * holds the contract (verifying it needs the contract on the ledger).
- */
-export const checkFinal = (tx: ledgerV9.FinalizedTransaction, network: string, expected: ReadonlyMap<string, bigint> = new Map()): void => {
-  const s = new ledgerV9.WellFormedStrictness();
-  s.enforceBalancing = false;
-  s.verifySignatures = true;
-  s.enforceLimits = true;
-  s.verifyNativeProofs = true;
-  s.verifyContractProofs = false;
-  tx.wellFormed(ledgerV9.LedgerState.blank(network), s, new Date());
-  const deltas = tx.guaranteedOffer?.deltas ?? new Map<string, bigint>();
-  for (const type of new Set([...deltas.keys(), ...expected.keys()])) {
-    const got = deltas.get(type) ?? 0n;
-    const want = expected.get(type) ?? 0n;
-    if (got !== want) throw new Error(`The shielded part nets to ${got} of token ${type}, not the expected ${want}`);
-  }
-};
+/** See checkFinalWith (wnightfiles.ts): well formed, proofs and signatures verify, the shielded part nets to `expected`. */
+export const checkFinal = (tx: ledgerV9.FinalizedTransaction, network: string, expected: ReadonlyMap<string, bigint> = new Map()): void =>
+  checkFinalWith(ledgerV9, tx, network, expected);
