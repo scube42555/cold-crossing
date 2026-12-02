@@ -157,12 +157,18 @@ const svgOf = (text: string): string => {
   );
 };
 let qrTimer: number | undefined;
+/** What is cycling now, so that pressing its button again (a held Enter or Space repeats the press) changes nothing. */
+let qrShowing: { box: HTMLElement; kind: string; text: string } | undefined;
 const stopQr = (box: HTMLElement): void => {
   if (qrTimer !== undefined) window.clearInterval(qrTimer);
   qrTimer = undefined;
+  qrShowing = undefined;
   box.replaceChildren();
 };
 const showQr = (box: HTMLElement, kind: string, text: string, label: string): void => {
+  // Already showing this file here: keep its sequence and session. Starting over on every press would, with a held key,
+  // queue rebuilds faster than they run and flash codes from many sessions until the queue drained.
+  if (qrShowing?.box === box && qrShowing.kind === kind && qrShowing.text === text) return;
   stopQr(box);
   const payload = new TextEncoder().encode(text);
   const { frames, session } = encodeFramesWeb(kind, payload, crypto.getRandomValues(new Uint8Array(3)));
@@ -170,15 +176,14 @@ const showQr = (box: HTMLElement, kind: string, text: string, label: string): vo
   const wrap = el('div', undefined, 'qrbox');
   const qr = el('div', undefined, 'qr');
   const meta = el('div', undefined, 'qrmeta');
-  const status = el('p');
+  const status = el('p', undefined, 'qrframe');
   meta.append(
-    status,
     el('p', `${label}: MQR1 kind "${kind}", session ${session}. Receive it on the hot machine with the hot page, receiver.html or qr_scan.py.`),
     el('p', `SHA-256: ${payloadDigest(payload)}...  (the hot side prints the same value; compare them)`, 'digest'),
     el('p', 'Frames as text:'),
     el('pre', frames.join('\n')),
   );
-  wrap.append(qr, meta);
+  wrap.append(status, qr, meta); // the counter above the QR: the QR is about a screen high
   box.append(wrap);
   let i = 0;
   const draw = (): void => {
@@ -191,7 +196,7 @@ const showQr = (box: HTMLElement, kind: string, text: string, label: string): vo
       i = (i + 1) % frames.length;
       draw();
     }, 700);
-  }
+  }  qrShowing = { box, kind, text };
 };
 const downloadLink = (a: HTMLAnchorElement, text: string): void => {
   if (a.href.startsWith('blob:')) URL.revokeObjectURL(a.href);
@@ -491,6 +496,8 @@ function readZswapAgainLabels(): void {
 let stream: MediaStream | undefined;
 let scanTimer: number | undefined;
 let collect: { first: Frame; lines: Map<number, string> } | undefined;
+let lastSeen = 0; // the frame the camera read last
+let reads = 0; // QR codes the camera read, of any content: shows the camera and the decoder are working
 button('camBtn').addEventListener('click', () => void startCamera());
 button('camStop').addEventListener('click', () => stopCamera());
 
@@ -507,38 +514,89 @@ async function startCamera(): Promise<void> {
     return;
   }
   collect = undefined;
+  reads = 0;
+  lastSeen = 0;
+  $('camWarn').textContent = '';
+  $('camGrid').replaceChildren();
   const video = $<HTMLVideoElement>('video');
   video.srcObject = stream;
   await video.play();
   show($('camBox'), true);
   show($('camStop'), true);
   show($('camBtn'), false);
-  $('camStatus').textContent = 'Scanning… point the camera at the hot page\'s QR codes.';
+  $('camStatus').textContent = camProgress();
   const canvas = $<HTMLCanvasElement>('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return;
   scanTimer = window.setInterval(() => {
-    if (video.readyState < 2) return;
-    const w = video.videoWidth;
-    const h = video.videoHeight;
-    if (!w || !h) return;
-    canvas.width = w;
-    canvas.height = h;
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    // At most 960 pixels wide, as receiver.html does: shrinking smooths a real camera's noise and blur, and keeps each
+    // decode short on an HD or 4K camera.
+    const scale = Math.min(1, 960 / video.videoWidth);
+    const w = Math.round(video.videoWidth * scale);
+    const h = Math.round(video.videoHeight * scale);
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
     ctx.drawImage(video, 0, 0, w, h);
     const code = jsQR(ctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
     if (code?.data) acceptFrame(code.data);
-  }, 150);
+    else if (!collect) $('camStatus').textContent = camProgress();
+  }, 120);
 }
 
+/** What the scan has so far, and which frames it still needs. */
+function camProgress(): string {
+  if (!collect) {
+    const video = $<HTMLVideoElement>('video');
+    return `Scanning (camera ${video.videoWidth}×${video.videoHeight})… no transfer frame yet; QR codes read: ${reads}. Point the camera at the hot page's QR codes.`;
+  }
+  const { first, lines } = collect;
+  const missing: number[] = [];
+  for (let i = 1; i <= first.total; i++) if (!lines.has(i)) missing.push(i);
+  const still = missing.length === 0 ? '' : missing.length <= 12 ? ` Still needed: ${missing.join(', ')}.` : ` ${missing.length} still needed.`;
+  let where = '';
+  if (lastSeen && missing.length > 0) {
+    // Frames come round in order: how far the loop must go from the frame just read to the next one still needed.
+    let step = 1;
+    while (lines.has(((lastSeen - 1 + step) % first.total) + 1)) step++;
+    const next = ((lastSeen - 1 + step) % first.total) + 1;
+    where = ` Now at frame ${lastSeen}; next needed: frame ${next}${step === 1 ? ', the very next one' : `, ${step} frames on`}.`;
+  }
+  return `Transfer ${first.session} (${first.kind}): ${lines.size} of ${first.total} frames.${still}${where}`;
+}
+
+function drawGrid(): void {
+  const grid = $('camGrid');
+  grid.replaceChildren();
+  if (!collect) return;
+  for (let i = 1; i <= collect.first.total; i++) {
+    const cell = el('span', undefined, [collect.lines.has(i) ? 'got' : '', i === lastSeen ? 'now' : ''].join(' ').trim());
+    cell.title = `Frame ${i}`;
+    grid.append(cell);
+  }
+}
+
+// Every QR code read says something: a frame is counted, anything else is named as ignored, so a scan never sits silent.
 function acceptFrame(text: string): void {
-  if (text.length > 4000) return;
-  const f = parseFrame(text);
-  if (!f) return;
+  reads++;
+  const f = text.length > 4000 ? undefined : parseFrame(text);
+  if (!f) {
+    $('camWarn').textContent = 'A QR code was read, but it is not an MQR1 transfer frame. Ignored.';
+    $('camStatus').textContent = camProgress();
+    return;
+  }
   if (!collect) collect = { first: f, lines: new Map() };
   const first = collect.first;
-  if (f.session !== first.session || f.kind !== first.kind || f.total !== first.total || f.hash !== first.hash) return; // locked on the first transfer seen
+  if (f.session !== first.session || f.kind !== first.kind || f.total !== first.total || f.hash !== first.hash) {
+    // locked on the first transfer seen
+    $('camWarn').textContent = `A frame from another transfer (${f.kind}, session ${f.session}) was ignored: this scan is on session ${first.session}. Press Stop camera and scan again to switch.`;
+    return;
+  }
+  $('camWarn').textContent = '';
   collect.lines.set(f.index, text.trim());
-  $('camStatus').textContent = `Transfer ${first.session} (${first.kind}): ${collect.lines.size} of ${first.total} frames.`;
+  lastSeen = f.index;
+  drawGrid();
+  $('camStatus').textContent = camProgress();
   if (collect.lines.size === first.total) {
     const lines = Array.from({ length: first.total }, (_, i) => collect!.lines.get(i + 1)!);
     stopCamera();
@@ -558,6 +616,7 @@ function stopCamera(): void {
   show($('camBox'), false);
   show($('camStop'), false);
   show($('camBtn'), true);
+  $('camWarn').textContent = '';
 }
 
 // ---------------------------------------------------------------- step 4: what to do

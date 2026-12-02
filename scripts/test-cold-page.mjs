@@ -8,7 +8,7 @@
 // touches a network: the test fails if the page requests anything but its own file.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,6 +17,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import * as L from '@midnightntwrk/ledger-v9';
 import * as R from '@midnight-ntwrk/compact-runtime';
 import { startBrowser } from './cdp.mjs';
+import { fakeCameraArgs, writeFakeCamera } from './fake-camera.mjs';
 import { deriveShieldedColdKeys } from '../dist/coldpage/shieldedkeys.js';
 import { planNight, verifyDeposit } from '../dist/coldpage/shielded.js';
 import { checkFinalWith } from '../dist/wnightfiles.js';
@@ -132,7 +133,15 @@ const step = async (name, fn) => {
 
 // ---------- the run ----------
 
-const b = await startBrowser();
+// The fake camera: a QR code that is not a frame, then the transfer snapshot's frames.
+const cameraDir = mkdtempSync(join(tmpdir(), 'cold-page-camera-'));
+process.on('exit', () => rmSync(cameraDir, { recursive: true, force: true }));
+const cameraFrames = encodeFrames('snapshot', Buffer.from(transferSnapshot)).frames;
+const camera = writeFakeCamera(join(cameraDir, 'camera.y4m'), [
+  { text: 'just a QR code', tenths: 30 },
+  ...cameraFrames.map((text) => ({ text, tenths: 6 })),
+]);
+const b = await startBrowser({ args: fakeCameraArgs(camera) });
 const { cdp, page, type, click, text, visible, locked, until, banner, chooseFiles, requests, problems } = b;
 try {
   await cdp('Page.navigate', { url: pageUrl });
@@ -193,6 +202,10 @@ try {
     const back = decodeMqrText(await page(`document.querySelector('#publicQrBox pre').textContent`));
     assert.equal(back.kind, 'pubkey');
     assert.equal(back.payload.toString('utf8'), coldPublicJson(network, own.unshielded));
+    // A held Enter or Space presses the button over and over: the running sequence carries on, same session, no rebuild.
+    const shown = await page(`document.querySelector('#publicQrBox pre').textContent`);
+    await page(`for (let i = 0; i < 30; i++) document.getElementById('publicQr').click()`);
+    assert.equal(await page(`document.querySelector('#publicQrBox pre').textContent`), shown);
   });
 
   // ---------- unshielded transfer: no key files
@@ -213,6 +226,16 @@ try {
     }
     assert.equal(await page(`document.getElementById('review').disabled`), true);
     assert.match(await banner('planErr'), /needs the snapshot \(cold-unshielded\.snapshot\.json\)/);
+  });
+
+  await step('the camera reads the snapshot\'s QR codes, names what it ignores, and fills a square per frame', async () => {
+    await click('camBtn');
+    await until(`/not an MQR1 transfer frame/.test(document.getElementById('camWarn').textContent)`, 'the warning for a QR code that is not a frame', 20_000);
+    assert.match(await text('camStatus'), /Scanning \(camera 640×480\)… no transfer frame yet; QR codes read: [1-9]/);
+    await until(`document.getElementById('camBox').hidden`, 'every frame', 60_000);
+    assert.equal(await banner('inErr'), '');
+    assert.equal(await page(`document.querySelectorAll('#camGrid span.got').length`), cameraFrames.length);
+    assert.ok((await text('snapChecks')).includes(`SHA-256: ${sha256hex(Buffer.from(transferSnapshot)).slice(0, 16)}...`));
   });
 
   await step('unshielded: accepts the snapshot as MQR1 frames made by Node (kind snapshot), and as plain JSON', async () => {

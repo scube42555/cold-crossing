@@ -16,6 +16,7 @@ import { buildTransfer, checkSnapshot, coldPublicJson, encodeAddress, planTransf
 import { deriveColdKeys } from '../dist/coldpage/keys.js';
 import { toHex } from '../dist/hex.js';
 import { decodeMqrText, encodeFrames, sha256hex } from '../dist/mqr.js';
+import { fakeCameraArgs, writeFakeCamera } from './fake-camera.mjs';
 
 const NIGHT = '0'.repeat(64);
 const network = 'preprod';
@@ -50,6 +51,8 @@ const plan = planTransfer(checkSnapshot(before, { network, address: own.address 
 });
 const { bytes } = await buildTransfer(L, { network, keys: own, plan, ttl: wholeSeconds(new Date(Date.now() + 90 * 60_000)) });
 const txHex = toHex(bytes);
+// The same transfer, already expired: as a tx.hex left over in the folder from an earlier run.
+const expiredHex = toHex((await buildTransfer(L, { network, keys: own, plan, ttl: wholeSeconds(new Date(Date.now() - 10 * 60_000)) })).bytes);
 // After the transfer the small coin is gone and the change has arrived.
 const after = snapshotOf([large, coin(79_000_000n, toHex(randomBytes(32)), 0)]);
 const publicJson = coldPublicJson(network, own);
@@ -59,6 +62,12 @@ const beforeFile = join(work, 'prepared-before.json');
 const afterFile = join(work, 'prepared-after.json');
 writeFileSync(beforeFile, before);
 writeFileSync(afterFile, after);
+// The fake camera: a QR code that is not a frame, a frame of the wrong kind, then tx.hex's frames.
+const camera = writeFakeCamera(join(work, 'camera.y4m'), [
+  { text: 'just a QR code', tenths: 30 },
+  { text: encodeFrames('pubkey', Buffer.from(publicJson)).frames[0], tenths: 30 },
+  ...encodeFrames('tx', Buffer.from(txHex)).frames.map((text) => ({ text, tenths: 6 })),
+]);
 const folder = join(work, 'hot');
 const profile = join(work, 'profile');
 
@@ -103,7 +112,7 @@ const token = new URL(openUrl).hash.slice(1);
 
 const chromium = spawn(
   process.env.CHROMIUM ?? 'chromium',
-  ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', '--disable-gpu', '--no-sandbox', 'about:blank'],
+  ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', '--disable-gpu', '--no-sandbox', ...fakeCameraArgs(camera), 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] },
 );
 const cleanUp = () => {
@@ -297,6 +306,11 @@ try {
     assert.equal(back.payload.toString('utf8'), before);
     assert.ok((await text('snapQrBox')).includes(`SHA-256: ${sha256hex(back.payload).slice(0, 16)}...`));
     assert.ok(await page(`document.querySelector('#snapQrBox svg') !== null`));
+    // A held Enter or Space presses the button over and over: the running sequence carries on, same session, no rebuild.
+    const shown = await page(`document.querySelector('#snapQrBox pre').textContent`);
+    await page(`for (let i = 0; i < 30; i++) document.getElementById('snapQr').click()`);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(await page(`document.querySelector('#snapQrBox pre').textContent`), shown);
   });
 
   await step('the feeds for the cold page: each runs its script with fixed arguments and shows as QR frames of its kind', async () => {
@@ -327,10 +341,21 @@ try {
     assert.equal(await locked('s4'), true);
   });
 
-  await step('accepts tx.hex as MQR1 frames (kind tx) and shows the plan from the real hot-inspect', async () => {
-    await type('txText', encodeFrames('tx', Buffer.from(txHex)).frames.join('\n'));
+  await step('a tx.hex that has expired is shown as expired and keeps step 4 shut', async () => {
+    await type('txText', expiredHex);
     await click('txUse');
     await until(`!document.getElementById('txOut').hidden`, 'the plan');
+    assert.match(await text('txBanner'), /expired at .*: step 4 will not submit it\. .* it replaces this one\./);
+    assert.equal(await locked('s4'), true);
+  });
+
+  await step('the camera reads tx.hex as MQR1 frames (kind tx), names what it ignores, and shows the plan from the real hot-inspect', async () => {
+    await click('txCam');
+    await until(`/not an MQR1 transfer frame/.test(document.getElementById('txCamWarn').textContent)`, 'the warning for a QR code that is not a frame', 20_000);
+    assert.match(await text('txCamStatus'), /Scanning \(camera 640×480\)… no transfer frame yet; QR codes read: [1-9]/);
+    await until(`/kind "pubkey" was read; this box takes "tx"/.test(document.getElementById('txCamWarn').textContent)`, 'the warning for a frame of another kind', 20_000);
+    // It replaces the expired tx.hex of the step before.
+    await until(`document.getElementById('txBanner').textContent.includes('SHA-256 ${sha256hex(Buffer.from(txHex)).slice(0, 16)}...')`, 'the new tx.hex', 30_000);
     assert.equal(readFileSync(inFolder('tx.hex'), 'utf8'), txHex);
     const head = await text('txBanner');
     assert.ok(head.includes(`SHA-256 ${sha256hex(Buffer.from(txHex)).slice(0, 16)}...`));

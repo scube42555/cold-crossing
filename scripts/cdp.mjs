@@ -7,11 +7,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export const startBrowser = async () => {
+/** `args`: more Chromium switches, for example the fake camera's (fake-camera.mjs). */
+export const startBrowser = async ({ args = [] } = {}) => {
   const profile = mkdtempSync(join(tmpdir(), 'page-test-'));
   const chromium = spawn(
     process.env.CHROMIUM ?? 'chromium',
-    ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', '--disable-gpu', '--no-sandbox', 'about:blank'],
+    ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', '--disable-gpu', '--no-sandbox', ...args, 'about:blank'],
     { stdio: ['ignore', 'ignore', 'pipe'] },
   );
   const cleanUp = () => {

@@ -159,14 +159,20 @@ const svgOf = (text: string): string => {
 };
 
 let qrTimer: number | undefined;
+/** What is cycling now, so that pressing its button again (a held Enter or Space repeats the press) changes nothing. */
+let qrShowing: { box: HTMLElement; kind: string; text: string } | undefined;
 const stopQr = (box: HTMLElement): void => {
   if (qrTimer !== undefined) window.clearInterval(qrTimer);
   qrTimer = undefined;
+  qrShowing = undefined;
   box.replaceChildren();
 };
 
 /** Show `text` as a cycling sequence of MQR1 QR codes inside `box`, with the frames as text underneath. */
 const showQr = (box: HTMLElement, kind: string, text: string, label: string): void => {
+  // Already showing this file here: keep its sequence and session. Starting over on every press would, with a held key,
+  // queue rebuilds faster than they run and flash codes from many sessions until the queue drained.
+  if (qrShowing?.box === box && qrShowing.kind === kind && qrShowing.text === text) return;
   stopQr(box);
   const payload = new TextEncoder().encode(text);
   const { frames, session } = encodeFramesWeb(kind, payload, crypto.getRandomValues(new Uint8Array(3)));
@@ -174,15 +180,14 @@ const showQr = (box: HTMLElement, kind: string, text: string, label: string): vo
   const wrap = el('div', undefined, 'qrbox');
   const qr = el('div', undefined, 'qr');
   const meta = el('div', undefined, 'qrmeta');
-  const status = el('p');
+  const status = el('p', undefined, 'qrframe');
   meta.append(
-    status,
     el('p', `${label}: MQR1 kind "${kind}", session ${session}. On the cold machine: scan with the cold page's camera, or with tools/qr_scan.py --clipboard and paste.`),
     el('p', `SHA-256: ${payloadDigest(payload)}...  (the cold page shows the same value in its snapshot checks; compare them)`, 'digest'),
     el('p', 'Frames as text:'),
     el('pre', frames.join('\n')),
   );
-  wrap.append(qr, meta);
+  wrap.append(status, qr, meta); // the counter above the QR: the QR is about a screen high
   box.append(wrap);
   let i = 0;
   const draw = (): void => {
@@ -195,7 +200,7 @@ const showQr = (box: HTMLElement, kind: string, text: string, label: string): vo
       i = (i + 1) % frames.length;
       draw();
     }, 700);
-  }
+  }  qrShowing = { box, kind, text };
 };
 
 // ---------------------------------------------------------------- receiving a file from the cold machine
@@ -222,16 +227,23 @@ const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what:
   const useBtn = el('button', `Use this ${what}`) as HTMLButtonElement;
   useBtn.id = `${id}Use`;
   for (const b of [fileBtn, camBtn, camStop, useBtn]) b.type = 'button';
+  camBtn.id = `${id}Cam`;
+  camStop.id = `${id}CamStop`;
   camStop.hidden = true;
   const camBox = el('div');
   camBox.hidden = true;
   const camStatus = el('p', '', 'qrmeta');
+  const camWarn = el('p', '', 'qrmeta camwarn');
+  camStatus.id = `${id}CamStatus`;
+  camWarn.id = `${id}CamWarn`;
   const video = document.createElement('video');
   video.playsInline = true;
   video.muted = true;
   const canvas = document.createElement('canvas');
   canvas.hidden = true;
-  camBox.append(camStatus, video, canvas);
+  const camGrid = el('div', undefined, 'camgrid');
+  camGrid.id = `${id}CamGrid`;
+  camBox.append(camStatus, camGrid, camWarn, video, canvas);
   const actions = el('div', undefined, 'actions');
   actions.append(fileInput, fileBtn, camBtn, camStop);
   const label = el('label', `Or paste (${what}, or MQR1 frames of kind "${kind}")`);
@@ -243,6 +255,38 @@ const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what:
   let stream: MediaStream | undefined;
   let scanTimer: number | undefined;
   let collect: { first: Frame; lines: Map<number, string> } | undefined;
+  let lastSeen = 0; // the frame the camera read last
+  let reads = 0; // QR codes the camera read, of any content: shows the camera and the decoder are working
+
+  /** What the scan has so far, and which frames it still needs. */
+  const progress = (): string => {
+    if (!collect) {
+      return `Scanning (camera ${video.videoWidth}×${video.videoHeight})… no transfer frame yet; QR codes read: ${reads}. Point the camera at the cold page's QR codes.`;
+    }
+    const { first, lines } = collect;
+    const missing: number[] = [];
+    for (let i = 1; i <= first.total; i++) if (!lines.has(i)) missing.push(i);
+    const still = missing.length === 0 ? '' : missing.length <= 12 ? ` Still needed: ${missing.join(', ')}.` : ` ${missing.length} still needed.`;
+    let where = '';
+    if (lastSeen && missing.length > 0) {
+      // Frames come round in order: how far the loop must go from the frame just read to the next one still needed.
+      let step = 1;
+      while (lines.has(((lastSeen - 1 + step) % first.total) + 1)) step++;
+      const next = ((lastSeen - 1 + step) % first.total) + 1;
+      where = ` Now at frame ${lastSeen}; next needed: frame ${next}${step === 1 ? ', the very next one' : `, ${step} frames on`}.`;
+    }
+    return `Transfer ${first.session} (${first.kind}): ${lines.size} of ${first.total} frames.${still}${where}`;
+  };
+
+  const drawGrid = (): void => {
+    camGrid.replaceChildren();
+    if (!collect) return;
+    for (let i = 1; i <= collect.first.total; i++) {
+      const cell = el('span', undefined, [collect.lines.has(i) ? 'got' : '', i === lastSeen ? 'now' : ''].join(' ').trim());
+      cell.title = `Frame ${i}`;
+      camGrid.append(cell);
+    }
+  };
 
   const stop = (): void => {
     if (scanTimer !== undefined) window.clearInterval(scanTimer);
@@ -253,6 +297,7 @@ const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what:
     camBox.hidden = true;
     camStop.hidden = true;
     camBtn.hidden = false;
+    camWarn.textContent = '';
   };
 
   const take = async (): Promise<void> => {
@@ -303,15 +348,32 @@ const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what:
     }, 0),
   );
 
+  // Every QR code read says something: a frame is counted, anything else is named as ignored, so a scan never sits silent.
   const acceptFrame = (text: string): void => {
-    if (text.length > 4000) return;
-    const f = parseFrame(text);
-    if (!f) return;
+    reads++;
+    const f = text.length > 4000 ? undefined : parseFrame(text);
+    if (!f) {
+      camWarn.textContent = 'A QR code was read, but it is not an MQR1 transfer frame. Ignored.';
+      camStatus.textContent = progress();
+      return;
+    }
+    if (f.kind !== kind) {
+      camWarn.textContent = `A frame of kind "${f.kind}" was read; this box takes "${kind}" (${what}). Ignored.`;
+      camStatus.textContent = progress();
+      return;
+    }
     if (!collect) collect = { first: f, lines: new Map() };
     const first = collect.first;
-    if (f.session !== first.session || f.kind !== first.kind || f.total !== first.total || f.hash !== first.hash) return; // locked on the first transfer seen
+    if (f.session !== first.session || f.total !== first.total || f.hash !== first.hash) {
+      // locked on the first transfer seen
+      camWarn.textContent = `A frame from another transfer (session ${f.session}) was ignored: this scan is on session ${first.session}. Press Stop camera and scan again to switch.`;
+      return;
+    }
+    camWarn.textContent = '';
     collect.lines.set(f.index, text.trim());
-    camStatus.textContent = `Transfer ${first.session} (${first.kind}): ${collect.lines.size} of ${first.total} frames.`;
+    lastSeen = f.index;
+    drawGrid();
+    camStatus.textContent = progress();
     if (collect.lines.size === first.total) {
       area.value = [...collect.lines.values()].join('\n');
       stop();
@@ -333,25 +395,32 @@ const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what:
         return;
       }
       collect = undefined;
+      reads = 0;
+      lastSeen = 0;
+      camWarn.textContent = '';
+      camGrid.replaceChildren();
       video.srcObject = stream;
       await video.play();
       camBox.hidden = false;
       camStop.hidden = false;
       camBtn.hidden = true;
-      camStatus.textContent = 'Scanning… point the camera at the cold machine\'s QR codes.';
+      camStatus.textContent = progress();
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
       scanTimer = window.setInterval(() => {
-        if (video.readyState < 2) return;
-        const w = video.videoWidth;
-        const h = video.videoHeight;
-        if (!w || !h) return;
-        canvas.width = w;
-        canvas.height = h;
+        if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+        // At most 960 pixels wide, as receiver.html does: shrinking smooths a real camera's noise and blur, and keeps each
+        // decode short on an HD or 4K camera.
+        const scale = Math.min(1, 960 / video.videoWidth);
+        const w = Math.round(video.videoWidth * scale);
+        const h = Math.round(video.videoHeight * scale);
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
         ctx.drawImage(video, 0, 0, w, h);
         const code = jsQR(ctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
         if (code?.data) acceptFrame(code.data);
-      }, 150);
+        else if (!collect) camStatus.textContent = progress();
+      }, 120);
     })();
   });
   camStop.addEventListener('click', stop);
@@ -561,7 +630,7 @@ const render = (): void => {
     $('txBanner').textContent = sent
       ? `tx.hex in the folder (SHA-256 ${tx.sha}...) was submitted as transaction ${submitted?.id ?? ''}. The plan below is compared with the newest snapshot, so once the transfer has landed its coins are reported as not in the snapshot.`
       : expired
-      ? `tx.hex in the folder expired at ${expiry}. Build a new transfer on the cold machine from a fresh snapshot.`
+      ? `tx.hex in the folder expired at ${expiry}: step 4 will not submit it. Build a new transfer on the cold machine (from fresh inputs) and bring its tx.hex here with the camera, a file or a paste above: it replaces this one.`
       : `tx.hex in the folder: ${tx.bytes} bytes, SHA-256 ${tx.sha}..., expires ${expiry}.${txNote ? `  Received: ${txNote}` : ''}  This is what step 4 will submit:`;
     $('txBanner').className = expired && !sent ? 'banner err' : 'banner info';
     $('txPlan').textContent = tx.plan.join('\n');
@@ -764,15 +833,23 @@ button('syncBtn').addEventListener('click', () => void runSync());
 button('syncCancel').addEventListener('click', () => void api('cancel').catch((e) => setErr('syncErr', messageOf(e))));
 button('watchCancel').addEventListener('click', () => void api('cancel').catch((e) => setErr('watchErr', messageOf(e))));
 
-button('snapQr').addEventListener('click', () => {
-  void (async () => {
-    try {
-      const { text } = await api<{ text: string }>('get', { name: FILE_SNAPSHOT });
-      showQr($('snapQrBox'), 'snapshot', text, 'cold-unshielded.snapshot.json');
-    } catch (e) {
-      setErr('watchErr', messageOf(e));
-    }
-  })();
+/** Buttons whose file is still being fetched: further presses (a held key) are ignored until it arrives. */
+const qrFetching = new Set<string>();
+const onQrButton = (id: string, fetchAndShow: () => Promise<void>): void => {
+  button(id).addEventListener('click', () => {
+    if (qrFetching.has(id)) return;
+    qrFetching.add(id);
+    void fetchAndShow().finally(() => qrFetching.delete(id));
+  });
+};
+
+onQrButton('snapQr', async () => {
+  try {
+    const { text } = await api<{ text: string }>('get', { name: FILE_SNAPSHOT });
+    showQr($('snapQrBox'), 'snapshot', text, 'cold-unshielded.snapshot.json');
+  } catch (e) {
+    setErr('watchErr', messageOf(e));
+  }
 });
 // The download is fetched when asked for, so it is always the file as it is on disk now.
 $('snapDl').addEventListener('click', (e) => {
@@ -802,15 +879,13 @@ for (const [name, kind, qr, dl] of [
   [FILE_ZFEED, 'zswapfeed', 'zfeedQr', 'zfeedDl'],
   [FILE_CFEED, 'contractfeed', 'cfeedQr', 'cfeedDl'],
 ] as const) {
-  button(qr).addEventListener('click', () => {
-    void (async () => {
-      try {
-        const { text } = await api<{ text: string }>('get', { name });
-        showQr($('feedQrBox'), kind, text, name);
-      } catch (e) {
-        setErr('feedErr', messageOf(e));
-      }
-    })();
+  onQrButton(qr, async () => {
+    try {
+      const { text } = await api<{ text: string }>('get', { name });
+      showQr($('feedQrBox'), kind, text, name);
+    } catch (e) {
+      setErr('feedErr', messageOf(e));
+    }
   });
   // Fetched when asked for, as the snapshot's download is.
   $(dl).addEventListener('click', (e) => {
