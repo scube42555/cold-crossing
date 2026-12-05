@@ -52,6 +52,8 @@
     "hot:cardano-submit": "node dist/cardano-submit.js",
     "cold:bridge-operator": "node dist/bridge-operator.js",
     "hot:bridge-config": "node dist/bridge-config.js",
+    "hot:bridge-lock": "node dist/bridge-lock.js",
+    "hot:bridge-scan": "node dist/bridge-scan.js",
     "wnight:wallets": "npm run -s -w @cold-crossing/wnight-cli wallets --",
     "wnight:deploy": "npm run -s -w @cold-crossing/wnight-cli deploy --",
     "wnight:deposit": "npm run -s -w @cold-crossing/wnight-cli deposit --",

@@ -181,13 +181,42 @@ export type CardanoParams = {
   min_fee_ref_script_cost_per_byte?: number | null;
 };
 
+/** Transaction metadata: one label, a value of strings, numbers, lists and maps (strings at most 64 bytes, as Cardano requires). */
+export type MetadataValue = string | number | MetadataValue[] | { [key: string]: MetadataValue };
+
+const metadatum = (csl: CSL, v: MetadataValue): CSLNode.TransactionMetadatum => {
+  if (typeof v === 'string') {
+    if (new TextEncoder().encode(v).length > 64) throw new Error('A metadata string is at most 64 bytes.');
+    return csl.TransactionMetadatum.new_text(v);
+  }
+  if (typeof v === 'number') return csl.TransactionMetadatum.new_int(csl.Int.new_i32(v));
+  if (Array.isArray(v)) {
+    const list = csl.MetadataList.new();
+    for (const x of v) list.add(metadatum(csl, x));
+    return csl.TransactionMetadatum.new_list(list);
+  }
+  const map = csl.MetadataMap.new();
+  for (const [k, x] of Object.entries(v)) map.insert(csl.TransactionMetadatum.new_text(k), metadatum(csl, x));
+  return csl.TransactionMetadatum.new_map(map);
+};
+
 /**
- * A plain ADA transfer from `from` (a key address) to `to`, change back to `from`, valid until `ttlSlot`. Coins are
- * chosen largest first from `utxos` (outputs with a datum or a reference script are left alone). Returns the unsigned file.
+ * A transfer from `from` (a key address) to `to`, change back to `from`, valid until `ttlSlot`: `lovelace` ADA, or with
+ * `assets` the tokens plus `lovelace` if given, else the minimum ADA the output needs. Optional `metadata` under one label.
+ * Coins are chosen largest first from `utxos` (outputs with a datum or a reference script are left alone).
  */
 export const buildTransfer = (
   csl: CSL,
-  opts: { params: CardanoParams; utxos: (CardanoUtxo & { plain: boolean })[]; from: string; to: string; lovelace: bigint; ttlSlot: number },
+  opts: {
+    params: CardanoParams;
+    utxos: (CardanoUtxo & { plain: boolean })[];
+    from: string;
+    to: string;
+    lovelace?: bigint;
+    assets?: { unit: string; quantity: bigint }[];
+    metadata?: { label: number; value: MetadataValue };
+    ttlSlot: number;
+  },
 ): CardanoUnsigned => {
   const p = opts.params;
   const refCost = Math.round(Number(p.min_fee_ref_script_cost_per_byte ?? 15));
@@ -212,12 +241,34 @@ export const buildTransfer = (
       ),
     );
   }
-  builder.add_output(csl.TransactionOutput.new(csl.Address.from_bech32(opts.to), csl.Value.new(csl.BigNum.from_str(opts.lovelace.toString()))));
+  const assets = opts.assets ?? [];
+  if (assets.length === 0 && opts.lovelace === undefined) throw new Error('Nothing to send: give an ADA amount or tokens.');
+  const value = utxoValue(csl, {
+    txHash: '',
+    index: 0,
+    address: opts.to,
+    amount: [{ unit: 'lovelace', quantity: (opts.lovelace ?? 0n).toString() }, ...assets.map((a) => ({ unit: a.unit, quantity: a.quantity.toString() }))],
+  });
+  const to = csl.Address.from_bech32(opts.to);
+  if (opts.lovelace === undefined) {
+    // The least ADA an output holding these tokens must carry.
+    const minAda = csl.min_ada_for_output(csl.TransactionOutput.new(to, value), csl.DataCost.new_coins_per_byte(csl.BigNum.from_str(p.coins_per_utxo_size)));
+    value.set_coin(minAda);
+  }
+  builder.add_output(csl.TransactionOutput.new(to, value));
+  if (opts.metadata) {
+    const md = csl.GeneralTransactionMetadata.new();
+    md.insert(csl.BigNum.from_str(String(opts.metadata.label)), metadatum(csl, opts.metadata.value));
+    const aux = csl.AuxiliaryData.new();
+    aux.set_metadata(md);
+    builder.set_auxiliary_data(aux);
+  }
   builder.set_ttl_bignum(csl.BigNum.from_str(String(opts.ttlSlot)));
-  builder.add_inputs_from(candidates, csl.CoinSelectionStrategyCIP2.LargestFirst);
+  builder.add_inputs_from(candidates, assets.length > 0 ? csl.CoinSelectionStrategyCIP2.LargestFirstMultiAsset : csl.CoinSelectionStrategyCIP2.LargestFirst);
   builder.add_change_if_needed(from);
   const body = builder.build();
-  const tx = csl.Transaction.new(body, csl.TransactionWitnessSet.new());
+  const auxData = builder.get_auxiliary_data();
+  const tx = auxData ? csl.Transaction.new(body, csl.TransactionWitnessSet.new(), auxData) : csl.Transaction.new(body, csl.TransactionWitnessSet.new());
   const used = new Set<string>();
   const ins = body.inputs();
   for (let i = 0; i < ins.len(); i++) used.add(`${ins.get(i).transaction_id().to_hex()}#${ins.get(i).index()}`);

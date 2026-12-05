@@ -7,8 +7,17 @@ import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { buildTransfer, checkTransfer, deriveCardanoAccount, preprodSlotOf, signTransfer, assembleTransfer } from 'cold-crossing/cardano.js';
+import { mnemonicToEntropy } from '@scure/bip39';
 import {
   MAX_SEALED_PAYLOAD,
+  BRIDGE_METADATA_LABEL,
+  destinationFromPayload,
+  destinationPayload,
+  lockMetadata,
+  locksInTransaction,
+  sealedFromLockMetadata,
   cardanoAssetId,
   operatorCommitmentOf,
   operatorPublic,
@@ -106,4 +115,60 @@ test('the Cardano asset id: SHA-256 of the unit; a malformed unit is refused', (
   assert.equal(cardanoAssetId(unit).length, 32);
   assert.notEqual(hex(cardanoAssetId(unit)), hex(cardanoAssetId('e6'.repeat(28))));
   assert.throws(() => cardanoAssetId('xyz'), /56-hex-digit policy id/);
+});
+
+test('a lock: tokens and minimum ADA to the lock address, the sealed destination as metadata; the cold side signs it', () => {
+  const user = deriveCardanoAccount(CSL, mnemonicToEntropy(phrase(), wordlist));
+  const op = deriveOperatorKeys(CSL, phrase());
+  const lock = lockScript(CSL, deriveHotShare(CSL, phrase()).paymentKeyHashHex, op.coldShare.paymentKeyHashHex);
+  const unit = 'e6'.repeat(28) + '0014df10745553444d';
+  const params = { min_fee_a: 44, min_fee_b: 155381, max_tx_size: 16384, max_val_size: '5000', key_deposit: '2000000', pool_deposit: '500000000', coins_per_utxo_size: '4310', min_fee_ref_script_cost_per_byte: 15 };
+  const coin = (lovelace: string, token?: string) => ({ txHash: randomBytes(32).toString('hex'), index: 0, address: user.address, plain: true,
+    amount: [{ unit: 'lovelace', quantity: lovelace }, ...(token ? [{ unit, quantity: token }] : [])] });
+  const cpk = randomBytes(32).toString('hex');
+  const epk = randomBytes(32).toString('hex');
+  const sealed = sealToOperator(op.encryptionPublicKey, destinationPayload(cpk, epk));
+  const u = buildTransfer(CSL, {
+    params, utxos: [coin('5000000', '1000000000'), coin('9000000000')], from: user.address, to: lock.address,
+    assets: [{ unit, quantity: 10_000_000n }], metadata: { label: BRIDGE_METADATA_LABEL, value: lockMetadata(sealed) },
+    ttlSlot: preprodSlotOf(new Date(Date.now() + 3600_000)),
+  });
+  const tx = CSL.Transaction.from_hex(u.txHex);
+  const toLock = tx.body().outputs().get(0);
+  assert.equal(toLock.address().to_bech32('addr_test'), lock.address);
+  assert.equal(toLock.amount().multiasset()?.get_asset(CSL.ScriptHash.from_hex(unit.slice(0, 56)), CSL.AssetName.new(Buffer.from(unit.slice(56), 'hex'))).to_str(), '10000000');
+  const minAda = BigInt(toLock.amount().coin().to_str());
+  assert.ok(minAda > 1_000_000n && minAda < 2_000_000n, `min ADA ${minAda}`);
+  // The metadata comes back as the chain API shows it, and opens to the destination for the operator only.
+  const md = JSON.parse(CSL.decode_metadatum_to_json_str(tx.auxiliary_data()!.metadata()!.get(CSL.BigNum.from_str(String(BRIDGE_METADATA_LABEL)))!, CSL.MetadataJsonSchema.NoConversions));
+  const back = destinationFromPayload(openAsOperator(op.encryptionSecret, sealedFromLockMetadata(md)));
+  assert.deepEqual(back, { coinPublicKeyHex: cpk, encryptionPublicKeyHex: epk });
+  // The user's cold side checks and signs it as any transfer; the rest of the token comes back as change.
+  const text = checkTransfer(CSL, u, user).lines.join('\n');
+  assert.match(text, new RegExp(`To: +${lock.address} .*10000000 e6e6e6e6….tUSDM`));
+  assert.match(text, /Change: .*990000000 e6e6e6e6….tUSDM/);
+  assert.match(text, /Metadata: label 8545/);
+  assembleTransfer(CSL, u, [signTransfer(CSL, u, user)]);
+  assert.throws(() => sealedFromLockMetadata({ v: 2, d: [] }), /Not a bridge lock/);
+});
+
+test('the relay\'s scan: a valid lock is listed; a wrong size, another token, no metadata, or two outputs are rejected', () => {
+  const lockAddress = 'addr_test1wlock';
+  const asset = 'e6'.repeat(28) + '0014df10745553444d';
+  const cfg = { lockAddress, asset, sizes: ['1000000', '10000000', '100000000'] };
+  const op = deriveOperatorKeys(CSL, phrase());
+  const meta = [{ label: '8545', json_metadata: lockMetadata(sealToOperator(op.encryptionPublicKey, new Uint8Array(64))) }];
+  const tx = { txHash: TX, blockHeight: 10, blockTime: 1_700_000_000 };
+  const out = (amount: { unit: string; quantity: string }[], address = lockAddress, output_index = 0) => ({ address, output_index, amount });
+  const ok = locksInTransaction(tx, [out([{ unit: 'lovelace', quantity: '1055950' }, { unit: asset, quantity: '10000000' }]), out([{ unit: 'lovelace', quantity: '9' }], 'addr_test1change', 1)], meta, cfg);
+  assert.equal(ok.locks.length, 1);
+  assert.equal(ok.locks[0]!.size, 1);
+  assert.deepEqual(openAsOperator(op.encryptionSecret, Uint8Array.from(Buffer.from(ok.locks[0]!.sealedHex, 'hex'))), new Uint8Array(64));
+  const reason = (r: ReturnType<typeof locksInTransaction>) => r.rejected[0]?.reason ?? '';
+  assert.match(reason(locksInTransaction(tx, [out([{ unit: asset, quantity: '5000000' }])], meta, cfg)), /not one of the sizes/);
+  assert.match(reason(locksInTransaction(tx, [out([{ unit: asset, quantity: '1000000' }, { unit: 'ab'.repeat(28), quantity: '1' }])], meta, cfg)), /other tokens/);
+  assert.match(reason(locksInTransaction(tx, [out([{ unit: asset, quantity: '1000000' }])], [], cfg)), /no label 8545/);
+  assert.match(reason(locksInTransaction(tx, [out([{ unit: 'lovelace', quantity: '3000000' }])], meta, cfg)), /none of the bridged token/);
+  assert.equal(locksInTransaction(tx, [out([{ unit: asset, quantity: '1000000' }]), out([{ unit: asset, quantity: '1000000' }], lockAddress, 1)], meta, cfg).rejected.length, 2);
+  assert.deepEqual(locksInTransaction(tx, [out([{ unit: 'lovelace', quantity: '1' }], 'addr_test1other')], meta, cfg), { locks: [], rejected: [] });
 });

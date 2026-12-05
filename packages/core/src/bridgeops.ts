@@ -161,3 +161,93 @@ export const operatorPublic = (keys: OperatorKeys): OperatorPublic => ({
   encryptionPublicKeyHex: Buffer.from(keys.encryptionPublicKey).toString('hex'),
   coldShareKeyHashHex: keys.coldShare.paymentKeyHashHex,
 });
+
+// ---------------------------------------------------------------- a lock's metadata
+
+/** The metadata label a lock carries its sealed destination under. */
+export const BRIDGE_METADATA_LABEL = 8545;
+
+/** A lock's metadata: { v: 1, d: [the 128 sealed bytes as hex, in 64-character strings] }. */
+export const lockMetadata = (sealed: Uint8Array): { v: number; d: string[] } => {
+  if (sealed.length !== SEALED_LENGTH) throw new Error('A lock carries exactly one sealed message (128 bytes).');
+  const h = Buffer.from(sealed).toString('hex');
+  return { v: 1, d: [0, 64, 128, 192].map((i) => h.slice(i, i + 64)) };
+};
+
+/** The sealed destination from a lock's metadata as the chain API returns it (json_metadata of label 8545). */
+export const sealedFromLockMetadata = (json: unknown): Uint8Array => {
+  const m = json as { v?: unknown; d?: unknown };
+  if (m?.v !== 1 || !Array.isArray(m.d) || !m.d.every((x) => typeof x === 'string')) throw new Error('Not a bridge lock (label 8545, version 1).');
+  const h = (m.d as string[]).join('');
+  if (!/^[0-9a-f]{256}$/.test(h)) throw new Error('A bridge lock whose sealed destination is not 128 bytes of hex.');
+  return Uint8Array.from(Buffer.from(h, 'hex'));
+};
+
+/** What a lock seals: the recipient's Midnight shielded address, as its coin public key and encryption public key. */
+export const destinationPayload = (coinPublicKeyHex: string, encryptionPublicKeyHex: string): Uint8Array => {
+  if (!/^[0-9a-f]{64}$/.test(coinPublicKeyHex) || !/^[0-9a-f]{64}$/.test(encryptionPublicKeyHex)) throw new Error('A shielded address is two 32-byte keys.');
+  return Uint8Array.from(Buffer.from(coinPublicKeyHex + encryptionPublicKeyHex, 'hex'));
+};
+
+export const destinationFromPayload = (payload: Uint8Array): { coinPublicKeyHex: string; encryptionPublicKeyHex: string } => {
+  if (payload.length !== 64) throw new Error('A sealed destination that is not a shielded address (64 bytes).');
+  const h = Buffer.from(payload).toString('hex');
+  return { coinPublicKeyHex: h.slice(0, 64), encryptionPublicKeyHex: h.slice(64) };
+};
+
+// ---------------------------------------------------------------- the relay's scan
+
+/** A lock the operator can mint for: one fixed size of the bridged token, with a sealed destination. */
+export type PendingLock = { txHash: string; index: number; quantity: string; size: number; sealedHex: string; blockHeight: number; blockTime: number };
+/** An output to the lock address that is not a valid lock (it cannot be minted; it waits for a manual decision). */
+export type RejectedLock = { txHash: string; index: number; reason: string };
+
+/** bridge-pending.json: hot → cold, public. Every lock the address has received; the cold side skips those already minted. */
+export type BridgePending = {
+  kind: 'bridge-pending';
+  version: 1;
+  contractAddress: string;
+  lockAddress: string;
+  asset: string;
+  scannedAt: string;
+  tip: { height: number; slot: number };
+  locks: PendingLock[];
+  rejected: RejectedLock[];
+};
+
+/**
+ * The locks in one transaction: its outputs to `lockAddress`, each checked to hold exactly one allowed size of `asset`
+ * and nothing else but ADA, with the sealed destination under label 8545 (one per transaction).
+ */
+export const locksInTransaction = (
+  tx: { txHash: string; blockHeight: number; blockTime: number },
+  outputs: { address: string; output_index: number; amount: { unit: string; quantity: string }[] }[],
+  metadata: { label: string; json_metadata: unknown }[],
+  cfg: { lockAddress: string; asset: string; sizes: readonly string[] },
+): { locks: PendingLock[]; rejected: RejectedLock[] } => {
+  const locks: PendingLock[] = [];
+  const rejected: RejectedLock[] = [];
+  const toLock = outputs.filter((o) => o.address === cfg.lockAddress);
+  if (toLock.length === 0) return { locks, rejected };
+  let sealedHex: string | undefined;
+  let metaProblem: string | undefined;
+  try {
+    const m = metadata.find((x) => x.label === String(BRIDGE_METADATA_LABEL));
+    if (!m) throw new Error('no label 8545 metadata (no destination)');
+    sealedHex = Buffer.from(sealedFromLockMetadata(m.json_metadata)).toString('hex');
+  } catch (e) {
+    metaProblem = e instanceof Error ? e.message : String(e);
+  }
+  if (toLock.length > 1) {
+    for (const o of toLock) rejected.push({ txHash: tx.txHash, index: o.output_index, reason: 'more than one output to the lock address in one transaction' });
+    return { locks, rejected };
+  }
+  const o = toLock[0]!;
+  const others = o.amount.filter((a) => a.unit !== 'lovelace' && a.unit !== cfg.asset);
+  const q = o.amount.find((a) => a.unit === cfg.asset)?.quantity;
+  const size = q === undefined ? -1 : cfg.sizes.indexOf(q);
+  const reason = metaProblem ?? (others.length > 0 ? 'it holds other tokens than the bridged one' : q === undefined ? 'it holds none of the bridged token' : size < 0 ? `${q} units is not one of the sizes` : undefined);
+  if (reason) rejected.push({ txHash: tx.txHash, index: o.output_index, reason });
+  else locks.push({ txHash: tx.txHash, index: o.output_index, quantity: q!, size, sealedHex: sealedHex!, blockHeight: tx.blockHeight, blockTime: tx.blockTime });
+  return { locks, rejected };
+};
