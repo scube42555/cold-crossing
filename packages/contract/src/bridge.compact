@@ -1,0 +1,140 @@
+// bridge: the Midnight half of a trusted, two-way bridge for one Cardano token (BRIDGE-DESIGN.md section 3), first tUSDM
+// from Cardano Preprod. The bridged token exists on Midnight only as SHIELDED coins of this contract's color.
+//
+// Flow:
+// - mint(lockKey, amount, recipient, mintSeed): the operator, after seeing a lock of `amount` on Cardano, mints `amount`
+//   as a shielded coin to the recipient's coin key. Only the operator can call it: the circuit takes the operator's
+//   secret as a private input (witness) and checks it against the commitment stored at deployment (spike B0, O2). The
+//   recipient's wallet finds the coin by itself when the transaction's builder encrypts the coin's note to the
+//   recipient's encryption key (spike B0, O1); that happens off chain, not here.
+// - Holders move the token with ordinary shielded transfers. The contract is not involved.
+// - burn(coin, dest): anyone holding the token gives a coin back, as wnight's redeem does: the transaction creates
+//   `coin` for this contract and the contract burns it at once. The request waits in `burns` with `dest`, the Cardano
+//   address to pay, encrypted to the operator.
+// - markPaid(burnId): the operator, once the Cardano payout is made, moves the burn from `burns` to `paid`.
+//
+// Invariant: totalMinted == coins minted minus coins burned (and, off chain, == the token locked on Cardano).
+//
+// Replays and double payment:
+// - `minted` refuses a second mint for the same Cardano lock. It holds `lockKey`, a keyed hash the operator computes off
+//   chain (persistentHash(opSalt, lock tx id and index)), so outsiders cannot match an entry to a Cardano transaction.
+// - A burn is keyed by its coin's nonce (fresh and random, as freshCoin draws it). `burns` and `paid` refuse a second
+//   burn with the same nonce, and markPaid refuses a burn already paid or never made.
+//
+// Privacy (BRIDGE-DESIGN.md section 7):
+// - PUBLIC: every mint and burn amount (one of three fixed sizes), the totals, the encrypted destinations, the count of
+//   mints, and which burns are paid.
+// - NOT PUBLIC: who receives a mint (only the coin's commitment is on chain), who holds or moves the token, which Cardano
+//   lock a mint is for, and where a burn is paid on Cardano (to anyone without the operator's key). markPaid does not
+//   record the payout's Cardano transaction, which would link the burn to the payout for every observer.
+
+pragma language_version 0.28;
+
+import CompactStandardLibrary;
+
+// Domain separator for the bridged token. Its color is tokenType(BRIDGE_DOMAIN, this contract's address).
+export pure circuit bridgeDomain(): Bytes<32> {
+    return pad(32, "bridge:shielded:v1");
+}
+
+// What the ledger stores for the operator: a hash of the operator's secret, never the secret.
+export pure circuit operatorCommitment(secret: Bytes<32>): Bytes<32> {
+    return persistentHash<Vector<2, Bytes<32>>>([pad(32, "bridge:operator:v1"), secret]);
+}
+
+// A burn waiting for its Cardano payout. `dest` is the Cardano address, encrypted to the operator and padded to a fixed
+// length so its size says nothing.
+export struct Burn {
+    amount: Uint<64>;
+    dest: Bytes<128>;
+}
+
+export sealed ledger operator: Bytes<32>;
+// Which Cardano asset this contract stands for: a hash of its policy id and asset name, computed off chain. Not checked
+// by any circuit (Midnight cannot see Cardano); it tells the relay and the cold page which token the locks must carry.
+export sealed ledger cardanoAsset: Bytes<32>;
+// The only amounts a mint or a burn may have, in the token's smallest unit.
+export sealed ledger size1: Uint<64>;
+export sealed ledger size2: Uint<64>;
+export sealed ledger size3: Uint<64>;
+
+export ledger minted: Set<Bytes<32>>;
+export ledger burns: Map<Bytes<32>, Burn>;
+export ledger paid: Set<Bytes<32>>;
+export ledger totalMinted: Uint<128>;
+// Mixed into each mint's coin nonce, so two mints never share one even if a seed is reused.
+export ledger mints: Counter;
+
+witness operatorSecret(): Bytes<32>;
+
+constructor(commitment: Bytes<32>, asset: Bytes<32>, s1: Uint<64>, s2: Uint<64>, s3: Uint<64>) {
+    const a = disclose(s1);
+    const b = disclose(s2);
+    const c = disclose(s3);
+    assert(a > 0 && b > 0 && c > 0, "Sizes must be greater than zero");
+    operator = disclose(commitment);
+    cardanoAsset = disclose(asset);
+    size1 = a;
+    size2 = b;
+    size3 = c;
+    totalMinted = 0;
+}
+
+// Computed in circuits, not stored: kernel.self() is not the final address in the constructor.
+circuit bridgeColor(): Bytes<32> {
+    return tokenType(bridgeDomain(), kernel.self());
+}
+
+// Only the comparison's outcome is public, never the secret.
+circuit requireOperator(): [] {
+    assert(disclose(operatorCommitment(operatorSecret()) == operator), "Not the operator");
+}
+
+circuit allowedSize(value: Uint<128>): Boolean {
+    return value == size1 || value == size2 || value == size3;
+}
+
+// Mint `amount` of the token to `recipient`, for the Cardano lock behind `lockKey`. `mintSeed` must be fresh and random.
+export circuit mint(lockKey: Bytes<32>, amount: Uint<64>, recipient: ZswapCoinPublicKey, mintSeed: Bytes<32>): [] {
+    requireOperator();
+    const key = disclose(lockKey);
+    assert(!minted.member(key), "Lock already minted");
+    const value = disclose(amount);
+    assert(allowedSize(value as Uint<128>), "Not an allowed size");
+    mintShieldedToken(
+        bridgeDomain(),
+        value,
+        evolveNonce(mints as Uint<128>, disclose(mintSeed)),
+        left<ZswapCoinPublicKey, ContractAddress>(disclose(recipient))
+    );
+    minted.insert(key);
+    mints.increment(1);
+    totalMinted = (totalMinted + value) as Uint<128>;
+}
+
+// Burn `coin` (a fresh description, as freshCoin makes it) and ask for a payout to the encrypted Cardano address `dest`.
+export circuit burn(coin: ShieldedCoinInfo, dest: Bytes<128>): [] {
+    const c = disclose(coin);
+    assert(c.color == bridgeColor(), "Coin is not this bridge's token");
+    assert(allowedSize(c.value), "Not an allowed size");
+    assert(c.value <= totalMinted, "Burn exceeds supply");
+    assert(!burns.member(c.nonce), "Coin already burned");
+    assert(!paid.member(c.nonce), "Coin already burned");
+
+    // The transaction must create `c` as an output owned by this contract; the caller's wallet pays for it.
+    receiveShielded(c);
+    // ...and that same coin is spent straight to the burn address.
+    sendImmediateShielded(c, shieldedBurnAddress(), c.value);
+
+    burns.insert(c.nonce, Burn { amount: c.value as Uint<64>, dest: disclose(dest) });
+    totalMinted = (totalMinted - c.value) as Uint<128>;
+}
+
+// The operator has paid burn `burnId` on Cardano.
+export circuit markPaid(burnId: Bytes<32>): [] {
+    requireOperator();
+    const id = disclose(burnId);
+    assert(burns.member(id), "No such burn waiting");
+    burns.remove(id);
+    paid.insert(id);
+}

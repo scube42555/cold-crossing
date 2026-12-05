@@ -1,6 +1,6 @@
 # Bridge design: Cardano Preprod ↔ Midnight Preview, shielded on arrival
 
-Status: **design, for review** (2026-12-05). Spikes O1–O3 answered (B0, `spike/bridge-b0/README.md`). Test networks only.
+Status: **in progress** (2026-12-05). B0 done (O1–O3 answered, `spike/bridge-b0/README.md`); B1 done (`packages/contract/src/bridge.compact`, 12 simulator tests). Test networks only.
 
 ## 1. What it is
 
@@ -49,8 +49,8 @@ much more.
    address to pay, encrypted to the operator.
 2. **Hot:** the sponsor balances and submits it.
 3. **Hot, relay:** when the burn shows up in the contract's state, draft a Cardano payout from the lock address
-   (selected UTxOs → the user's address, change back to the lock address), with the burn's id in the metadata. It is
-   saved as an unsigned transaction.
+   (selected UTxOs → the user's address, change back to the lock address), with the burn's id in the metadata, encrypted
+   to the operator so that only the operator can match the payout to the burn. It is saved as an unsigned transaction.
 4. **Cold, operator:** check the draft against the contract state (the burn exists and is not already paid; the amount
    and destination match the decrypted request), then add the **cold** witness.
 5. **Hot:** add the **hot** witness and submit.
@@ -72,11 +72,12 @@ shared 2-of-2 address with no refund, which is acceptable while you are both ope
 |---|---|
 | `operator: Bytes<32>` | Commitment to the operator's mint key: `persistentHash(domain, operatorSecret)`. Set in the constructor. |
 | `minted: Set<Bytes<32>>` | Keyed hashes of the Cardano locks already minted for: `persistentHash(opSalt, lockTxId ‖ index)`. Refuses a second mint for the same lock, without saying publicly which lock it was. |
-| `burns: Map<Bytes<32>, Burn>` | Burn id → `{ amount, destCiphertext }`, waiting for a payout. |
+| `burns: Map<Bytes<32>, Burn>` | Burn id → `{ amount, dest }`, waiting for a payout. `dest` is the Cardano address encrypted to the operator, padded to a fixed 128 bytes. |
 | `paid: Set<Bytes<32>>` | Burn ids already paid (set by `markPaid`, see 3.2). |
 | `totalMinted: Uint<128>` | wUSDM minted minus burned. |
 | `mints: Counter` | Mixed into each mint nonce, as wnight's `deposits` is. |
-| `sizes` | The allowed amounts (section 7), fixed at deployment. |
+| `size1`, `size2`, `size3` | The allowed amounts (section 7), sealed at deployment. |
+| `cardanoAsset: Bytes<32>` | A hash of the Cardano asset's policy id and name, sealed at deployment. No circuit checks it (Midnight cannot see Cardano); it tells the relay and the cold page which token the locks must carry. |
 
 ### 3.2 Circuits
 
@@ -88,9 +89,9 @@ shared 2-of-2 address with no refund, which is acceptable while you are both ope
 - `burn(coin, destCiphertext)`. Anyone holding wUSDM can call it. As in wnight's `redeem`: `receiveShielded(coin)`,
   then `sendImmediateShielded(coin, shieldedBurnAddress(), …)`. It records `burns[id] = { coin.value, destCiphertext }`
   with `id = coin.nonce`, which is fresh and random, and is also what refuses a replay.
-- `markPaid(burnId, payoutTxHash)`. Operator only (witness check). It records that a payout was made. This is optional:
-  the payout's metadata already carries the burn id, so the relay could rely on Cardano alone. Recording it on Midnight
-  as well makes the double-pay check local to one chain.
+- `markPaid(burnId)`. Operator only (witness check). It moves the burn from `burns` to `paid`. It deliberately does
+  **not** record the payout's Cardano transaction: that would publish the burn-to-payout link for every observer. The
+  payout's metadata carries the burn id only in encrypted form (2.2 step 3).
 
 ### 3.3 How the recipient finds the minted coin
 
@@ -165,7 +166,8 @@ Nothing is done twice:
 
 - a mint is refused if its lock's keyed hash is already in `minted`;
 - a payout is refused if its burn id is in `paid`, or if a Cardano transaction from the lock address already carries
-  that burn id.
+  that burn id (the relay decrypts the payouts' metadata to check). The burn moves to `paid` only after its payout is
+  on Cardano, so a crash between the two is caught by the second check.
 
 A crash or a second run in the middle is safe. Offline for days is fine. Requests wait on chain, and transactions are
 built fresh, so no expiry runs out while the relay is away.
@@ -242,7 +244,7 @@ The questions as first written:
 | Phase | Content | Network |
 |---|---|---|
 | B0 | Spikes O1, O2, O3 | local chain (`undeployed`), Node |
-| B1 | `bridge.compact` with simulator tests: mint (operator only, sizes, no repeat), burn, markPaid, totals | local |
+| B1 ✓ | `bridge.compact` with simulator tests: mint (operator only, sizes, no repeat), burn, markPaid, totals. Done 2026-12-05: 12 tests; proving keys the size of wnight's (mint ≈ deposit 22.5 MB, burn ≈ redeem 45 MB, markPaid 11 MB) | local |
 | B2 | Cardano library in hot and cold: build, cold-sign and submit a plain Cardano Preprod transfer of tADA with a cold key | Cardano Preprod |
 | B3 | Lock and mint end to end. The user's tUSDM from the faucet, to a cold Cardano address | Cardano Preprod → Midnight Preview |
 | B4 | Burn and payout end to end, with the 2-of-2 | Midnight Preview → Cardano Preprod |
