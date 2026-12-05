@@ -19,6 +19,7 @@ cold-public.json
 received-*
 *.feed.json
 cold-shielded-txs.txt
+*-shielded-txs.txt
 cardano-unsigned*.json
 cardano-witness*.json
 bridge-operator*.json

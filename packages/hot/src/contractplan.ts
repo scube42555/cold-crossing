@@ -50,6 +50,8 @@ export const describeContractPlan = (
     if (isBridge) {
       if (!(BRIDGE_PINS.circuits as readonly string[]).includes(String(c.entryPoint))) lines.push(`WARNING:  the bridge has no entry point ${c.entryPoint}.`);
       if (c.entryPoint === 'mint') lines.push('Mints:    the bridged token as a shielded coin to the destination sealed in its Cardano lock (the cold machine showed it)');
+      if (c.entryPoint === 'burn') lines.push('Burns:    the bridged token from the cold wallet (shielded; the cold machine showed the amount); the operator pays it out on Cardano preprod');
+      if (c.entryPoint === 'markPaid') lines.push('Marks:    a burn as paid out on Cardano preprod');
     } else if (!known) lines.push('WARNING:  this is not a pinned contract (wnight or the bridge). Submit only if you built this call yourself on purpose.');
     else if (c.entryPoint !== 'deposit' && c.entryPoint !== 'redeem') lines.push(`WARNING:  wnight has no entry point ${c.entryPoint}.`);
   }

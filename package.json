@@ -57,6 +57,7 @@
     "hot:bridge-lock": "node dist/bridge-lock.js",
     "hot:bridge-scan": "node dist/bridge-scan.js",
     "cold:bridge-mint": "node dist/bridge-mint.js",
+    "cold:bridge-burn": "node dist/bridge-burn.js",
     "wnight:wallets": "npm run -s -w @cold-crossing/wnight-cli wallets --",
     "wnight:deploy": "npm run -s -w @cold-crossing/wnight-cli deploy --",
     "wnight:deposit": "npm run -s -w @cold-crossing/wnight-cli deposit --",
