@@ -13,6 +13,7 @@
 // ChaCha20-Poly1305. Every ciphertext is exactly 128 bytes (version, ephemeral key, 79 padded bytes, tag), so its length
 // says nothing about what is inside, and it fits bridge.compact's `dest: Bytes<128>` as it is.
 
+import { CompactTypeBytes, CompactTypeVector, persistentHash } from '@midnight-ntwrk/compact-runtime';
 import { x25519 } from '@noble/curves/ed25519.js';
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
@@ -118,6 +119,27 @@ export const openAsOperator = (encryptionSecret: Uint8Array, sealed: Uint8Array)
   return padded.slice(1, 1 + n);
 };
 
+// ---------------------------------------------------------------- what bridge.compact is given
+
+const padded32 = (text: string): Uint8Array => {
+  const b = new Uint8Array(32);
+  b.set(te.encode(text));
+  return b;
+};
+
+/**
+ * bridge.compact's operatorCommitment(secret): persistentHash([pad(32, "bridge:operator:v1"), secret]). Computed with
+ * compact-runtime as the compiled contract does (tests/bridgeops.test.ts checks it against the contract's own circuit).
+ */
+export const operatorCommitmentOf = (mintSecret: Uint8Array): Uint8Array =>
+  persistentHash(new CompactTypeVector(2, new CompactTypeBytes(32)), [padded32('bridge:operator:v1'), mintSecret]);
+
+/** bridge.compact's cardanoAsset: SHA-256 of the Cardano unit (policy id and asset name bytes). */
+export const cardanoAssetId = (unitHex: string): Uint8Array => {
+  if (!/^[0-9a-f]{56}(?:[0-9a-f]{2}){0,32}$/.test(unitHex)) throw new Error('A Cardano unit is a 56-hex-digit policy id and an asset name of at most 32 bytes.');
+  return sha256(Buffer.from(unitHex, 'hex'));
+};
+
 // ---------------------------------------------------------------- what the operator's cold side gives the hot side
 
 /** bridge-operator.json: cold → hot, public. Everything the hot side needs to make the lock address and deploy the contract. */
@@ -132,11 +154,10 @@ export type OperatorPublic = {
   coldShareKeyHashHex: string;
 };
 
-/** `commitment` is bridge.compact's pureCircuits.operatorCommitment(mintSecret), computed by the caller. */
-export const operatorPublic = (keys: OperatorKeys, commitment: Uint8Array): OperatorPublic => ({
+export const operatorPublic = (keys: OperatorKeys): OperatorPublic => ({
   kind: 'bridge-operator',
   version: 1,
-  operatorCommitmentHex: Buffer.from(commitment).toString('hex'),
+  operatorCommitmentHex: Buffer.from(operatorCommitmentOf(keys.mintSecret)).toString('hex'),
   encryptionPublicKeyHex: Buffer.from(keys.encryptionPublicKey).toString('hex'),
   coldShareKeyHashHex: keys.coldShare.paymentKeyHashHex,
 });

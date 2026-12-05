@@ -44,12 +44,12 @@ class Harness {
   ) {}
 
   static async deploy(sizes: readonly bigint[] = SIZES): Promise<Harness> {
-    const secret = bytes32();
+    const secret: Uint8Array = bytes32();
     const asset = bytes32();
     const sim = (await Sim.deploy({
       contract: new Contract<PS>({ operatorSecret: ({ privateState }) => [privateState, privateState.secret] }),
       ledger,
-      privateState: { secret },
+      privateState: { secret } as PS,
       args: [pureCircuits.operatorCommitment(secret), asset, ...sizes] as never,
       coinPublicKey: OPERATOR_COIN_PK,
     })) as BSim;

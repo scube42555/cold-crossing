@@ -5,8 +5,13 @@ import assert from 'node:assert/strict';
 import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   MAX_SEALED_PAYLOAD,
+  cardanoAssetId,
+  operatorCommitmentOf,
+  operatorPublic,
   SEALED_LENGTH,
   deriveHotShare,
   deriveOperatorKeys,
@@ -83,4 +88,22 @@ test('what gets sealed fits: a Midnight shielded address (64 bytes) and a Cardan
   assert.deepEqual(openAsOperator(op.encryptionSecret, sealToOperator(op.encryptionPublicKey, cardano)), cardano);
   const shielded = new Uint8Array(64).fill(7);
   assert.deepEqual(openAsOperator(op.encryptionSecret, sealToOperator(op.encryptionPublicKey, shielded)), shielded);
+});
+
+test('the operator commitment is exactly what bridge.compact computes (its own pure circuit)', async () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const compiled = join(root, 'packages/contract/src/managed/bridge/contract/index.js');
+  const { pureCircuits } = (await import(compiled)) as { pureCircuits: { operatorCommitment(s: Uint8Array): Uint8Array } };
+  const keys = deriveOperatorKeys(CSL, phrase());
+  assert.equal(hex(operatorCommitmentOf(keys.mintSecret)), hex(pureCircuits.operatorCommitment(keys.mintSecret)));
+  const pub = operatorPublic(keys);
+  assert.equal(pub.operatorCommitmentHex, hex(pureCircuits.operatorCommitment(keys.mintSecret)));
+  assert.ok(!JSON.stringify(pub).includes(hex(keys.mintSecret)) && !JSON.stringify(pub).includes(hex(keys.encryptionSecret)));
+});
+
+test('the Cardano asset id: SHA-256 of the unit; a malformed unit is refused', () => {
+  const unit = 'e6'.repeat(28) + '0014df10745553444d';
+  assert.equal(cardanoAssetId(unit).length, 32);
+  assert.notEqual(hex(cardanoAssetId(unit)), hex(cardanoAssetId('e6'.repeat(28))));
+  assert.throws(() => cardanoAssetId('xyz'), /56-hex-digit policy id/);
 });

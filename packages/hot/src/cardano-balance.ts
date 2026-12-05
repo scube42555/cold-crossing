@@ -1,6 +1,6 @@
 // Read-only: what a Cardano preprod address holds, through Demeter. Checks the Demeter settings, too.
 //   node dist/cardano-balance.js <addr_test1...>
-import { CARDANO_NETWORK, amountText } from './cardano.js';
+import { CARDANO_NETWORK, amountText, assetNameText } from './cardano.js';
 import { demeter, tip, utxosAt } from './demeter.js';
 import { localStamp } from './timefmt.js';
 
@@ -23,5 +23,10 @@ for (const u of utxos) {
     total.set(a.unit, (total.get(a.unit) ?? 0n) + BigInt(a.quantity));
   }
   console.log(`  ${u.txHash.slice(0, 16)}…#${u.index}  ${amountText(m)}${u.plain ? '' : '  (has a datum or script: not spent by these scripts)'}`);
+}
+const units = [...total.keys()].filter((u) => u !== 'lovelace');
+if (units.length > 0) {
+  console.log('Tokens (full units: policy id + asset name, as --asset takes them):');
+  for (const unit of units) console.log(`  ${unit}  ${assetNameText(unit.slice(56))}`);
 }
 console.log(utxos.length === 0 ? 'Holds:    nothing' : `Holds:    ${amountText(total)} in ${utxos.length} coin(s)`);
