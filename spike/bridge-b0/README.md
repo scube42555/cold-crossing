@@ -71,9 +71,10 @@ Midnight WASM.**
   - the signed transaction assembles;
   - no request is made besides the page itself, and there is no script error.
 
-**Not yet run:** Tor Browser on Tails. To try it, copy `o3/work/o3-page.html` and `o3/work/unsigned.json` (a throwaway
-phrase, nothing else) to Tails, open the page, and load the JSON. The output should end with `matches true` and a
-witness.
+**Tor Browser on Tails: passed** (2026-12-05). `o3/work/o3-page.html` and `o3/work/unsigned.json` (a throwaway phrase,
+nothing else) were copied to Tails and the JSON loaded in the page. It showed the transaction and ended with
+`matches true` and a witness. To repeat it: rebuild with `node hot.mjs && node build.mjs`, copy both files, open the
+page, and load the JSON.
 
 ## Files
 

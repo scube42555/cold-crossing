@@ -212,7 +212,7 @@ O1, O2 and O3 were answered by spike B0 on 2026-12-05 (all yes; details in `spik
 
 - O1: yes, with the note encrypted to the recipient's key by the builder.
 - O2: yes, the witness check compiles, and a real offline proof took 213.5 s.
-- O3: yes, with CSL inlined in an offline page; Tor Browser on Tails is still to try.
+- O3: yes, with CSL inlined in an offline page, in headless Chromium and in Tor Browser on Tails.
 
 The questions as first written:
 
