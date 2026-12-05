@@ -1,6 +1,6 @@
 # Bridge design: Cardano Preprod ↔ Midnight Preview, shielded on arrival
 
-Status: **in progress** (2026-12-05). B0 done (O1–O3 answered, `spike/bridge-b0/README.md`); B1 done (`packages/contract/src/bridge.compact`, 12 simulator tests). Test networks only.
+Status: **in progress** (2026-12-05). B0 done (O1–O3 answered, `spike/bridge-b0/README.md`); B1 done (`packages/contract/src/bridge.compact`, 12 simulator tests); B2 done (a Cardano Preprod transfer built hot, signed offline, submitted through Demeter). Test networks only.
 
 ## 1. What it is
 
@@ -234,7 +234,9 @@ The questions as first written:
   Cardano key from the recovery phrase; and sign. Also how much it adds to the page, and whether its WASM runs there.
   Fallback: `cardano-cli` as a separate tool on Tails, like `qr_scan.py`. That means a binary to carry over and check by
   hash, and signing outside the page; it can sign, but showing what the transaction does would need separate work.
-- **O4:** tUSDM on Cardano Preprod: its policy id and asset name, from the faucet's output, and its decimals.
+- **O4:** tUSDM on Cardano Preprod: its policy id and asset name, from the faucet's output, and its decimals. Partly
+  answered (B2, 2026-12-05): policy `e675b46e…`, asset name `0014df10` + "tUSDM" (a CIP-68 fungible token, label 333);
+  the faucet paid 1,000,000,000 units per claim. Decimals still to confirm (6, like USDM, would make that 1,000 tUSDM).
 - **O5:** Cost on Midnight Preview: deploying and calling the contract (DUST), and proving time for `mint` and `burn` on
   the cold machine, compared with wrap's measured times.
 - **O6:** Metadata: confirm the chunking and size limits for the ciphertext.
@@ -245,7 +247,7 @@ The questions as first written:
 |---|---|---|
 | B0 | Spikes O1, O2, O3 | local chain (`undeployed`), Node |
 | B1 ✓ | `bridge.compact` with simulator tests: mint (operator only, sizes, no repeat), burn, markPaid, totals. Done 2026-12-05: 12 tests; proving keys the size of wnight's (mint ≈ deposit 22.5 MB, burn ≈ redeem 45 MB, markPaid 11 MB) | local |
-| B2 | Cardano library in hot and cold: build, cold-sign and submit a plain Cardano Preprod transfer of tADA with a cold key | Cardano Preprod |
+| B2 ✓ | Cardano library in hot and cold: build, cold-sign and submit a plain Cardano Preprod transfer of tADA with a cold key. Done 2026-12-05: `cardano-build`, `cardano-sign` (under `unshare -rn`), `cardano-submit`; 5 tADA sent, fee 0.168757 ADA, transaction `df8c6f18…a71f2d` in block 5494046. Signed with the scripts; signing on the cold page comes with B3 | Cardano Preprod |
 | B3 | Lock and mint end to end. The user's tUSDM from the faucet, to a cold Cardano address | Cardano Preprod → Midnight Preview |
 | B4 | Burn and payout end to end, with the 2-of-2 | Midnight Preview → Cardano Preprod |
 | B5 | Relay and hot page section; QR flows; README test rows | both |

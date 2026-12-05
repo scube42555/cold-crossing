@@ -12,6 +12,7 @@ import {
   type CardanoUnsigned,
   type CardanoUtxo,
   assembleTransfer,
+  assetNameText,
   buildTransfer,
   checkTransfer,
   deriveCardanoAccount,
@@ -122,4 +123,13 @@ test('putting together refuses a witness for another transaction, and a missing 
   const stranger = account();
   const w = signTransfer(CSL, a, stranger);
   assert.throws(() => assembleTransfer(CSL, a, [w]), /No witness for input/);
+});
+
+test('token names: plain text, CIP-68 (tUSDM on Cardano preprod), and the rest as hex', () => {
+  assert.equal(assetNameText(Buffer.from('tUSDM').toString('hex')), 'tUSDM');
+  assert.equal(assetNameText('0014df10745553444d'), 'tUSDM (CIP-68 333, fungible)');
+  assert.equal(assetNameText('000de140' + Buffer.from('Pass').toString('hex')), 'Pass (CIP-68 222, NFT)');
+  assert.equal(assetNameText(''), '(no name)');
+  assert.equal(assetNameText('00ff10'), '00ff10');
+  assert.equal(assetNameText('0014df10ff'), '0014df10ff', 'a CIP-68 label with an unprintable rest stays hex');
 });

@@ -125,16 +125,27 @@ const ada = (lovelace: bigint): string => {
   return `${s.slice(0, -6)}.${s.slice(-6)} ADA`;
 };
 
+/** CIP-68's asset name labels: a 4-byte prefix in front of the name (tUSDM on Cardano preprod is a 333, fungible). */
+const CIP68: Record<string, string> = { '000643b0': '100, reference', '000de140': '222, NFT', '0014df10': '333, fungible', '001bc280': '444, rich fungible' };
+
+/** A token's name for people: printable text as it is, a CIP-68 name as its text and label, anything else as hex. */
+export const assetNameText = (nameHex: string): string => {
+  const printable = (h: string): string | undefined => {
+    const t = Buffer.from(h, 'hex').toString('utf8');
+    return h.length > 0 && /^[\x20-\x7e]+$/.test(t) && Buffer.from(t, 'utf8').toString('hex') === h ? t : undefined;
+  };
+  const label = CIP68[nameHex.slice(0, 8)];
+  const rest = label ? printable(nameHex.slice(8)) : undefined;
+  if (label && rest) return `${rest} (CIP-68 ${label})`;
+  return printable(nameHex) ?? (nameHex || '(no name)');
+};
+
 /** "1.500000 ADA + 100000000 <policy 8…>.tUSDM": the token's name shown as text when it is printable. */
 export const amountText = (t: Totals): string => {
   const parts = [ada(t.get('lovelace') ?? 0n)];
   for (const [unit, q] of t) {
     if (unit === 'lovelace' || q === 0n) continue;
-    const policy = unit.slice(0, 56);
-    const nameHex = unit.slice(56);
-    const name = Buffer.from(nameHex, 'hex').toString('utf8');
-    const shown = /^[\x20-\x7e]*$/.test(name) && name.length > 0 ? name : nameHex || '(no name)';
-    parts.push(`${q} ${policy.slice(0, 8)}….${shown}`);
+    parts.push(`${q} ${unit.slice(0, 8)}….${assetNameText(unit.slice(56))}`);
   }
   return parts.join(' + ');
 };

@@ -19,6 +19,8 @@ cold-public.json
 received-*
 *.feed.json
 cold-shielded-txs.txt
+cardano-unsigned*.json
+cardano-witness*.json
 
 # Public chain data cached by packages/hot/src/dustfork.ts (where ledger 9 starts on the DUST timeline), now in
 # .wallet-state/; older copies in the working folder: rebuilt on demand
