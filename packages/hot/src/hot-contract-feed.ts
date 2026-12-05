@@ -59,9 +59,10 @@ if (!state) {
 const cs = ledgerV9.ContractState.deserialize(fromHex(state));
 ledgerV9.ZswapChainState.deserialize(fromHex(b.contractZswapState));
 ledgerV9.LedgerParameters.deserialize(fromHex(b.ledgerParameters));
-const missing = ['deposit', 'redeem'].filter((c) => !cs.operation(c)?.verifierKey);
+const entryPoints = pinnedName === 'bridge' ? [...BRIDGE_PINS.circuits] : ['deposit', 'redeem'];
+const missing = entryPoints.filter((c) => !cs.operation(c)?.verifierKey);
 if (missing.length) {
-  console.error(`The contract at ${address} has no ${missing.join(' or ')} entry point: not wnight. Nothing was written.`);
+  console.error(`The contract at ${address} has no ${missing.join(' or ')} entry point: not ${pinnedName ?? 'wnight'}. Nothing was written.`);
   process.exit(1);
 }
 
