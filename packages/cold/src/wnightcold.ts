@@ -77,3 +77,16 @@ export const proveCall = async (unproven: ledgerV9.UnprovenTransaction, files: C
 /** See checkFinalWith (wnightfiles.ts): well formed, proofs and signatures verify, the shielded part nets to `expected`. */
 export const checkFinal = (tx: ledgerV9.FinalizedTransaction, network: string, expected: ReadonlyMap<string, bigint> = new Map()): void =>
   checkFinalWith(ledgerV9, tx, network, expected);
+
+/**
+ * Only the compiled contract code from `dir`, accepted by hash against `pins` and imported after a second check: for a
+ * cold script that reads the contract's state but proves nothing (the bridge's payout).
+ */
+export const importPinnedContract = async <M>(dir: string, pins: Pins): Promise<M> => {
+  const entries = filesUnder(dir).map((p) => [p, new Uint8Array(readFileSync(p))] as [string, Uint8Array]);
+  const w = acceptWnightFiles(entries, sha256hex, pins);
+  const bytes = w.files.get('contract.js');
+  if (!bytes) throw new Error(`${dir} has no copy of the pinned ${pins.name ?? 'wnight'} contract code (contract.js).`);
+  const contractPath = entries.find(([, b]) => b === bytes)![0];
+  return importCheckedContract<M>({ zswap: new Map(), wnight: w.files, contractPath });
+};

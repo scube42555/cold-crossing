@@ -25,6 +25,7 @@ cardano-witness*.json
 bridge-operator*.json
 bridge-config*.json
 bridge-pending*.json
+bridge-payout*.json
 
 # Public chain data cached by packages/hot/src/dustfork.ts (where ledger 9 starts on the DUST timeline), now in
 # .wallet-state/; older copies in the working folder: rebuilt on demand
