@@ -1,16 +1,20 @@
 // Keeps credentials out of anything printed. The SDK's node connection logs lines such as
 //   disconnected from wss://rpc.midnight-preprod.blockfrost.io/?project_id=<token>
 // from inside a library, so redaction hooks the output streams instead of trying to wrap each message.
-// It replaces `project_id=<anything>` and, if set, the value of BLOCKFROST_PROJECT_ID wherever it appears.
+// It replaces `project_id=<anything>` and, if set, the value of each key in SECRET_ENV (Blockfrost's, Demeter's) wherever
+// it appears.
 // After redaction, noisy SDK connection lines are collapsed by logfilter.ts.
 import { makeLogFilter, type FilterMode } from './logfilter.js';
 
 const PATTERN = /(project_id=)[A-Za-z0-9_.~%-]+/gi;
 
+/** API keys that must never be printed. Demeter takes its key in a header, never in a URL, but a library could still echo it. */
+export const SECRET_ENV = ['BLOCKFROST_PROJECT_ID', 'DEMETER_CARDANO_PREPROD_KEY'] as const;
+const secrets = (): string[] => SECRET_ENV.map((n) => process.env[n]?.trim() ?? '').filter((t) => t.length >= 8);
+
 export const redact = (text: string): string => {
   let out = text.replace(PATTERN, '$1<redacted>');
-  const token = process.env.BLOCKFROST_PROJECT_ID?.trim();
-  if (token && token.length >= 8) out = out.split(token).join('<redacted>');
+  for (const token of secrets()) out = out.split(token).join('<redacted>');
   return out;
 };
 
@@ -24,7 +28,10 @@ const detectMode = (): FilterMode => {
 const filterLog = makeLogFilter(detectMode());
 
 const needsProcessing = (text: string): boolean =>
-  text.includes('project_id=') || /^(Wallet\.Sync|API-WS)/m.test(text) || text.includes('1000:: Normal Closure');
+  text.includes('project_id=') ||
+  secrets().some((t) => text.includes(t)) ||
+  /^(Wallet\.Sync|API-WS)/m.test(text) ||
+  text.includes('1000:: Normal Closure');
 
 const processText = (text: string): string => filterLog(redact(text));
 

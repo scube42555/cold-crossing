@@ -1,0 +1,125 @@
+// Cardano transfers for the bridge (packages/core/src/cardano.ts, BRIDGE-DESIGN.md phase B2), offline: keys from a
+// phrase, a transfer built from made-up coins and Cardano Preprod's parameters, checked and signed as the cold side does,
+// and put together as the hot side does. Every refusal the cold side makes is tried.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import CSL from '@emurgo/cardano-serialization-lib-nodejs';
+import { generateMnemonic, mnemonicToEntropy } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english.js';
+import {
+  type CardanoParams,
+  type CardanoUnsigned,
+  type CardanoUtxo,
+  assembleTransfer,
+  buildTransfer,
+  checkTransfer,
+  deriveCardanoAccount,
+  preprodSlotOf,
+  signTransfer,
+} from 'cold-crossing/cardano.js';
+
+const account = () => deriveCardanoAccount(CSL, mnemonicToEntropy(generateMnemonic(wordlist, 256), wordlist));
+// Cardano Preprod's values (epoch parameters, December 2026).
+const PARAMS: CardanoParams = {
+  min_fee_a: 44,
+  min_fee_b: 155381,
+  max_tx_size: 16384,
+  max_val_size: '5000',
+  key_deposit: '2000000',
+  pool_deposit: '500000000',
+  coins_per_utxo_size: '4310',
+  min_fee_ref_script_cost_per_byte: 15,
+};
+const POLICY = randomBytes(28).toString('hex');
+const utxo = (address: string, lovelace: bigint, token = 0n): CardanoUtxo & { plain: boolean } => ({
+  txHash: randomBytes(32).toString('hex'),
+  index: 0,
+  address,
+  amount: [{ unit: 'lovelace', quantity: lovelace.toString() }, ...(token ? [{ unit: POLICY + Buffer.from('tUSDM').toString('hex'), quantity: token.toString() }] : [])],
+  plain: true,
+});
+const ttl = () => preprodSlotOf(new Date(Date.now() + 2 * 3600_000));
+
+test('derives the published CIP-1852 test vector address', () => {
+  const a = deriveCardanoAccount(CSL, mnemonicToEntropy('test walk nut penalty hip pave soap entry language right filter choice', wordlist));
+  assert.equal(a.address, 'addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3jcu5d8ps7zex2k2xt3uqxgjqnnj83ws8lhrn648jjxtwq2ytjqp');
+});
+
+test('a transfer: built, checked, signed and put together; the witness covers the input', () => {
+  const me = account();
+  const you = account();
+  const coins = [utxo(me.address, 9_000_000n), utxo(me.address, 30_000_000n, 500n)];
+  const u = buildTransfer(CSL, { params: PARAMS, utxos: coins, from: me.address, to: you.address, lovelace: 5_000_000n, ttlSlot: ttl() });
+  assert.equal(u.inputs.length, 1, 'largest first: one coin is enough');
+  assert.equal(u.inputs[0]!.amount.length, 2, 'the chosen coin holds the token too');
+  const c = checkTransfer(CSL, u, me);
+  const text = c.lines.join('\n');
+  assert.match(text, new RegExp(`To: +${you.address}  5\\.000000 ADA`));
+  assert.match(text, new RegExp(`Change: +${me.address} .*500 [0-9a-f]{8}….tUSDM  \\(back to this wallet\\)`), 'the token comes back as change');
+  assert.ok(c.feeLovelace > 150_000n && c.feeLovelace < 250_000n, `fee ${c.feeLovelace}`);
+  const w = signTransfer(CSL, u, me);
+  assert.equal(w.bodyHashHex, c.bodyHashHex);
+  const { signedHex, txHashHex } = assembleTransfer(CSL, u, [w]);
+  assert.equal(txHashHex, c.bodyHashHex);
+  const signed = CSL.Transaction.from_hex(signedHex);
+  assert.equal(signed.witness_set().vkeys()?.len(), 1);
+  // The fee covers the transaction as it really is, signed.
+  assert.ok(BigInt(CSL.min_fee(signed, CSL.LinearFee.new(CSL.BigNum.from_str('44'), CSL.BigNum.from_str('155381'))).to_str()) <= c.feeLovelace);
+});
+
+test('the cold side refuses to sign coins that are not its own', () => {
+  const me = account();
+  const other = account();
+  const u = buildTransfer(CSL, { params: PARAMS, utxos: [utxo(other.address, 9_000_000n)], from: other.address, to: me.address, lovelace: 2_000_000n, ttlSlot: ttl() });
+  assert.throws(() => checkTransfer(CSL, u, me), /is not at this wallet's address/);
+});
+
+test('the cold side refuses inputs other than the ones described, and amounts that do not balance', () => {
+  const me = account();
+  const u = buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 9_000_000n)], from: me.address, to: account().address, lovelace: 2_000_000n, ttlSlot: ttl() });
+  const swapped: CardanoUnsigned = { ...u, inputs: [{ ...u.inputs[0]!, txHash: randomBytes(32).toString('hex') }] };
+  assert.throws(() => checkTransfer(CSL, swapped, me), /inputs are not the ones the file describes/);
+  const inflated: CardanoUnsigned = { ...u, inputs: [{ ...u.inputs[0]!, amount: [{ unit: 'lovelace', quantity: '90000000' }] }] };
+  assert.throws(() => checkTransfer(CSL, inflated, me), /does not balance for ADA/);
+});
+
+test('the cold side refuses a fee over the cap, an already signed transaction, and another network', () => {
+  const me = account();
+  const u = buildTransfer(CSL, { params: { ...PARAMS, min_fee_b: 3_000_000 }, utxos: [utxo(me.address, 20_000_000n)], from: me.address, to: account().address, lovelace: 2_000_000n, ttlSlot: ttl() });
+  assert.throws(() => checkTransfer(CSL, u, me), /fee is .* over the 2\.000000 ADA/);
+  const ok = buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 20_000_000n)], from: me.address, to: account().address, lovelace: 2_000_000n, ttlSlot: ttl() });
+  const signed = { ...ok, txHex: assembleTransfer(CSL, ok, [signTransfer(CSL, ok, me)]).signedHex };
+  assert.throws(() => checkTransfer(CSL, signed, me), /already carries witnesses/);
+  assert.throws(() => checkTransfer(CSL, { ...ok, network: 'mainnet' as never }, me), /signs only for Cardano preprod/);
+});
+
+test('the cold side refuses anything but a plain transfer (a certificate here)', () => {
+  const me = account();
+  const u = buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 20_000_000n)], from: me.address, to: account().address, lovelace: 2_000_000n, ttlSlot: ttl() });
+  const tx = CSL.Transaction.from_hex(u.txHex);
+  const body = tx.body();
+  const certs = CSL.Certificates.new();
+  certs.add(CSL.Certificate.new_stake_registration(CSL.StakeRegistration.new(CSL.Credential.from_keyhash(CSL.Ed25519KeyHash.from_hex(me.paymentKeyHashHex)))));
+  body.set_certs(certs);
+  const withCert = { ...u, txHex: CSL.Transaction.new(body, tx.witness_set()).to_hex() };
+  assert.throws(() => checkTransfer(CSL, withCert, me), /has certificates/);
+});
+
+test('the cold side flags an expiry already past by its clock', () => {
+  const me = account();
+  const u = buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 20_000_000n)], from: me.address, to: account().address, lovelace: 2_000_000n, ttlSlot: preprodSlotOf(new Date(Date.now() - 60_000)) });
+  assert.match(checkTransfer(CSL, u, me).lines.join('\n'), /ALREADY PAST/);
+});
+
+test('putting together refuses a witness for another transaction, and a missing one', () => {
+  const me = account();
+  const build = () => buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 20_000_000n)], from: me.address, to: account().address, lovelace: 2_000_000n, ttlSlot: ttl() });
+  const a = build();
+  const b = build();
+  assert.throws(() => assembleTransfer(CSL, a, [signTransfer(CSL, b, me)]), /for another transaction/);
+  assert.throws(() => assembleTransfer(CSL, a, []), /No witness for input/);
+  const stranger = account();
+  const w = signTransfer(CSL, a, stranger);
+  assert.throws(() => assembleTransfer(CSL, a, [w]), /No witness for input/);
+});

@@ -8,6 +8,7 @@
     "node": ">=22.12"
   },
   "dependencies": {
+    "@emurgo/cardano-serialization-lib-nodejs": "17.0.0",
     "@midnight-ntwrk/compact-runtime": "0.21.0",
     "@midnightntwrk/ledger-v9": "1.0.2",
     "@midnightntwrk/wallet-sdk": "2.0.1",
