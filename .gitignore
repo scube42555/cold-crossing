@@ -39,3 +39,8 @@ __pycache__/
 prover-keys/
 # The compiled wnight contract and its key files for the cold bundle, copied by scripts/copy-wnight.mjs (large, not source)
 wnight/
+
+# Bridge spike B0: compiler output (rebuilt from opmint.compact) and the O3 run's work folder, which holds a throwaway
+# recovery phrase and the built page
+spike/bridge-b0/managed/
+spike/bridge-b0/o3/work/

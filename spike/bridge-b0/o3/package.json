@@ -1,0 +1,10 @@
+{
+  "name": "bridge-b0-o3",
+  "private": true,
+  "type": "module",
+  "description": "Spike B0, O3: Cardano signing offline in a page (BRIDGE-DESIGN.md section 9). Its own dependencies: npm install here.",
+  "dependencies": {
+    "@emurgo/cardano-serialization-lib-browser": "17.0.0",
+    "@emurgo/cardano-serialization-lib-nodejs": "17.0.0"
+  }
+}

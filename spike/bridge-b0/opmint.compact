@@ -1,0 +1,48 @@
+// Spike B0 (BRIDGE-DESIGN.md section 9, O1 and O2): an operator-only mint of a shielded token to a key the caller names.
+// Not the bridge contract: only what the two questions need.
+//
+// O2: the operator check. The ledger holds a commitment to the operator's secret; `mint` takes the secret as a private
+//     input (the witness operatorSecret) and checks it against the commitment. The secret never appears on chain.
+// O1: the mint goes to `recipient`, someone else's coin public key. Whether that wallet finds the coin by itself depends
+//     on the encrypted note, which the transaction builder adds (ledger ZswapOutput.new(..., target_epk)), not on the
+//     contract; the spike test builds that output and applies it to the recipient's local state.
+
+pragma language_version 0.28;
+
+import CompactStandardLibrary;
+
+export pure circuit spikeDomain(): Bytes<32> {
+    return pad(32, "bridge:spike:v1");
+}
+
+// persistentHash(domain, secret): what the ledger stores, and what the deployer computes off chain.
+export pure circuit operatorCommitment(secret: Bytes<32>): Bytes<32> {
+    return persistentHash<Vector<2, Bytes<32>>>([pad(32, "bridge:operator:v1"), secret]);
+}
+
+export ledger operator: Bytes<32>;
+export ledger minted: Set<Bytes<32>>;
+export ledger mints: Counter;
+
+witness operatorSecret(): Bytes<32>;
+
+constructor(commitment: Bytes<32>) {
+    operator = disclose(commitment);
+}
+
+export circuit mint(lockKey: Bytes<32>, amount: Uint<64>, recipient: ZswapCoinPublicKey, mintSeed: Bytes<32>): [] {
+    // Only the comparison's outcome is public, never the secret.
+    assert(disclose(operatorCommitment(operatorSecret()) == operator), "Not the operator");
+    const key = disclose(lockKey);
+    assert(!minted.member(key), "Lock already minted");
+    const value = disclose(amount);
+    assert(value > 0, "Mint must be greater than zero");
+    mintShieldedToken(
+        spikeDomain(),
+        value,
+        evolveNonce(mints as Uint<128>, disclose(mintSeed)),
+        left<ZswapCoinPublicKey, ContractAddress>(disclose(recipient))
+    );
+    minted.insert(key);
+    mints.increment(1);
+}

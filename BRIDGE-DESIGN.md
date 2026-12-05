@@ -1,6 +1,6 @@
 # Bridge design: Cardano Preprod ↔ Midnight Preview, shielded on arrival
 
-Status: **design, for review** (2026-12-05). No code yet. Test networks only.
+Status: **design, for review** (2026-12-05). Spikes O1–O3 answered (B0, `spike/bridge-b0/README.md`). Test networks only.
 
 ## 1. What it is
 
@@ -25,9 +25,9 @@ the bridge contract mints. Its token type is `tokenType(domain, contract address
 
 ### 2.1 Cardano → Midnight (lock, then mint)
 
-1. **Cold, user:** choose an amount (one of the fixed sizes, section 7) and a **fresh** shielded address (or coin key)
-   to receive it. Draw a random 32-byte `mintSeed`. Encrypt `{recipient coin key, mintSeed}` to the operator's
-   encryption key. Sign a Cardano transaction that sends the tUSDM to the lock address, with the ciphertext as
+1. **Cold, user:** choose an amount (one of the fixed sizes, section 7) and a **fresh** shielded address to receive it
+   (its coin key and encryption key: O1 showed both are needed). Draw a random 32-byte `mintSeed`. Encrypt
+   `{recipient shielded address, mintSeed}` to the operator's encryption key. Sign a Cardano transaction that sends the tUSDM to the lock address, with the ciphertext as
    metadata (built unsigned on the hot machine, section 4).
 2. **Hot:** submit the signed lock transaction to Cardano Preprod.
 3. **Hot, relay:** when the lock has enough confirmations (k blocks, 2.1a), write it to a `bridge-pending.json`
@@ -36,8 +36,8 @@ the bridge contract mints. Its token type is `tokenType(domain, contract address
    exists, has the right token and amount, and was not already minted). Decrypt the destination, then build and **prove**
    `mint` on the cold page with the operator's secret as a witness. The result is a `tx.hex`.
 5. **Hot:** the sponsor balances it (pays DUST) and submits it, as `sponsor-submit` does today.
-6. **Cold, user:** the coin is found from the zswap feed. The user knows `mintSeed`, the amount and the contract, so they
-   can recompute the coin's description (section 3.3) without anyone sending it to them.
+6. **Cold, user:** the wallet finds the coin by itself: the operator's builder encrypts the coin's note to the recipient's
+   encryption key (section 3.3, answered by O1). The coin arrives through the zswap feed like any other.
 
 2.1a Confirmation depth on Cardano Preprod: start with k = 10 blocks (about 3–4 minutes), adjustable. Mainnet would need
 much more.
@@ -104,7 +104,12 @@ themselves. Here the operator builds it, so:
 - the **commitment** is found the way the cold page already finds coins: the mint transaction goes into
   `cold-shielded-txs.txt`, and `hot-zswap-feed` carries it.
 
-**Open question O1:** on chain, a shielded coin is only a commitment (a hash), and a wallet cannot tell from it that
+**O1, answered (B0):** the note is added by the transaction's builder, not the contract, and the recipient's wallet
+finds the coin by itself when the note is encrypted to its encryption key. Midnight.js does that when given the key
+(`additionalCoinEncPublicKeyMappings`) and refuses to build otherwise. So the lock carries the recipient's full shielded
+address. The `mintSeed` recompute below stays only as an optional cross-check.
+
+The question as first asked: on chain, a shielded coin is only a commitment (a hash), and a wallet cannot tell from it that
 the coin is its own. In a wallet-to-wallet payment the sender also attaches an **encrypted note** (the coin's value and
 nonce) that only the recipient can read; the recipient's wallet decrypts notes while it syncs, and so finds its coins
 by itself. Does a contract's `mintShieldedToken` to someone else's key attach such a note too? If it does, the
@@ -202,6 +207,14 @@ All of these travel as MQR1 frames, files or paste, like everything today. The c
 before signing anything.
 
 ## 9. Open questions (spikes before building)
+
+O1, O2 and O3 were answered by spike B0 on 2026-12-05 (all yes; details in `spike/bridge-b0/README.md`):
+
+- O1: yes, with the note encrypted to the recipient's key by the builder.
+- O2: yes, the witness check compiles, and a real offline proof took 213.5 s.
+- O3: yes, with CSL inlined in an offline page; Tor Browser on Tails is still to try.
+
+The questions as first written:
 
 - **O1: Does the recipient's wallet find a minted coin by itself?** Does a contract's shielded mint to someone else's
   key attach an encrypted note that the recipient's wallet decrypts while syncing, as a wallet-to-wallet payment does,
