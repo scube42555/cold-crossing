@@ -181,7 +181,7 @@ What an outside observer can link, and what this design does about it:
 | Link | Mitigation |
 |---|---|
 | The record kept against replays | Keyed hash with `opSalt`, which outsiders cannot match to a Cardano transaction |
-| Amounts (lock of X, mint of X; totals change by X) | **Fixed sizes** only, for example 10, 100 and 1,000 tUSDM; larger amounts as several transfers |
+| Amounts (lock of X, mint of X; totals change by X) | **Fixed sizes** only: 1, 10 and 100 tUSDM (1,000,000, 10,000,000 and 100,000,000 units, if tUSDM has 6 decimals), chosen 2026-12-05; larger amounts as several transfers |
 | Destination in the lock's metadata | Encrypted to the operator; a **fresh** shielded address for each transfer |
 | Timing (a mint shortly after a lock) | The relay runs occasionally and handles everything pending in one go, in mixed order |
 | Payout to a Cardano address | The destination is encrypted in the burn; the payout itself is public on Cardano (unavoidable) |
@@ -248,7 +248,7 @@ The questions as first written:
 | B0 | Spikes O1, O2, O3 | local chain (`undeployed`), Node |
 | B1 ✓ | `bridge.compact` with simulator tests: mint (operator only, sizes, no repeat), burn, markPaid, totals. Done 2026-12-05: 12 tests; proving keys the size of wnight's (mint ≈ deposit 22.5 MB, burn ≈ redeem 45 MB, markPaid 11 MB) | local |
 | B2 ✓ | Cardano library in hot and cold: build, cold-sign and submit a plain Cardano Preprod transfer of tADA with a cold key. Done 2026-12-05: `cardano-build`, `cardano-sign` (under `unshare -rn`), `cardano-submit`; 5 tADA sent, fee 0.168757 ADA, transaction `df8c6f18…a71f2d` in block 5494046. Signed with the scripts; signing on the cold page comes with B3 | Cardano Preprod |
-| B3 | Lock and mint end to end. The user's tUSDM from the faucet, to a cold Cardano address | Cardano Preprod → Midnight Preview |
+| B3 | Lock and mint end to end. The user's tUSDM from the faucet, to a cold Cardano address. Steps: **(a) ✓** operator keys from one cold phrase, the 2-of-2 lock address (hot share from a second phrase), keyed lock hashes, sealing to the operator (`packages/core/src/bridgeops.ts`, 5 tests); (b) `cold:bridge-operator`, writing `bridge-operator.json` (public); (c) a Midnight Preview sponsor (tNIGHT from the faucet, DUST registered) and deploying `bridge.compact` there; (d) the lock: a tUSDM transfer to the lock address with the sealed destination as metadata, built hot, signed cold; (e) the relay's scan: locks not yet minted → `bridge-pending.json`; (f) the operator's mint, built and proved cold, submitted by the sponsor; (g) the recipient's wallet sees the shielded coin | Cardano Preprod → Midnight Preview |
 | B4 | Burn and payout end to end, with the 2-of-2 | Midnight Preview → Cardano Preprod |
 | B5 | Relay and hot page section; QR flows; README test rows | both |
 | B6 (later) | Refund path (2.3); more than one token; deciding whether to go beyond test networks at all | — |

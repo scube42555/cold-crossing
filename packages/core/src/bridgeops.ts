@@ -1,0 +1,142 @@
+// The bridge operator's keys, the Cardano lock address, and encryption to the operator (BRIDGE-DESIGN.md sections 4–5,
+// phase B3). Pure functions, no I/O: the cold page can use them later. Cardano parts take the CSL module (see cardano.ts).
+//
+// Keys. Everything the operator holds on the cold machine comes from ONE operator recovery phrase, by separate labels:
+// - the mint secret (bridge.compact's witness; the ledger holds only its commitment);
+// - the salt for lock keys (minted: keyed hashes of Cardano locks, which outsiders cannot match);
+// - the X25519 key that destinations are encrypted to;
+// - the lock address's cold Cardano share (CIP-1852 m/1852'/1815'/0'/0/0 of the same phrase).
+// The lock address's hot share is the CIP-1852 key of a SECOND phrase, kept on the hot machine: the address is a native
+// script needing both signatures, so neither machine can release locked tokens alone.
+//
+// Encryption to the operator (`sealToOperator`): a fresh X25519 key per message, HKDF-SHA256 over the shared secret,
+// ChaCha20-Poly1305. Every ciphertext is exactly 128 bytes (version, ephemeral key, 79 padded bytes, tag), so its length
+// says nothing about what is inside, and it fits bridge.compact's `dest: Bytes<128>` as it is.
+
+import { x25519 } from '@noble/curves/ed25519.js';
+import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { mnemonicToEntropy, mnemonicToSeedSync } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { type CSL, CARDANO_NETWORK_ID, deriveCardanoAccount } from './cardano.js';
+
+const te = new TextEncoder();
+const label = (purpose: string): Uint8Array => te.encode(`cold-crossing bridge v1: ${purpose}`);
+
+/** 32 bytes for `purpose` from the phrase's BIP-39 seed. */
+const derive = (seed: Uint8Array, purpose: string): Uint8Array => hkdf(sha256, seed, te.encode('cold-crossing bridge operator'), label(purpose), 32);
+
+export type OperatorKeys = {
+  /** bridge.compact's operatorSecret witness. */
+  mintSecret: Uint8Array;
+  /** Key for the keyed hashes of Cardano locks (`minted`). */
+  lockSalt: Uint8Array;
+  /** X25519 secret that destinations are encrypted to. */
+  encryptionSecret: Uint8Array;
+  encryptionPublicKey: Uint8Array;
+  /** The lock address's cold share: its payment key and key hash. */
+  coldShare: ReturnType<typeof deriveCardanoAccount>;
+};
+
+/** The operator's keys from the operator recovery phrase (cold machine only). */
+export const deriveOperatorKeys = (csl: CSL, phrase: string): OperatorKeys => {
+  const seed = mnemonicToSeedSync(phrase, '');
+  const encryptionSecret = derive(seed, 'x25519 encryption key');
+  return {
+    mintSecret: derive(seed, 'mint secret'),
+    lockSalt: derive(seed, 'lock key salt'),
+    encryptionSecret,
+    encryptionPublicKey: x25519.getPublicKey(encryptionSecret),
+    coldShare: deriveCardanoAccount(csl, mnemonicToEntropy(phrase, wordlist)),
+  };
+};
+
+/** The hot share of the lock address, from the second (hot) phrase. */
+export const deriveHotShare = (csl: CSL, phrase: string) => deriveCardanoAccount(csl, mnemonicToEntropy(phrase, wordlist));
+
+// ---------------------------------------------------------------- the Cardano lock address
+
+/** The lock address's script: both shares must sign. Its hash is the address's payment credential (no stake part). */
+export const lockScript = (csl: CSL, hotKeyHashHex: string, coldKeyHashHex: string) => {
+  if (hotKeyHashHex === coldKeyHashHex) throw new Error('The hot and cold shares are the same key: they must come from two different phrases.');
+  const scripts = csl.NativeScripts.new();
+  for (const h of [hotKeyHashHex, coldKeyHashHex]) scripts.add(csl.NativeScript.new_script_pubkey(csl.ScriptPubkey.new(csl.Ed25519KeyHash.from_hex(h))));
+  const script = csl.NativeScript.new_script_all(csl.ScriptAll.new(scripts));
+  const address = csl.EnterpriseAddress.new(CARDANO_NETWORK_ID, csl.Credential.from_scripthash(script.hash())).to_address().to_bech32('addr_test');
+  return { script, scriptHex: script.to_hex(), scriptHashHex: script.hash().to_hex(), address };
+};
+
+// ---------------------------------------------------------------- lock keys
+
+/** The key under which bridge.compact records that a Cardano lock was minted: outsiders cannot match it to the lock. */
+export const lockKey = (lockSalt: Uint8Array, txHashHex: string, index: number): Uint8Array => {
+  if (!/^[0-9a-f]{64}$/.test(txHashHex) || !Number.isInteger(index) || index < 0) throw new Error('A lock is a transaction id and an output index.');
+  return hkdf(sha256, lockSalt, te.encode(`${txHashHex}#${index}`), label('lock key'), 32);
+};
+
+// ---------------------------------------------------------------- encryption to the operator
+
+export const SEALED_LENGTH = 128;
+const VERSION = 1;
+const PADDED = 79; // 1 length byte + up to 78 payload bytes, zero-filled
+export const MAX_SEALED_PAYLOAD = PADDED - 1;
+
+const sealKey = (shared: Uint8Array, ephemeral: Uint8Array, recipient: Uint8Array): Uint8Array =>
+  hkdf(sha256, shared, new Uint8Array([...ephemeral, ...recipient]), label('sealed message'), 32);
+
+/** `payload` (at most 78 bytes) for the operator's eyes only: exactly 128 bytes. `random` is for tests; leave it out. */
+export const sealToOperator = (operatorPublicKey: Uint8Array, payload: Uint8Array, random?: Uint8Array): Uint8Array => {
+  if (payload.length > MAX_SEALED_PAYLOAD) throw new Error(`At most ${MAX_SEALED_PAYLOAD} bytes can be sealed (got ${payload.length}).`);
+  const ephemeralSecret = random ?? x25519.utils.randomSecretKey();
+  const ephemeral = x25519.getPublicKey(ephemeralSecret);
+  const key = sealKey(x25519.getSharedSecret(ephemeralSecret, operatorPublicKey), ephemeral, operatorPublicKey);
+  const padded = new Uint8Array(PADDED);
+  padded[0] = payload.length;
+  padded.set(payload, 1);
+  // The key is used once (a fresh ephemeral key per message), so a zero nonce is safe.
+  const box = chacha20poly1305(key, new Uint8Array(12), new Uint8Array([VERSION])).encrypt(padded);
+  const out = new Uint8Array([VERSION, ...ephemeral, ...box]);
+  if (out.length !== SEALED_LENGTH) throw new Error('internal: sealed length');
+  return out;
+};
+
+/** The payload, or an error if `sealed` is not for this key or was changed. */
+export const openAsOperator = (encryptionSecret: Uint8Array, sealed: Uint8Array): Uint8Array => {
+  if (sealed.length !== SEALED_LENGTH || sealed[0] !== VERSION) throw new Error('Not a sealed bridge message (version 1, 128 bytes).');
+  const ephemeral = sealed.subarray(1, 33);
+  const me = x25519.getPublicKey(encryptionSecret);
+  const key = sealKey(x25519.getSharedSecret(encryptionSecret, ephemeral), ephemeral, me);
+  let padded: Uint8Array;
+  try {
+    padded = chacha20poly1305(key, new Uint8Array(12), new Uint8Array([VERSION])).decrypt(sealed.subarray(33));
+  } catch {
+    throw new Error('This sealed message is not for this operator key, or it was changed.');
+  }
+  const n = padded[0]!;
+  if (n > MAX_SEALED_PAYLOAD || padded.subarray(1 + n).some((b) => b !== 0)) throw new Error('A sealed message with a bad length or padding.');
+  return padded.slice(1, 1 + n);
+};
+
+// ---------------------------------------------------------------- what the operator's cold side gives the hot side
+
+/** bridge-operator.json: cold → hot, public. Everything the hot side needs to make the lock address and deploy the contract. */
+export type OperatorPublic = {
+  kind: 'bridge-operator';
+  version: 1;
+  /** bridge.compact's constructor argument: the commitment to the mint secret. */
+  operatorCommitmentHex: string;
+  /** Destinations are sealed to this X25519 key. */
+  encryptionPublicKeyHex: string;
+  /** The lock address's cold share. */
+  coldShareKeyHashHex: string;
+};
+
+/** `commitment` is bridge.compact's pureCircuits.operatorCommitment(mintSecret), computed by the caller. */
+export const operatorPublic = (keys: OperatorKeys, commitment: Uint8Array): OperatorPublic => ({
+  kind: 'bridge-operator',
+  version: 1,
+  operatorCommitmentHex: Buffer.from(commitment).toString('hex'),
+  encryptionPublicKeyHex: Buffer.from(keys.encryptionPublicKey).toString('hex'),
+  coldShareKeyHashHex: keys.coldShare.paymentKeyHashHex,
+});
