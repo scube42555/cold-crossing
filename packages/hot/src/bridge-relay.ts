@@ -4,7 +4,9 @@
 //   1. bridge-scan          locks on Cardano preprod not yet minted          -> bridge-pending.json
 //   2. bridge-payout-prep   lock and fee coins, parameters, earlier payouts  -> bridge-payout-input.json   (needs BRIDGE_HOT_MNEMONIC)
 //   3. hot-contract-feed    the bridge contract's state on Midnight Preview  -> cold-contract.feed.json
-//   4. hot-zswap-feed       the cold wallet's shielded coins on Preview      -> preview-zswap.feed.json    (if preview-shielded-txs.txt exists)
+//   4. hot-zswap-feed       the cold wallet's shielded coins on Preview      -> cold-zswap.feed.json       (if cold-shielded-txs.txt exists)
+// The names are the hot scripts' defaults: in the bridge's own folder they are the Preview files (sponsor-submit appends
+// the cold wallet's Preview transactions to cold-shielded-txs.txt there).
 // Each is the script of the same name, run with this Node; a step that fails stops the rest. Nothing here holds a cold
 // secret. Afterwards it lists the files to take across, with the QR kind for each (qr-send <kind> <file>).
 //   read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC      (only for step 2; without it step 2 is skipped)
@@ -42,15 +44,15 @@ run('1. Locks on Cardano preprod', 'bridge-scan.js', ['--config', config]);
 if (hotPhrase) run('2. What a payout needs', 'bridge-payout-prep.js', ['--config', config], { BRIDGE_HOT_MNEMONIC: hotPhrase });
 else console.log('\n== 2. What a payout needs: skipped (BRIDGE_HOT_MNEMONIC is not set; only needed when a burn is waiting)');
 run('3. The bridge contract on Midnight Preview', 'hot-contract-feed.js', [address], { MIDNIGHT_NETWORK: 'preview' });
-if (existsSync('preview-shielded-txs.txt')) {
-  run("4. The cold wallet's shielded coins on Midnight Preview", 'hot-zswap-feed.js', ['--list', 'preview-shielded-txs.txt', '--out', 'preview-zswap.feed.json'], { MIDNIGHT_NETWORK: 'preview' });
-} else console.log("\n== 4. The cold wallet's coins: skipped (no preview-shielded-txs.txt here)");
+if (existsSync('cold-shielded-txs.txt')) {
+  run("4. The cold wallet's shielded coins on Midnight Preview", 'hot-zswap-feed.js', ['--list', 'cold-shielded-txs.txt', '--out', 'cold-zswap.feed.json'], { MIDNIGHT_NETWORK: 'preview' });
+} else console.log("\n== 4. The cold wallet's coins: skipped (no cold-shielded-txs.txt here)");
 
 const files: [string, string, string][] = [
   ['bridge-pending.json', 'bpending', 'the locks, for cold:bridge-mint'],
   ['bridge-payout-input.json', 'bpayin', 'for cold:bridge-payout and cold:bridge-mark-paid'],
   ['cold-contract.feed.json', 'contractfeed', 'the contract state, for every cold bridge step'],
-  ['preview-zswap.feed.json', 'zswapfeed', "the cold wallet's coins, for cold:bridge-burn"],
+  ['cold-zswap.feed.json', 'zswapfeed', "the cold wallet's coins, for cold:bridge-burn"],
 ];
 console.log('\nTake to the cold machine (a file, or QR: node <project>/dist/qr-send.js <kind> <file>):');
 for (const [f, kind, what] of files) {

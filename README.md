@@ -1240,8 +1240,9 @@ only for the step that needs it:
 | `COLD_MNEMONIC` (your Midnight wallet) | cold | bridge-burn, cold-shielded-transfer |
 | `SPONSOR_MNEMONIC` (pays Midnight fees) | hot | sponsor-submit |
 
-For Midnight Preview runs of the hot scripts, set `MIDNIGHT_NETWORK=preview`, `COLD_TX_LIST=preview-shielded-txs.txt`, and
-point `COLD_PUBLIC_FILE` away from a Preprod `cold-public.json`. If the proof server runs on another machine, reach it
+For Midnight Preview runs of the hot scripts, set `MIDNIGHT_NETWORK=preview`. In the bridge's own folder the default file
+names (`cold-shielded-txs.txt`, `cold-zswap.feed.json`, `tx.hex`) are the Preview files, so nothing else needs setting. If
+the proof server runs on another machine, reach it
 through `ssh -N -L 6300:127.0.0.1:6300 <host>`: a fee proof carries the sponsor's DUST key (section 2).
 
 **Once.** `cold:bridge-operator` (writes `bridge-operator.json`, public) → `hot:bridge-config --asset <unit>` (the 2-of-2 lock
@@ -1264,10 +1265,29 @@ letters as the kind):
 | `bridge-operator.json` | cold → hot, once | `boperator` |
 | `bridge-config.json` | hot → cold, once | `bconfig` |
 | `bridge-pending.json`, `bridge-payout-input.json` | hot → cold | `bpending`, `bpayin` |
-| `cold-contract.feed.json`, `preview-zswap.feed.json` | hot → cold | `contractfeed`, `zswapfeed` |
+| `cold-contract.feed.json`, `cold-zswap.feed.json` | hot → cold | `contractfeed`, `zswapfeed` |
 | `cardano-unsigned.json` / `cardano-witness.json` | hot → cold / cold → hot | `cunsigned` / `cwitness` |
 | `bridge-payout.json` | cold → hot | `bpayout` |
 | `tx.hex` (mint, burn, markPaid) | cold → hot | `tx` |
+
+**The hot page in bridge mode.** Start the hot server in the bridge's folder with `--bridge`, from a terminal where the
+Demeter settings, `SPONSOR_MNEMONIC` and (for payouts) `BRIDGE_HOT_MNEMONIC` are exported:
+
+```bash
+cd ~/bridge-work
+MIDNIGHT_NETWORK=preview python3 <project>/tools/hot_server.py --bridge --dir .
+```
+
+Its bridge section runs the relay and shows its files as QR codes (with the kinds in the table above), builds a lock from
+three fields (checked by the server: a Cardano preprod address, a size, a Midnight preview shielded address), shows
+`cardano-unsigned.json` as QR, receives `cardano-witness.json` and `bridge-payout.json` (camera, file or paste), and submits
+the lock and the payout after a typed SUBMIT. The Midnight transactions (mint, burn, markPaid) go through steps 3 and 4 as
+any `tx.hex`. The plain steps (public key file, snapshot, feeds, landing check) are hidden. `npm run test:hotpage-bridge`
+drives it with stand-in scripts.
+
+**Moving to a bridge folder** from a shared one: copy `bridge-config.json`, the sponsor's saved Preview state
+(`.wallet-state/preview-<sponsor address>.json`, so it need not sync again) and the Preview list of the cold wallet's
+transactions (here `preview-shielded-txs.txt`, renamed `cold-shielded-txs.txt`).
 
 **Proving times** (this laptop, Node): mint 3½–4 min, burn 10–14 min (as a wNIGHT redeem), markPaid about 1 min. Not yet
 run on Tails, nor through the cold or hot pages (the scripts only).

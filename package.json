@@ -23,6 +23,7 @@
     "test:page": "node scripts/test-cold-page.mjs",
     "test:server": "python3 -m unittest discover -s tests-hot",
     "test:hotpage": "node scripts/test-hot-page.mjs",
+    "test:hotpage-bridge": "node scripts/test-hot-page-bridge.mjs",
     "test:sdk": "tsc -b --force && tsc --project tsconfig.test.json && node --test --test-force-exit dist-test/tests-sdk/*.js",
     "keygen": "node dist/keygen.js",
     "cold:export-public": "node dist/cold-export-public.js",

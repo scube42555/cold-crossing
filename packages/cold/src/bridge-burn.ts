@@ -7,7 +7,7 @@
 //   MIDNIGHT_NETWORK=preview
 //   read -rs COLD_MNEMONIC; export COLD_MNEMONIC
 //   node dist/bridge-burn.js <size: 1|10|100> <Cardano preprod address addr_test1...>
-//        [--config bridge-config.json] [--feed cold-contract.feed.json] [--zswap-feed preview-zswap.feed.json]
+//        [--config bridge-config.json] [--feed cold-contract.feed.json] [--zswap-feed cold-zswap.feed.json]
 //        [--keys prover-keys] [--bridge <folder with the bridge contract's files>] [--out tx.hex]
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -39,7 +39,7 @@ const flag = (name: string, fallback: string): string => {
 };
 const configPath = flag('config', 'bridge-config.json');
 const feedPath = flag('feed', 'cold-contract.feed.json');
-const zswapFeedPath = flag('zswap-feed', 'preview-zswap.feed.json');
+const zswapFeedPath = flag('zswap-feed', 'cold-zswap.feed.json');
 const keysDir = flag('keys', 'prover-keys');
 const bridgeDir = flag('bridge', 'bridge');
 const outPath = flag('out', 'tx.hex');

@@ -125,6 +125,63 @@ ul.plain { margin: 6px 0; padding-left: 20px; }
     <div id="syncErr" class="banner err" hidden></div>
   </section>
 
+  <section id="sBridge" hidden>
+    <h2><span class="n">B</span>Bridge: Cardano preprod &#8596; Midnight preview</h2>
+    <p>This server runs in the bridge's own folder (<span class="mono">--bridge</span>, README section 16). The Midnight
+      transactions (mint, burn, markPaid) come back from the cold machine as <span class="mono">tx.hex</span>: steps 3 and 4
+      below submit them, the sponsor paying the fee. The Cardano ones are submitted here, after you type SUBMIT.</p>
+    <ul id="bridgeChecks" class="checks"></ul>
+
+    <h3>Relay: what the cold machine needs</h3>
+    <p>Runs <span class="mono">bridge-relay</span>: the locks waiting on Cardano, what a payout needs (with the hot share's
+      phrase set), the bridge contract's state and the cold wallet's shielded coins. Public data only. Run it just before
+      you go to the cold machine.</p>
+    <div class="actions"><button id="relayBtn" type="button" disabled>Run the relay</button>
+      <button id="relayCancel" class="secondary" type="button" hidden>Stop</button></div>
+    <pre id="relayLog" class="log" hidden></pre>
+    <div id="relayErr" class="banner err" hidden></div>
+    <ul id="relayFiles" class="checks"></ul>
+    <div id="relayActions" class="actions"></div>
+    <div id="relayQrBox"></div>
+
+    <h3>Lock: Cardano &#8594; Midnight</h3>
+    <p>Builds a lock (<span class="mono">bridge-lock</span>): one of the fixed sizes of tUSDM from your Cardano address to the
+      bridge's lock address, with the shielded address to mint to sealed to the operator. Sign it on the cold machine with
+      <span class="mono">cardano-sign</span>, bring back <span class="mono">cardano-witness.json</span>, then submit it here.</p>
+    <div class="row">
+      <div><label for="lockFrom">From (your Cardano preprod address)</label><input id="lockFrom" type="text" autocomplete="off" spellcheck="false" style="width:100%"></div>
+    </div>
+    <div class="row">
+      <div><label for="lockSize">Size</label><select id="lockSize"><option value="1">1 tUSDM</option><option value="10">10 tUSDM</option><option value="100">100 tUSDM</option></select></div>
+      <div style="flex:1"><label for="lockTo">Mint to (Midnight preview shielded address)</label><input id="lockTo" type="text" autocomplete="off" spellcheck="false" style="width:100%"></div>
+    </div>
+    <div class="actions"><button id="lockBtn" type="button" disabled>Build the lock</button>
+      <button id="lockQr" type="button" hidden>Show cardano-unsigned.json as QR</button>
+      <a id="lockDl" class="btn secondary" download="cardano-unsigned.json" hidden>Download cardano-unsigned.json</a></div>
+    <div id="lockQrBox"></div>
+    <details id="witDetails"><summary>Receive cardano-witness.json from the cold machine</summary><div id="witRecv"></div></details>
+    <div id="witErr" class="banner err" hidden></div>
+    <div class="actions"><button id="lockSubmit" type="button" disabled>Submit the lock</button></div>
+
+    <h3>Payout: Midnight &#8594; Cardano</h3>
+    <p>After a burn, the operator builds and signs the payout on the cold machine (<span class="mono">bridge-payout</span>,
+      from the relay's files). Bring back <span class="mono">bridge-payout.json</span>: this adds the hot share's signature
+      and submits it. Then run the relay again and mark the burn paid on the cold machine.</p>
+    <details id="payDetails"><summary>Receive bridge-payout.json from the cold machine</summary><div id="payRecv"></div></details>
+    <div id="payErr" class="banner err" hidden></div>
+    <div class="actions"><button id="payoutBtn" type="button" disabled>Co-sign and submit the payout</button></div>
+
+    <pre id="bridgeLog" class="log" hidden></pre>
+    <div id="bridgePrompt" hidden>
+      <div class="banner warn" id="bridgePromptText"></div>
+      <div class="row"><div><label for="bridgeConfirm">Confirmation</label><input id="bridgeConfirm" type="text" autocomplete="off" spellcheck="false" style="width:10em"></div>
+        <div><button id="bridgeConfirmBtn" type="button">Confirm</button>
+          <button id="bridgeCancel" class="secondary" type="button">Cancel</button></div></div>
+    </div>
+    <div id="bridgeErr" class="banner err" hidden></div>
+    <div id="bridgeDone" class="banner ok" hidden></div>
+  </section>
+
   <section id="sGoal">
     <h2><span class="n">?</span>What are you doing on the cold machine?</h2>
     <p>Choose it, and this page shows only the steps that goal needs. Steps 3 and 4 are the same for all.</p>
