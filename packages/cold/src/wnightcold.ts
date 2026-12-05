@@ -10,7 +10,8 @@ import * as zkirV2 from '@midnightntwrk/zkir-v2';
 import * as zkirV3 from '@midnightntwrk/zkir-v3';
 import { type KeyPins, acceptKeyFiles, diskName, missingKeyFiles } from './coldshielded.js';
 import type { CompiledContract } from './coldcontract.js';
-import { type CheckedFeed, acceptWnightFiles, checkFinalWith, contractStatesFrom, wnightKeyMaterial, wnightProvingProvider } from './wnightfiles.js';
+import { type CheckedFeed, type Pins, acceptWnightFiles, checkFinalWith, contractStatesFrom, wnightKeyMaterial, wnightProvingProvider } from './wnightfiles.js';
+import { WNIGHT_PINS } from './wnightpins.js';
 
 export const sha256hex = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
 
@@ -25,8 +26,8 @@ const filesUnder = (dir: string, depth = 1): string[] =>
 
 export type ColdFiles = { zswap: Map<string, Uint8Array>; wnight: Map<string, Uint8Array>; contractPath: string };
 
-/** The zswap key files (SDK pins) and the wnight files (WNIGHT_PINS), each accepted by hash only. */
-export const loadKeyFiles = async (keysDir: string, wnightDir: string): Promise<ColdFiles> => {
+/** The zswap key files (SDK pins) and the contract's files (`pins`: wnight's by default), each accepted by hash only. */
+export const loadKeyFiles = async (keysDir: string, wnightDir: string, pins: Pins = WNIGHT_PINS): Promise<ColdFiles> => {
   const pinsUrl = new URL('effect/KeyMaterial.js', import.meta.resolve('@midnightntwrk/wallet-sdk-prover-client'));
   const { V9KeyMaterial } = (await import(pinsUrl.href)) as { V9KeyMaterial: KeyPins };
   const zEntries = filesUnder(keysDir, 0).map((p) => [p, new Uint8Array(readFileSync(p))] as [string, Uint8Array]);
@@ -35,8 +36,8 @@ export const loadKeyFiles = async (keysDir: string, wnightDir: string): Promise<
   if (zMissing.length) throw new Error(`${keysDir} is missing: ${zMissing.map(diskName).join(', ')}. Run fetch-prover-keys on the online machine and copy the folder.`);
   const wPaths = filesUnder(wnightDir);
   const wEntries = wPaths.map((p) => [p, new Uint8Array(readFileSync(p))] as [string, Uint8Array]);
-  const w = acceptWnightFiles(wEntries, sha256hex);
-  if (w.missing.length) throw new Error(`${wnightDir} is missing (or has a changed copy of): ${w.missing.join(', ')}. Copy the wnight folder from the bundle build.`);
+  const w = acceptWnightFiles(wEntries, sha256hex, pins);
+  if (w.missing.length) throw new Error(`${wnightDir} is missing (or has a changed copy of): ${w.missing.join(', ')}. Copy the ${pins.name ?? 'wnight'} folder from the bundle build.`);
   const contractBytes = w.files.get('contract.js')!;
   const contractPath = wEntries.find(([, b]) => b === contractBytes)![0];
   return { zswap: z.files, wnight: w.files, contractPath };
@@ -52,16 +53,24 @@ export const loadContract = async (files: ColdFiles): Promise<{ contract: Compil
 };
 
 /** Read the contract feed and refuse it unless it is for the pinned contract with the pinned verifier keys. */
-export const readContractFeed = (path: string, network: string, now: Date): CheckedFeed =>
-  contractStatesFrom(ledgerV9, readFileSync(path, 'utf8'), network, now, sha256hex);
+export const readContractFeed = (path: string, network: string, now: Date, pins: Pins = WNIGHT_PINS): CheckedFeed =>
+  contractStatesFrom(ledgerV9, readFileSync(path, 'utf8'), network, now, sha256hex, pins);
+
+/** Import a compiled contract module from the file whose hash was accepted, checking it again right before. */
+export const importCheckedContract = async <M>(files: ColdFiles): Promise<M> => {
+  if (sha256hex(new Uint8Array(readFileSync(files.contractPath))) !== sha256hex(files.wnight.get('contract.js')!)) {
+    throw new Error(`${files.contractPath} changed after it was checked.`);
+  }
+  return (await import(pathToFileURL(files.contractPath).href)) as M;
+};
 
 /** The wnight color: tokenType(wnightDomain(), contract address), as the contract computes it. */
 export const wnightColor = (wnightDomain: () => Uint8Array, address: string): string => R.rawTokenType(wnightDomain(), address);
 
 /** Prove a wnight call (and any zswap parts merged into it) here; returns the proven, unbound transaction. */
-export const proveCall = async (unproven: ledgerV9.UnprovenTransaction, files: ColdFiles, address: string, asked: string[] = []) =>
+export const proveCall = async (unproven: ledgerV9.UnprovenTransaction, files: ColdFiles, address: string, asked: string[] = [], pins: Pins = WNIGHT_PINS) =>
   unproven.prove(
-    wnightProvingProvider(wnightKeyMaterial(files.zswap, files.wnight, address, asked), zkirV2 as never, zkirV3 as never),
+    wnightProvingProvider(wnightKeyMaterial(files.zswap, files.wnight, address, asked, pins), zkirV2 as never, zkirV3 as never),
     ledgerV9.CostModel.initialCostModel(),
   );
 
