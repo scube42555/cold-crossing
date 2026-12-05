@@ -1,0 +1,247 @@
+# Bridge design: Cardano Preprod ↔ Midnight Preview, shielded on arrival
+
+Status: **design, for review** (2026-12-05). No code yet. Test networks only.
+
+## 1. What it is
+
+A two-way bridge for one Cardano native token, first **tUSDM** on **Cardano Preprod**, to and from **Midnight Preview**,
+run by a trusted operator: you. What is new compared with VIA's USDM bridge and the official NIGHT bridge:
+
+- **Shielded on arrival.** The Midnight side mints **shielded** coins straight to the recipient. No unshielded stop and
+  no wrap step.
+- **No long-lived hot wallet key holds value.** The operator's keys are split, so nothing moves without the cold
+  machine: a 2-of-2 lock address on Cardano (one hot share, one cold share), and a Midnight mint key held only on the
+  cold machine. The user's own keys (Cardano and Midnight) are cold as well.
+- **The relay can go offline.** Pending requests wait on chain, and nothing is done twice (section 6).
+
+It is **not** trustless: the operator could refuse to mint or pay, and knows which lock became which mint. A trustless
+bridge, with each chain checking the other's proofs, is out of scope.
+
+Terms: **lock** (user → Cardano lock address), **mint** (operator → shielded coin on Midnight), **burn** (user gives a
+shielded coin back on Midnight), **payout** (lock address → user on Cardano). "wUSDM" below means the shielded token
+the bridge contract mints. Its token type is `tokenType(domain, contract address)`, as for wNIGHT.
+
+## 2. The flows
+
+### 2.1 Cardano → Midnight (lock, then mint)
+
+1. **Cold, user:** choose an amount (one of the fixed sizes, section 7) and a **fresh** shielded address (or coin key)
+   to receive it. Draw a random 32-byte `mintSeed`. Encrypt `{recipient coin key, mintSeed}` to the operator's
+   encryption key. Sign a Cardano transaction that sends the tUSDM to the lock address, with the ciphertext as
+   metadata (built unsigned on the hot machine, section 4).
+2. **Hot:** submit the signed lock transaction to Cardano Preprod.
+3. **Hot, relay:** when the lock has enough confirmations (k blocks, 2.1a), write it to a `bridge-pending.json`
+   request file: the lock's transaction id and output index, amount, and ciphertext. Lock data is public.
+4. **Cold, operator:** check each request against an independent Cardano snapshot of the lock address (the UTxO
+   exists, has the right token and amount, and was not already minted). Decrypt the destination, then build and **prove**
+   `mint` on the cold page with the operator's secret as a witness. The result is a `tx.hex`.
+5. **Hot:** the sponsor balances it (pays DUST) and submits it, as `sponsor-submit` does today.
+6. **Cold, user:** the coin is found from the zswap feed. The user knows `mintSeed`, the amount and the contract, so they
+   can recompute the coin's description (section 3.3) without anyone sending it to them.
+
+2.1a Confirmation depth on Cardano Preprod: start with k = 10 blocks (about 3–4 minutes), adjustable. Mainnet would need
+much more.
+
+### 2.2 Midnight → Cardano (burn, then payout)
+
+1. **Cold, user:** on the cold page, build and prove `burn(coin, destCiphertext)`. This is like wnight's `redeem`: the
+   transaction creates a fresh wUSDM coin for the contract, and the contract burns it. `destCiphertext` is the Cardano
+   address to pay, encrypted to the operator.
+2. **Hot:** the sponsor balances and submits it.
+3. **Hot, relay:** when the burn shows up in the contract's state, draft a Cardano payout from the lock address
+   (selected UTxOs → the user's address, change back to the lock address), with the burn's id in the metadata. It is
+   saved as an unsigned transaction.
+4. **Cold, operator:** check the draft against the contract state (the burn exists and is not already paid; the amount
+   and destination match the decrypted request), then add the **cold** witness.
+5. **Hot:** add the **hot** witness and submit.
+
+Both operator keys sign every payout, so the hot share alone cannot release anything.
+
+### 2.3 Refunds (version 2)
+
+If the operator disappears, locked tUSDM is stuck. A refund path needs the lock to be a script with a timelock:
+"operator 2-of-2, **or** the user's key after slot S". Native scripts support that (`all`/`any`/`after`), so no Plutus is
+needed. But it makes a lock address per user, and the relay would have to watch many addresses. Version 1 uses one
+shared 2-of-2 address with no refund, which is acceptable while you are both operator and user. Version 2 adds it.
+
+## 3. The Midnight contract (`bridge.compact`)
+
+### 3.1 State
+
+| Ledger field | What it holds |
+|---|---|
+| `operator: Bytes<32>` | Commitment to the operator's mint key: `persistentHash(domain, operatorSecret)`. Set in the constructor. |
+| `minted: Set<Bytes<32>>` | Keyed hashes of the Cardano locks already minted for: `persistentHash(opSalt, lockTxId ‖ index)`. Refuses a second mint for the same lock, without saying publicly which lock it was. |
+| `burns: Map<Bytes<32>, Burn>` | Burn id → `{ amount, destCiphertext }`, waiting for a payout. |
+| `paid: Set<Bytes<32>>` | Burn ids already paid (set by `markPaid`, see 3.2). |
+| `totalMinted: Uint<128>` | wUSDM minted minus burned. |
+| `mints: Counter` | Mixed into each mint nonce, as wnight's `deposits` is. |
+| `sizes` | The allowed amounts (section 7), fixed at deployment. |
+
+### 3.2 Circuits
+
+- `mint(lockKey, amount, recipient, mintSeed)`. Only the operator can call it: the circuit takes `operatorSecret` as a
+  **witness** and checks that its commitment equals `operator`. It also checks that `amount` is an allowed size and that
+  `lockKey` (the keyed hash) is not in `minted`. Then it mints wUSDM with
+  `mintShieldedToken(domain, amount, evolveNonce(mints, mintSeed), left(recipient))`, adds `lockKey` to `minted`, and
+  updates the totals.
+- `burn(coin, destCiphertext)`. Anyone holding wUSDM can call it. As in wnight's `redeem`: `receiveShielded(coin)`,
+  then `sendImmediateShielded(coin, shieldedBurnAddress(), …)`. It records `burns[id] = { coin.value, destCiphertext }`
+  with `id = coin.nonce`, which is fresh and random, and is also what refuses a replay.
+- `markPaid(burnId, payoutTxHash)`. Operator only (witness check). It records that a payout was made. This is optional:
+  the payout's metadata already carries the burn id, so the relay could rely on Cardano alone. Recording it on Midnight
+  as well makes the double-pay check local to one chain.
+
+### 3.3 How the recipient finds the minted coin
+
+A shielded coin is only spendable by a wallet that knows its description (color, value, nonce) and can find its
+commitment in the chain's Merkle tree. wnight's deposit works today because the depositor builds the transaction
+themselves. Here the operator builds it, so:
+
+- the **nonce** is `evolveNonce(mints, mintSeed)`. The user chose `mintSeed`, and `mints` is public, so the user's cold
+  page can recompute it;
+- **color and value** are known (the contract, the amount);
+- the **commitment** is found the way the cold page already finds coins: the mint transaction goes into
+  `cold-shielded-txs.txt`, and `hot-zswap-feed` carries it.
+
+**Open question O1:** on chain, a shielded coin is only a commitment (a hash), and a wallet cannot tell from it that
+the coin is its own. In a wallet-to-wallet payment the sender also attaches an **encrypted note** (the coin's value and
+nonce) that only the recipient can read; the recipient's wallet decrypts notes while it syncs, and so finds its coins
+by itself. Does a contract's `mintShieldedToken` to someone else's key attach such a note too? If it does, the
+recipient's wallet finds the minted coin on its own, and the recompute above is only a cross-check. If it does not, the
+recompute is how the recipient finds the coin. A spike on the local chain settles it (phase B0).
+
+## 4. Cardano side
+
+- **Lock address:** a native script, `all[ hotKeyHash, coldKeyHash ]`, which gives a testnet (`addr_test1…`) script
+  address on Cardano Preprod. It needs no Plutus.
+- **Library:** one that builds and signs Cardano transactions **offline**, in Node on the hot machine and in the
+  browser on the cold page (Tails, no network). Candidates: Lucid Evolution, or Mesh with CML (Cardano Multiplatform
+  Lib, WASM). Settled in a spike (O3) by size, offline use, and whether it runs in Tor Browser.
+- **Hot builds, cold signs:** the hot machine needs the UTxOs and protocol parameters to build a transaction. The cold
+  machine signs only the body hash and returns a **witness**. It checks first that the body's outputs are what the user
+  or operator asked for: the cold page decodes the transaction and shows it, as for `tx.hex` today.
+- **Chain access (hot):** Cardano Preprod through **Demeter** (Kupo for UTxOs and Ogmios for submission and protocol
+  parameters, or Demeter's Blockfrost-compatible port). Blockfrost's Cardano Preprod closes on 2026-12-30. The Demeter
+  key stays on the hot machine, like the Blockfrost Midnight key today.
+- **Metadata:** Cardano metadata strings are at most 64 bytes, so a ciphertext is stored as an array of chunks. Label:
+  one fixed number for the bridge.
+- **Encryption to the operator:** X25519 plus an authenticated cipher (for example a sealed box), with the operator's
+  public key in the bridge config.
+
+## 5. Keys
+
+| Key | Where | Used for | If stolen |
+|---|---|---|---|
+| Sponsor (Midnight) | hot, as today | DUST fees, submitting | Only its tNIGHT and DUST, as today |
+| Operator Cardano share **H** | hot | second signature on payouts | Nothing on its own (2-of-2) |
+| Operator Cardano share **C** | cold | first signature on payouts | Nothing on its own |
+| Operator mint secret | cold | proves `mint`, `markPaid` | Unbacked wUSDM could be minted. Never on the hot machine. |
+| `opSalt` | cold, derived from the operator secret | keyed hashes in `minted` | Would reveal which lock was which mint |
+| Operator encryption key | cold | reads destinations | Would reveal destinations (privacy, not funds) |
+| User Cardano key | cold | signs locks | The user's tUSDM on Cardano |
+| User Midnight keys | cold, as today | receives, spends, burns | The user's wUSDM |
+| Demeter API key | hot | Cardano Preprod access | Quota only |
+
+All operator secrets come from one operator recovery phrase on the cold machine, by separate derivation paths. The hot
+share **H** is derived from a different phrase, kept on the hot machine.
+
+## 6. Relay
+
+A hot script, run when wanted (not a daemon). On each run it:
+
+1. reads the lock address's UTxOs from Demeter and the contract state from the Midnight Preview indexer, from the last
+   saved cursor;
+2. lists locks older than k blocks that are not yet minted, and burns that are not yet paid;
+3. writes `bridge-pending.json` for the cold machine (public data only), and any unsigned payout drafts;
+4. after a cold round trip, submits the mint `tx.hex` files (through the sponsor) and the payouts (adding the H witness).
+
+Nothing is done twice:
+
+- a mint is refused if its lock's keyed hash is already in `minted`;
+- a payout is refused if its burn id is in `paid`, or if a Cardano transaction from the lock address already carries
+  that burn id.
+
+A crash or a second run in the middle is safe. Offline for days is fine. Requests wait on chain, and transactions are
+built fresh, so no expiry runs out while the relay is away.
+
+The hot page gets a bridge section: run the relay, show pending items, and show QR codes or files for the cold machine.
+
+## 7. Privacy
+
+What an outside observer can link, and what this design does about it:
+
+| Link | Mitigation |
+|---|---|
+| The record kept against replays | Keyed hash with `opSalt`, which outsiders cannot match to a Cardano transaction |
+| Amounts (lock of X, mint of X; totals change by X) | **Fixed sizes** only, for example 10, 100 and 1,000 tUSDM; larger amounts as several transfers |
+| Destination in the lock's metadata | Encrypted to the operator; a **fresh** shielded address for each transfer |
+| Timing (a mint shortly after a lock) | The relay runs occasionally and handles everything pending in one go, in mixed order |
+| Payout to a Cardano address | The destination is encrypted in the burn; the payout itself is public on Cardano (unavoidable) |
+
+Limits:
+
+- **The operator sees everything.** It decrypts every destination and knows each lock-to-mint link. It is trusted for
+  privacy as well as funds.
+- **One user hides nothing.** With one user on a test network there is one possible match for every transfer. Privacy
+  needs many transfers of the same size.
+- **The shielded part is the gain.** Between mint and burn, holdings and transfers are shielded, as with wNIGHT.
+
+## 8. What crosses between the machines
+
+| File | Direction | Content |
+|---|---|---|
+| `cardano-unsigned.cbor` | hot → cold | Unsigned Cardano transaction (lock or payout), with the UTxOs it spends |
+| `cardano-witness.cbor` | cold → hot | The cold signature |
+| `bridge-pending.json` | hot → cold | Pending locks and burns (public data) |
+| `cardano-lock.snapshot.json` | hot → cold | The lock address's UTxOs, for the cold page to check against |
+| `tx.hex` | cold → hot | A proved `mint`, `burn` or `markPaid` |
+| feeds | hot → cold | The existing zswap and contract feeds, extended to the bridge contract |
+
+All of these travel as MQR1 frames, files or paste, like everything today. The cold page decodes and shows each one
+before signing anything.
+
+## 9. Open questions (spikes before building)
+
+- **O1: Does the recipient's wallet find a minted coin by itself?** Does a contract's shielded mint to someone else's
+  key attach an encrypted note that the recipient's wallet decrypts while syncing, as a wallet-to-wallet payment does,
+  or only the commitment? With a note, the wallet finds the coin by itself. Without one, the `mintSeed` recompute (3.3)
+  is how the recipient finds it. Local chain spike.
+- **O2: How does `mint` check that the caller is the operator?** A Midnight contract cannot ask who sent a transaction
+  or check a signature, as a Cardano script can. The usual way: the contract stores a hash of the operator's secret at
+  deployment. `mint` takes the secret as a **private input** (a witness), supplied by the machine that makes the proof,
+  here the cold machine. It hashes the secret and compares the result with the stored hash. The secret never appears on
+  chain. To check: that this is the right way with Compact 0.36 on ledger 9, and that the cold page's prover can supply
+  a private input (wnight's circuits have none, so the page has never had to).
+- **O3: Can the cold page sign Cardano transactions offline?** `cardano-cli` cannot run inside a page (it is a native
+  program, not JavaScript), so the question is whether a JavaScript/WASM Cardano library can, inside the cold page and
+  offline in Tor Browser on Tails: decode the unsigned transaction and show its inputs, outputs and metadata; derive the
+  Cardano key from the recovery phrase; and sign. Also how much it adds to the page, and whether its WASM runs there.
+  Fallback: `cardano-cli` as a separate tool on Tails, like `qr_scan.py`. That means a binary to carry over and check by
+  hash, and signing outside the page; it can sign, but showing what the transaction does would need separate work.
+- **O4:** tUSDM on Cardano Preprod: its policy id and asset name, from the faucet's output, and its decimals.
+- **O5:** Cost on Midnight Preview: deploying and calling the contract (DUST), and proving time for `mint` and `burn` on
+  the cold machine, compared with wrap's measured times.
+- **O6:** Metadata: confirm the chunking and size limits for the ciphertext.
+
+## 10. Phases
+
+| Phase | Content | Network |
+|---|---|---|
+| B0 | Spikes O1, O2, O3 | local chain (`undeployed`), Node |
+| B1 | `bridge.compact` with simulator tests: mint (operator only, sizes, no repeat), burn, markPaid, totals | local |
+| B2 | Cardano library in hot and cold: build, cold-sign and submit a plain Cardano Preprod transfer of tADA with a cold key | Cardano Preprod |
+| B3 | Lock and mint end to end. The user's tUSDM from the faucet, to a cold Cardano address | Cardano Preprod → Midnight Preview |
+| B4 | Burn and payout end to end, with the 2-of-2 | Midnight Preview → Cardano Preprod |
+| B5 | Relay and hot page section; QR flows; README test rows | both |
+| B6 (later) | Refund path (2.3); more than one token; deciding whether to go beyond test networks at all | — |
+
+Each phase ends with tests passing and a short entry in the README test log, as for phases 1–6. Mainnet is **not** a
+goal of this plan.
+
+## 11. Not in scope
+
+- Trustless verification of either chain.
+- Mainnet, and real funds.
+- Bridging NIGHT itself (the official bridge exists for that).
+- Running several operators. A federation is the natural next step after a single operator, but not here.
