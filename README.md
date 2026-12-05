@@ -281,6 +281,7 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T57 *new* | Cold page, shielded send; hot page feeds (step 2b): both feeds made from the hot page, shown as QR and read by the cold page | Send: build path shared with `cold-shielded-transfer` (T41, T42); review refuses an old feed (`test:page`). Hot page: feeds run with fixed arguments and decode as QR frames of their kinds (`test:server`, `test:hotpage`, stand-in scripts). On Preprod: **not yet run** |
 | T58 *new* | Cold page merged (one page for all four flows, phase 6): an unshielded transfer from the merged page on Tails lands on Preprod, as T30–T32 did with the old unshielded page | **Offline: passed (1 Dec 2026):** `test:page` signs two unshielded transfers (NIGHT with change, another token) and Node checks them, with the old page's checks (snapshot refusals, recipient from a phrase, own address, clock). On Tails: not run |
 | T59 *new* | The hot page's and cold page's QR codes are as large as `qr-send`'s (the page width, at most 80% of the window's height); their camera scanners work as `receiver.html` does (frames shrunk to 960 pixels wide, a square per frame, the next frame needed, and a warning for each QR code they ignore) | **Offline, passed** (2026-12-01): `test:hotpage` and `test:page` drive both scanners with Chromium's fake camera (a video of real MQR1 frames, `scripts/fake-camera.mjs`). Before this change the hot page's camera did not read the cold page's QR codes in Chromium on the hot machine, while `receiver.html` in Brave did; with a real camera: **not yet run** |
+| T60 *new* | `sponsor-sync` on Midnight Preview (relaunched 7 Nov 2026), from scratch: the shielded and DUST wallets, which start on the ledger 8 decoder, read the chain and settle on ledger 9; the DUST fork search finds Preview's boundary | **Passed** (2026-12-05, a throwaway wallet, Midnight's own Preview endpoints, no token): first sync in 25 min 46 s (shielded and unshielded done within 10 min, the rest DUST); no deserialize error; `Settled 2001100`. Preview is not ledger 9 from its first block: the fork search found the boundary after dust event 2875 in 14 s and cached it. The wallet had no tNIGHT, so nothing was registered or submitted |
 
 **How the new tests are run**
 
@@ -515,7 +516,8 @@ parsing it.
 - **BIP-39 passphrase** on a wallet created elsewhere. Compare the address `cold-export-public` prints with the
   original wallet's before funding anything (section 3).
 - **Custom tokens** (`--token`). The code path exists but nothing has sent one.
-- **Networks other than Preprod.** For `undeployed`, `preview` and `mainnet` only the wrong-network refusals were seen.
+- **Networks other than Preprod.** For `undeployed` and `mainnet` only the wrong-network refusals were seen. On `preview`,
+  a sponsor wallet's first sync was run (T60); nothing has been submitted there.
   Mainnet also needs its own DUST registration path (section 2).
 - **T6, T8, T9, T10, T13, T14, T16, T17–T23** (see the test table). Key ones: stale snapshot (T9), sponsor failure
   modes (T13), duplicate submission (T14), network cross-checks (T17–T19).
