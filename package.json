@@ -56,6 +56,7 @@
     "hot:bridge-config": "node dist/bridge-config.js",
     "hot:bridge-lock": "node dist/bridge-lock.js",
     "hot:bridge-scan": "node dist/bridge-scan.js",
+    "hot:bridge-relay": "node dist/bridge-relay.js",
     "hot:bridge-fee-wallet": "node dist/bridge-fee-wallet.js",
     "hot:bridge-payout-prep": "node dist/bridge-payout-prep.js",
     "cold:bridge-payout": "node dist/bridge-payout.js",

@@ -282,6 +282,9 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T58 *new* | Cold page merged (one page for all four flows, phase 6): an unshielded transfer from the merged page on Tails lands on Preprod, as T30–T32 did with the old unshielded page | **Offline: passed (1 Dec 2026):** `test:page` signs two unshielded transfers (NIGHT with change, another token) and Node checks them, with the old page's checks (snapshot refusals, recipient from a phrase, own address, clock). On Tails: not run |
 | T59 *new* | The hot page's and cold page's QR codes are as large as `qr-send`'s (the page width, at most 80% of the window's height); their camera scanners work as `receiver.html` does (frames shrunk to 960 pixels wide, a square per frame, the next frame needed, and a warning for each QR code they ignore) | **Offline, passed** (2026-12-01): `test:hotpage` and `test:page` drive both scanners with Chromium's fake camera (a video of real MQR1 frames, `scripts/fake-camera.mjs`). Before this change the hot page's camera did not read the cold page's QR codes in Chromium on the hot machine, while `receiver.html` in Brave did; with a real camera: **not yet run** |
 | T60 *new* | `sponsor-sync` on Midnight Preview (relaunched 7 Nov 2026), from scratch: the shielded and DUST wallets, which start on the ledger 8 decoder, read the chain and settle on ledger 9; the DUST fork search finds Preview's boundary | **Passed** (2026-12-05, a throwaway wallet, Midnight's own Preview endpoints, no token): first sync in 25 min 46 s (shielded and unshielded done within 10 min, the rest DUST); no deserialize error; `Settled 2001100`. Preview is not ledger 9 from its first block: the fork search found the boundary after dust event 2875 in 14 s and cached it. The wallet had no tNIGHT, so nothing was registered or submitted |
+| T61 *new* | Bridge B2: a Cardano Preprod transfer built hot (`hot:cardano-build`, Demeter), checked and signed cold (`cold:cardano-sign` under `unshare -rn`), submitted (`hot:cardano-submit`) | **Passed** (2026-12-05): 5 tADA, fee 0.168757 ADA, `df8c6f18…a71f2d`, block 5494046 |
+| T62 *new* | Bridge B3: lock tUSDM on Cardano Preprod, mint it shielded on Midnight Preview, the cold wallet finds it | **Passed** (2026-12-05): lock `d43959fb…` (1 tUSDM, block 5494289); scan at 12 blocks deep; mint `0046f547…` proved cold in 3 min 47 s, sponsor fee 0.774 DUST; the cold wallet's `cold-shielded-transfer` found 1,000,000 units in 1 coin. Operator commitment and destination checked by the cold side |
+| T63 *new* | Bridge B4: burn on Midnight Preview, payout from the 2-of-2 on Cardano Preprod, markPaid | **Passed** (2026-12-05): burn `00177b67…` (proved cold in 14 min 24 s, 1.19 DUST); payout `af05910c…` (1 tUSDM and 1.18 ADA back to the burner, fee 0.193 ADA from the fee wallet, both shares signed, block 5494519); markPaid `00cdbcc9…` (58 s, 0.42 DUST). Contract: 1 mint, 0 out, 0 waiting, 1 paid. Offline beforehand: a second payout run refused the burn already paid |
 
 **How the new tests are run**
 
@@ -365,8 +368,10 @@ Node tarball you will run offline. The examples use `node-v22.23.4-linux-x64.tar
    cd "$PROJECT"
    npm ci --ignore-scripts             # all dependencies, including dev, from the lockfile; no install scripts
    npm run build                       # writes dist/, dist/receiver.html, dist/cold-page.html and dist/hot-page.html
-   npm run fetch:prover-keys           # prover-keys/: 8 public files (~26 MB) for shielded spends (section 13)
+   npm run -w @cold-crossing/contract compile:bridge   # only for the bridge (section 16): about 30 s
+   npm run fetch:prover-keys           # prover-keys/: public files for shielded spends (section 13); with the bridge compiled, also its k = 13 parameters
    npm run copy:wnight                 # wnight/: the compiled contract and its key files (~68 MB), checked against the pins (section 14)
+   npm run copy:bridge                 # bridge/: the bridge contract and its key files (~80 MB), checked against core/bridgepins.ts (section 16)
    ```
 
 3. **Assemble a clean bundle.** It holds only production dependencies, so `typescript` and `jsqr` stay out of the offline machine.
@@ -380,6 +385,7 @@ Node tarball you will run offline. The examples use `node-v22.23.4-linux-x64.tar
    cp README.md "$BUNDLE/cold-crossing/"
    cp -r prover-keys "$BUNDLE/cold-crossing/"    # only needed for shielded spends (section 13) and wnight (section 14)
    cp -r wnight "$BUNDLE/cold-crossing/"         # only needed to wrap or redeem wNIGHT (section 14)
+   cp -r bridge "$BUNDLE/cold-crossing/"         # only needed for the bridge's cold steps (section 16)
    cd "$BUNDLE/cold-crossing"
    npm ci --omit=dev --ignore-scripts
    find node_modules \( -name '*.node' -o -name '*.so' \)    # expect only @msgpackr-extract/... (see below)
@@ -1211,3 +1217,58 @@ a hex-only stand-in (`coldpage/buffer-shim.ts`).
 and builds and proves a whole wrap against a stand-in contract state at the pinned address, which Node then checks. Send
 and redeem are not proved there (no coins in the fixture feed); their build code is the Node scripts', which passed on
 Preprod (T41, T52).
+
+## 16. Bridge: Cardano Preprod ↔ Midnight Preview, shielded on arrival
+
+A two-way bridge for one Cardano token (tUSDM) run by a trusted operator: you. The design, its keys and its limits are in
+`BRIDGE-DESIGN.md`; this section is how to run it. Test networks only: Cardano **Preprod** and Midnight **Preview**.
+
+**Keep the bridge in a folder of its own** (for example `~/bridge-work`), apart from the Preprod wallet's files: the scripts
+read and write files in the current folder, and Preprod and Preview files side by side trip the network cross-checks. Run
+the scripts there as `node <project>/dist/<script>.js`, and give the cold ones `--keys <project>/prover-keys` and
+`--bridge <project>/bridge` (or the compiler's `packages/contract/src/managed/bridge`).
+
+**Settings and secrets.** Cardano Preprod goes through Demeter: `DEMETER_CARDANO_PREPROD_URL` (without the key) and
+`DEMETER_CARDANO_PREPROD_KEY` (sent only in a header, never printed). The phrases, each read with `read -rs` and exported
+only for the step that needs it:
+
+| Phrase | Machine | Used by |
+|---|---|---|
+| `BRIDGE_OPERATOR_MNEMONIC` | cold | bridge-operator, bridge-mint, bridge-payout, bridge-mark-paid |
+| `BRIDGE_HOT_MNEMONIC` (the hot share; its own address is the fee wallet) | hot | bridge-config, bridge-fee-wallet, bridge-payout-prep, bridge-payout-submit, bridge-relay |
+| `COLD_CARDANO_MNEMONIC` (your Cardano wallet) | cold | cardano-sign |
+| `COLD_MNEMONIC` (your Midnight wallet) | cold | bridge-burn, cold-shielded-transfer |
+| `SPONSOR_MNEMONIC` (pays Midnight fees) | hot | sponsor-submit |
+
+For Midnight Preview runs of the hot scripts, set `MIDNIGHT_NETWORK=preview`, `COLD_TX_LIST=preview-shielded-txs.txt`, and
+point `COLD_PUBLIC_FILE` away from a Preprod `cold-public.json`. If the proof server runs on another machine, reach it
+through `ssh -N -L 6300:127.0.0.1:6300 <host>`: a fee proof carries the sponsor's DUST key (section 2).
+
+**Once.** `cold:bridge-operator` (writes `bridge-operator.json`, public) → `hot:bridge-config --asset <unit>` (the 2-of-2 lock
+address; `hot:cardano-balance` lists full units) → `wnight-cli bridge-deploy` (Midnight Preview) → `npm run pin:bridge` and
+rebuild → `hot:bridge-fee-wallet` (shows the fee wallet; send it some tADA).
+
+**Cardano → Midnight.** `hot:bridge-lock --from <your addr_test1…> --size 1|10|100 --to-shielded <mn_shield-addr_preview1…>`
+→ `cold:cardano-sign` → `hot:cardano-submit` → (10 blocks later) `hot:bridge-relay` → `cold:bridge-mint` (check the address
+it shows; type MINT) → `sponsor-submit`.
+
+**Midnight → Cardano.** `hot:bridge-relay` → `cold:bridge-burn <size> <your addr_test1…>` (type BURN) → `sponsor-submit` →
+`hot:bridge-relay` (with `BRIDGE_HOT_MNEMONIC`) → `cold:bridge-payout` (check the address; type PAY) →
+`hot:bridge-payout-submit` (type SUBMIT) → `hot:bridge-relay` → `cold:bridge-mark-paid` (type MARK) → `sponsor-submit`.
+
+**What crosses between the machines**, as files or QR frames (`node dist/qr-send.js <kind> <file>`, any 1 to 12 lowercase
+letters as the kind):
+
+| File | Direction | QR kind |
+|---|---|---|
+| `bridge-operator.json` | cold → hot, once | `boperator` |
+| `bridge-config.json` | hot → cold, once | `bconfig` |
+| `bridge-pending.json`, `bridge-payout-input.json` | hot → cold | `bpending`, `bpayin` |
+| `cold-contract.feed.json`, `preview-zswap.feed.json` | hot → cold | `contractfeed`, `zswapfeed` |
+| `cardano-unsigned.json` / `cardano-witness.json` | hot → cold / cold → hot | `cunsigned` / `cwitness` |
+| `bridge-payout.json` | cold → hot | `bpayout` |
+| `tx.hex` (mint, burn, markPaid) | cold → hot | `tx` |
+
+**Proving times** (this laptop, Node): mint 3½–4 min, burn 10–14 min (as a wNIGHT redeem), markPaid about 1 min. Not yet
+run on Tails, nor through the cold or hot pages (the scripts only).
+

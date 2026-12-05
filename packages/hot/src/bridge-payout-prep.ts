@@ -70,7 +70,17 @@ const input: PayoutInput = {
   lockScriptHex: config.cardano.lockScriptHex,
   asset: config.cardano.asset,
   feeAddress: hot.address,
-  params,
+  // Only the parameters a payout uses: the full set (cost models and more) is tens of kilobytes of QR frames.
+  params: {
+    min_fee_a: params.min_fee_a,
+    min_fee_b: params.min_fee_b,
+    max_tx_size: params.max_tx_size,
+    max_val_size: params.max_val_size,
+    key_deposit: params.key_deposit,
+    pool_deposit: params.pool_deposit,
+    coins_per_utxo_size: params.coins_per_utxo_size,
+    min_fee_ref_script_cost_per_byte: params.min_fee_ref_script_cost_per_byte ?? null,
+  },
   tipSlot: t.slot,
   lockUtxos: lockUtxos.filter((u) => u.plain).map(strip),
   feeUtxos: feeUtxos.filter((u) => u.plain).map(strip),
