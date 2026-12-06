@@ -39,3 +39,7 @@ __pycache__/
 prover-keys/
 # The compiled wnight contract and its key files for the cold bundle, copied by scripts/copy-wnight.mjs (large, not source)
 wnight/
+
+# Optical link sessions: what crossed the light link and what the scripts wrote (snapshots, tx.hex, receipts)
+optical/
+optical-sessions/

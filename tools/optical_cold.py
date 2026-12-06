@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Optical link, cold side of the goals (OPTICAL-DESIGN.md section 6, phase L4). Starts a session with the hot machine
+and runs the cold scripts with fixed arguments; it never touches a key and never answers a script's question.
+
+    python3 tools/optical_cold.py status   <port> [--baud 9600] [--public cold-public.json]
+        the hot side reads the wallet's coins (hot-watch); the balances are shown here
+    read -rs COLD_MNEMONIC; export COLD_MNEMONIC                 (for transfer; the cold script reads it, this never does)
+    python3 tools/optical_cold.py transfer <port> <recipient> <amount in STAR> [--token <64 hex>] [--baud 9600]
+        snapshot from the hot side, then cold-transfer here: it shows its summary and asks for SEND on this terminal;
+        only then is tx.hex sent; the hot side submits it and sends back a receipt
+    common options: --node node, --dist <folder with the built scripts>
+
+Run it in the cold working folder (where cold-public.json is). Every session gets a folder of its own,
+optical-sessions/<time>-<session>/, for what arrives and what the script writes. The recipient and the amount stay on
+this machine: the hot side learns only the goal, and the transaction once you have typed SEND.
+"""
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import optical_file as of  # noqa: E402
+import optical_link as ol  # noqa: E402
+
+REPO = os.path.dirname(HERE)
+NIGHT = "0" * 64
+SNAPSHOT, TX, RECEIPT = "cold-unshielded.snapshot.json", "tx.hex", "receipt.json"
+COLD_SECRETS = ("COLD_MNEMONIC", "COLD_SEED")  # only whether one is set is looked at, never the value
+
+
+class Stop(Exception):
+    """The session cannot go on; the message says why."""
+
+
+def night(star):
+    return "%d.%06d" % divmod(star, 10 ** 6)
+
+
+def balances(snapshot):
+    """Totals per token type from a snapshot (the same fields core/snapshot.ts reads), and the counts."""
+    root = json.loads(snapshot)
+    state = root.get("state") if isinstance(root, dict) else None
+    if not isinstance(state, dict) or not isinstance(state.get("availableUtxos"), list):
+        raise Stop("the snapshot has no list of coins")
+    totals = {}
+    for item in state["availableUtxos"]:
+        u = item.get("utxo") if isinstance(item, dict) else None
+        if not isinstance(u, dict) or not re.fullmatch(r"[0-9]+", str(u.get("value", ""))) or not re.fullmatch(r"[0-9a-fA-F]{64}", str(u.get("type", ""))):
+            raise Stop("the snapshot has a malformed coin")
+        t = u["type"].lower()
+        totals[t] = totals.get(t, 0) + int(u["value"])
+    pending = state.get("pendingUtxos")
+    return root.get("networkId"), (root.get("publicKey") or {}).get("address"), totals, len(state["availableUtxos"]), len(pending) if isinstance(pending, list) else 0
+
+
+class Cold:
+    def __init__(self, link, public="cold-public.json", node="node", dist=None, stdin=None, say=print):
+        self.link, self.public, self.node = link, public, node
+        self.dist = dist or os.path.join(REPO, "dist")
+        self.stdin, self.say = stdin, say  # stdin: None = this terminal (tests pass their own)
+
+    def script(self, name):
+        p = os.path.join(self.dist, name + ".js")
+        if not os.path.isfile(p):
+            raise Stop("%s is missing (the cold bundle's dist/)" % name)
+        return p
+
+    def read_public(self):
+        data = of.read_for_sending("pubkey", self.public)
+        pub = json.loads(data)
+        if not isinstance(pub.get("address"), str) or not isinstance(pub.get("network"), str):
+            raise Stop("%s has no address or network: run cold-export-public" % self.public)
+        return data, pub
+
+    def open(self, goal):
+        self.link.start(goal)
+        folder = os.path.join("optical-sessions", time.strftime("%Y%m%d-%H%M%S") + "-" + self.link.sid)
+        os.makedirs(folder, mode=0o700)
+        self.say("Session %s with the hot machine: %s  (files in %s)" % (self.link.sid, goal, folder))
+        return folder
+
+    def get_snapshot(self, folder, pub):
+        self.say("Waiting for the snapshot (the hot side runs hot-watch; its progress shows here)...")
+        _, data = self.link.receive({"snapshot"})
+        of.check_content("snapshot", data)
+        network, address, totals, count, pending = balances(data)
+        if network != pub["network"] or address != pub["address"]:
+            self.link.abort("wrong-snapshot")
+            raise Stop("the snapshot is for %s on %s, not this wallet (%s on %s)" % (address, network, pub["address"], pub["network"]))
+        path = os.path.join(folder, SNAPSHOT)
+        of.write_whole(path, data, False)
+        self.say("Snapshot: %d coin(s)%s, SHA-256 %s..." % (count, ", %d pending" % pending if pending else "", of.short_sha(data)))
+        for t, v in sorted(totals.items(), key=lambda x: x[0] != NIGHT):
+            self.say("  %s  %s" % ("NIGHT %s" % night(v) if t == NIGHT else "token %s...%s: %d" % (t[:8], t[-8:], v), "" if t == NIGHT else ""))
+        if not totals:
+            self.say("  no coins")
+        return path
+
+    def run_script(self, argv):
+        """The cold script on this terminal: its summary, its question, your answer. Ctrl-C reaches it, not this."""
+        old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            return subprocess.call([self.node] + argv, stdin=self.stdin)
+        finally:
+            signal.signal(signal.SIGINT, old)
+
+    def status(self):
+        data, pub = self.read_public()
+        folder = self.open("status")
+        self.link.send("pubkey", data)
+        self.get_snapshot(folder, pub)
+        self.link.end()
+        return folder
+
+    def transfer(self, recipient, amount, token=None):
+        if not any(os.environ.get(n) for n in COLD_SECRETS):
+            raise Stop("COLD_MNEMONIC is not set in this terminal: read -rs COLD_MNEMONIC; export COLD_MNEMONIC")
+        script = self.script("cold-transfer")
+        data, pub = self.read_public()
+        folder = self.open("transfer")
+        self.link.send("pubkey", data)
+        snap = self.get_snapshot(folder, pub)
+        out = os.path.join(folder, TX)
+        self.say("\nRunning cold-transfer here. Check its summary; it asks for SEND.\n")
+        rc = self.run_script([script, recipient, amount, snap, out] + (["--token", token] if token else []))
+        if rc != 0 or not os.path.isfile(out):
+            self.link.abort("cancelled")
+            raise Stop("cold-transfer did not write tx.hex (exit %s): nothing was sent" % rc)
+        tx = of.read_for_sending("tx", out)
+        self.say("\nSending tx.hex: %d bytes, SHA-256 %s..., about %.0f s or less." % (len(tx), of.short_sha(tx), of.eta(len(tx), self.link.baud)))
+        self.link.send("tx", tx)
+        self.say("Delivered. The hot side submits it (sync, checks, fee); its progress shows here.")
+        _, receipt = self.link.receive({"receipt"})
+        of.check_content("receipt", receipt)
+        of.write_whole(os.path.join(folder, RECEIPT), receipt, False)
+        r = json.loads(receipt)
+        result = ol.printable(str(r.get("result", "?")))[:40]
+        if result == "submitted":
+            self.say("SUBMITTED: transaction %s" % ol.printable(str(r.get("tx", "?")))[:80])
+        else:
+            self.say("NOT SUBMITTED (%s): %s" % (result, ol.printable(str(r.get("reason", "")))[:300]))
+        self.link.end()
+        return r
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Cold side of the optical link: start a goal with the hot machine.")
+    sub = ap.add_subparsers(dest="goal", required=True)
+    for name in ("status", "transfer"):
+        p = sub.add_parser(name)
+        p.add_argument("port")
+        if name == "transfer":
+            p.add_argument("recipient")
+            p.add_argument("amount", help="in STAR (1 NIGHT = 1,000,000 STAR), or the token's smallest unit")
+            p.add_argument("--token", help="64-hex token type (default NIGHT)")
+        p.add_argument("--baud", type=int, default=9600)
+        p.add_argument("--public", default="cold-public.json")
+        p.add_argument("--node", default="node", help="path to Node 22")
+        p.add_argument("--dist", default=None, help="folder with the built scripts (default: dist/ next to tools/)")
+    a = ap.parse_args(argv)
+    if a.baud not in ol.BAUDS:
+        raise SystemExit("--baud must be one of %s." % ", ".join(map(str, sorted(ol.BAUDS))))
+    fd = ol.open_port(a.port, a.baud, True)
+    link = ol.Link(fd, a.baud, "cold", log=lambda t: print("  link: " + t),
+                   on_event=lambda c, t: print("  hot %s: %s" % (c, t)))
+    cold = Cold(link, a.public, a.node, a.dist)
+    try:
+        if a.goal == "status":
+            cold.status()
+        else:
+            cold.transfer(a.recipient, a.amount, a.token)
+        return 0
+    except (Stop, of.FileError, ol.LinkError) as e:
+        print("STOPPED: %s" % e)
+        return 1
+    except KeyboardInterrupt:
+        link.abort("cancelled")
+        link.flush()
+        print("\nCancelled. Nothing was sent after this point.")
+        return 130
+    finally:
+        link.stop()
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

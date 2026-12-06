@@ -13,7 +13,8 @@ to wait for, a file to download and decode on each side. The owner wants a link 
 - carries files both ways with no camera and no hand steps,
 - runs a whole job (a "goal") as one batch, **started on the cold side**,
 - lets the hot side do its part automatically when the cold side's request arrives,
-- stops only where a person must agree: **SIGN** on the cold machine (and, if chosen, SUBMIT on the hot one).
+- stops only where a person must agree: the cold script's own typed word (**SEND**, or for the bridge MINT, BURN,
+  PAY, MARK, SIGN) on the cold machine (and, if chosen, SUBMIT on the hot one).
 
 Light is the only connection. The two machines are never wired together electrically.
 
@@ -78,8 +79,10 @@ These rules keep the cold machine cold. Every later phase is checked against the
 4. **The link helpers never see a secret.** The cold helper starts the cold scripts with fixed
    arguments; the seed and passphrase stay in the terminal's environment for the scripts to read,
    as with `hot_server.py`. The helper never reads, logs or sends them.
-5. **SIGN is the consent.** Nothing is signed until the person at the cold machine has seen the
-   summary and typed SIGN. The signed result is sent only after that.
+5. **The cold script's typed word is the consent.** Every cold script already shows its summary and
+   asks for a word (SEND; for the bridge MINT, BURN, PAY, MARK, SIGN) before it signs. The helper runs
+   it on the person's own terminal, so the word is typed into the script itself: the helper never sees
+   or answers the question. The signed result is sent only after that.
 6. **The cold side sends only a fixed list of kinds** (section 5): public data and signed
    transactions, each a file a cold script wrote. The hot side logs everything it receives, so
    the owner can see what came across.
@@ -169,7 +172,7 @@ when it is signed.
 **G1. NIGHT transfer** (unshielded)
 1. cold → hot: `HELLO transfer`, `pubkey`
 2. hot: `hot-watch`, then `snapshot` back
-3. cold: `cold-transfer <to> <amount>` builds the transaction and shows its summary, then waits for **SIGN**
+3. cold: `cold-transfer <to> <amount>` builds the transaction and shows its summary, then waits for **SEND**
 4. cold → hot: `tx`
 5. hot: `sponsor-submit` (its checks; SUBMIT question only if the hot side asks it, section 8)
 6. hot → cold: `receipt`
@@ -188,9 +191,9 @@ with the relay's output as the hot answer and the Cardano witness or payout as t
 |---|---|---|
 | `tools/optical_link.py` | both | The link layer (section 4.1): framing, CRC, selective repeat, sessions. Python stdlib only, so it runs on Tails |
 | `tools/optical_file.py` | both | One file by command (phase L2): `get`/`put` (cold), `serve`/`take` (hot) |
-| `tools/optical_cold.py` | cold | In a terminal: choose a goal, run the cold scripts with fixed arguments, ask for SIGN, send. Opens the port read-write (the link needs the return path) |
-| `tools/hot_server.py --optical <port>` | hot | Answers cold sessions by running the same jobs the hot page runs, shows progress on the hot page |
-| cold scripts: a confirm mode | cold | `cold-transfer`, `cold-shielded-transfer`, `cold-deposit`, `cold-redeem` print their summary and wait for SIGN on standard input before signing, as `sponsor-submit` waits for SUBMIT. Without the flag they behave as now |
+| `tools/optical_cold.py` | cold | `status` / `transfer <port> <recipient> <amount>`: starts the session, saves what arrives in `optical-sessions/<time>-<session>/`, runs the cold script there on the person's terminal (it asks for its word; Ctrl-C reaches it), sends only a fresh `tx.hex` from a run that ended well, shows the receipt. Checks the snapshot is this wallet's. Opens the port read-write (the link needs the return path) |
+| `tools/optical_hot.py` | hot | In a terminal: waits for sessions, one at a time; runs `hot-watch` and `sponsor-submit` in `optical/<time>-<session>/` with that session's files, echoes their output and sends its latest line to the cold side every 5 s; answers sponsor-submit's SUBMIT question itself unless `--confirm-submit`; sends a receipt (submitted with the id, failed with the reason, or cancelled). The hot page may get the same later |
+| the cold scripts | cold | **Unchanged.** Their existing prompts are the consent (decision of 2026-12-06), so the cold bundle and its tested pages stay as they are |
 
 Tests: the link layer over a pair of pseudo-terminals with lost, damaged and repeated lines
 injected (as in `serial_test.py selftest`); each goal with stand-in scripts (as `tests-hot/fake-dist`
@@ -198,8 +201,9 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 
 ## 8. Decisions for the owner
 
-1. **Hot SUBMIT question:** keep it for every goal, drop it (SIGN alone is the consent), or keep it
-   only for some goals (for example the bridge payout). Suggested: off by default, on with a flag.
+1. **Hot SUBMIT question:** **decided 2026-12-06: off by default** (the cold word is the consent);
+   `optical_hot.py --confirm-submit` asks on the hot machine. **Consent words:** decided the same day: the
+   scripts keep their own (SEND, MINT, BURN, PAY, MARK, SIGN), not one SIGN everywhere.
 2. **Speed:** the baud for each pair, from `serial_test.py` (suggested: the clean maximum, one step down).
 3. **Quiet timeout:** 2 minutes without any line from the other side (keepalives every 20 s) ends a session.
    A long step does not end it; a cut light path does.
@@ -212,6 +216,6 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L0 | `serial_test.py` and the hardware milestones H1–H3 | done for the wire; H1 waits for parts |
 | L1 | `optical_link.py`: link layer and sessions, tested over pseudo-terminals | built: recovers 200 KB with 10 % lost / 5 % damaged / 5 % repeated, and 100 KB at 40 % lost / 10 % damaged; H2 (`optical_link.py pair`) waits for parts |
 | L2 | File transfer by command, both directions: `optical_file.py` `get` / `put` on the cold side, `serve` / `take` on the hot side | built: content checked (hex, JSON object, feed kind), output named on the command line only, written whole, never over a file without `--force`; tested over pseudo-terminals; waits for parts |
-| L3 | Confirm mode (SIGN) in the cold scripts | each prints its summary and stops without SIGN |
-| L4 | Goals G0–G3: `optical_cold.py` and `hot_server.py --optical` | one Preprod NIGHT transfer from Tails, started on the cold side, only SIGN typed |
+| L3 | Consent in the cold scripts | **folded into L4** (2026-12-06): every cold script already asks for its word before signing; nothing to add |
+| L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status and G1 NIGHT transfer built, tested over pseudo-terminals with stand-in scripts; G2 and G3 to do. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
 | L5 | Bridge goals (G4), after the `bridge` merge | one lock-to-mint round trip over light |

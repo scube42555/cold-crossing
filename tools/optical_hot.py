@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Optical link, hot side of the goals (OPTICAL-DESIGN.md section 6, phase L4). Waits for the cold machine to start a
+session and answers it by running the hot scripts, the same ones the hot page runs, with fixed arguments:
+
+  status    receive cold-public.json; hot-watch; send the snapshot
+  transfer  as status; then receive tx.hex; sponsor-submit; send a receipt (submitted with its id, or why not)
+
+    read -rs SPONSOR_MNEMONIC; export SPONSOR_MNEMONIC          (for transfer; the scripts read it, this never does)
+    python3 tools/optical_hot.py /dev/ttyUSB0 [--baud 9600] [--dir .] [--confirm-submit] [--node node] [--dist dist]
+
+The cold side's typed word (SEND) is the consent; sponsor-submit's own "Type SUBMIT" question is answered here,
+after its checks have passed, unless --confirm-submit asks you instead. sponsor-submit still checks everything it
+always checks and refuses on a mismatch. Every session gets a folder of its own, <dir>/optical/<time>-<session>/, so
+nothing from one session is mistaken for another's; the sponsor's saved state stays in <dir> as before.
+Stop with Ctrl-C.
+"""
+import argparse
+import codecs
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import optical_file as of  # noqa: E402
+import optical_link as ol  # noqa: E402
+
+REPO = os.path.dirname(HERE)
+GOALS = {"status", "transfer"}
+PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question (as hot_server.py)
+SUBMITTED = re.compile(r"Submitted transaction ([0-9a-f]{64})")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
+PUBLIC, SNAPSHOT, TX = "cold-public.json", "cold-unshielded.snapshot.json", "tx.hex"
+SPONSOR_SECRETS = ("SPONSOR_MNEMONIC", "SPONSOR_SEED")  # only whether one is set is looked at, never the value
+
+
+class Step(Exception):
+    """A hot step failed; the message goes to the cold side in the receipt or an event."""
+
+
+class Runner:
+    """One hot script, its output echoed here and its latest line sent to the cold side as progress."""
+
+    def __init__(self, link, argv, cwd, env, echo):
+        self.link, self.echo = link, echo
+        self.text, self.lock = "", threading.Lock()
+        self.proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, bufsize=0)
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+
+    def _read(self):
+        dec = codecs.getincrementaldecoder("utf-8")("replace")
+        last_event, pending = 0.0, ""
+        while True:
+            chunk = os.read(self.proc.stdout.fileno(), 4096)
+            if not chunk:
+                break
+            text = ANSI.sub("", dec.decode(chunk)).replace("\r\n", "\n").replace("\r", "\n")
+            with self.lock:
+                self.text += text
+            pending += text
+            *lines, pending = pending.split("\n")
+            for line in lines:
+                self.echo("  | " + ol.printable(line))
+            last = next((x for x in reversed(lines) if x.strip()), None)
+            if last and time.monotonic() - last_event > 5:
+                self.link.event("hot", last.strip()[:160])
+                last_event = time.monotonic()
+        if pending:
+            self.echo("  | " + ol.printable(pending))
+
+    def output(self):
+        with self.lock:
+            return self.text
+
+    def at_prompt(self):
+        with self.lock:
+            return self.text[-300:].rstrip().endswith(PROMPT)
+
+    def answer(self, line):
+        self.proc.stdin.write(line.encode())
+        self.proc.stdin.close()
+
+    def wait(self):
+        rc = self.proc.wait()
+        self.thread.join(5)
+        for pipe in (self.proc.stdin, self.proc.stdout):
+            if not pipe.closed:
+                pipe.close()
+        return rc
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+
+
+class Hot:
+    def __init__(self, link, directory, node="node", dist=None, confirm_submit=False, ask=input, echo=print):
+        self.link, self.dir, self.node = link, os.path.abspath(directory), node
+        self.dist = dist or os.path.join(REPO, "dist")
+        self.confirm_submit, self.ask, self.echo = confirm_submit, ask, echo
+        self.network = os.environ.get("MIDNIGHT_NETWORK", "preprod")
+        # The scripts get this environment unchanged (the secrets they need are in it), apart from the settings that
+        # would point them at other files than this session's.
+        self.env = dict(os.environ)
+        for name in ("COLD_PUBLIC_FILE", "SNAPSHOT_FILE", "COLD_TX_LIST", "npm_config_dry_run"):
+            self.env.pop(name, None)
+
+    def script(self, name):
+        p = os.path.join(self.dist, name + ".js")
+        if not os.path.isfile(p):
+            raise Step("%s is missing on the hot machine (npm run build)" % name)
+        return p
+
+    def run(self, argv, extra_env=None):
+        env = dict(self.env, **(extra_env or {}))
+        return Runner(self.link, [self.node] + argv, self.dir, env, self.echo)
+
+    def session_folder(self):
+        folder = os.path.join(self.dir, "optical", time.strftime("%Y%m%d-%H%M%S") + "-" + self.link.sid)
+        os.makedirs(folder, mode=0o700)
+        return folder
+
+    # -- the steps --
+
+    def take_public(self, folder):
+        _, data = self.link.receive({"pubkey"})
+        of.check_content("pubkey", data)
+        pub = json.loads(data)
+        if pub.get("network") != self.network:
+            self.link.event("refused", "cold-public.json is for %s; the hot machine is on %s" % (pub.get("network"), self.network))
+            raise Step("cold-public.json is for network %r, this machine runs %r" % (pub.get("network"), self.network))
+        of.write_whole(os.path.join(folder, PUBLIC), data, False)
+        self.echo("Received cold-public.json for %s" % ol.printable(str(pub.get("address", "?"))))
+
+    def watch(self, folder):
+        self.link.event("step", "hot-watch: reading the cold wallet's coins")
+        self.echo("Running hot-watch...")
+        r = self.run([self.script("hot-watch"), os.path.join(folder, PUBLIC), os.path.join(folder, SNAPSHOT)])
+        if r.wait() != 0 or not os.path.isfile(os.path.join(folder, SNAPSHOT)):
+            raise Step("hot-watch failed: %s" % last_line(r.output()))
+        data = of.slurp(os.path.join(folder, SNAPSHOT))
+        of.check_content("snapshot", data)
+        self.link.event("step", "sending the snapshot")
+        self.link.send("snapshot", data)
+        self.echo("Snapshot sent.")
+
+    def submit(self, folder):
+        self.echo("Waiting for the cold side to build and sign (it asks for SEND there)...")
+        self.link.event("step", "waiting for tx.hex")
+        _, data = self.link.receive({"tx"})
+        of.check_content("tx", data)
+        tx = os.path.join(folder, TX)
+        of.write_whole(tx, data, False)
+        self.echo("Received tx.hex: %d bytes, SHA-256 %s..." % (len(data), of.short_sha(data)))
+        self.link.event("step", "sponsor-submit: sync, checks, fee, submit")
+        r = self.run([self.script("sponsor-submit"), tx],
+                     {"SNAPSHOT_FILE": os.path.join(folder, SNAPSHOT), "COLD_PUBLIC_FILE": os.path.join(folder, PUBLIC)})
+        answered = False
+        while r.proc.poll() is None:
+            if not answered and r.at_prompt():
+                answered = True
+                if self.confirm_submit:
+                    word = self.ask("Type SUBMIT to submit (anything else cancels): ").strip()
+                else:
+                    word = "SUBMIT"
+                    self.echo("  (answered SUBMIT: the cold side's SEND is the consent; --confirm-submit asks here)")
+                r.answer(("SUBMIT" if word == "SUBMIT" else "") + "\n")
+            time.sleep(0.2)
+        rc = r.wait()
+        m = SUBMITTED.search(r.output())
+        if rc == 0 and m:
+            return {"result": "submitted", "tx": m.group(1)}
+        if answered and self.confirm_submit and "Cancelled" in r.output():
+            return {"result": "cancelled", "reason": "not confirmed on the hot machine"}
+        return {"result": "failed", "reason": last_line(r.output())}
+
+    def session(self, goal):
+        folder = self.session_folder()
+        self.echo("Session %s: %s  (files in %s)" % (self.link.sid, goal, folder))
+        try:
+            if goal == "transfer" and not any(os.environ.get(n) for n in SPONSOR_SECRETS):
+                raise Step("SPONSOR_MNEMONIC is not set on the hot machine")
+            self.take_public(folder)
+            self.watch(folder)
+            if goal == "transfer":
+                receipt = self.submit(folder)
+                self.echo("Result: %s" % json.dumps(receipt))
+                self.link.send("receipt", json.dumps(receipt).encode())
+            self.link.end()
+            self.echo("Session %s done." % self.link.sid)
+        except (Step, of.FileError) as e:
+            self.echo("Session %s stopped: %s" % (self.link.sid, e))
+            self.link.event("failed", str(e)[:180])
+            self.link.abort("hot-failed")
+            self.link.end()
+        except ol.LinkError as e:
+            self.echo("Session %s ended: %s" % (self.link.sid, e))
+            self.link.end()
+
+
+def last_line(text):
+    lines = [x.strip() for x in text.split("\n") if x.strip()]
+    return ol.printable(lines[-1][:200]) if lines else "no output"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Hot side of the optical link: answers the cold machine's sessions.")
+    ap.add_argument("port")
+    ap.add_argument("--baud", type=int, default=9600)
+    ap.add_argument("--dir", default=".", help="the hot working folder (the sponsor's saved state is here)")
+    ap.add_argument("--confirm-submit", action="store_true", help="ask here before submitting (default: the cold side's SEND is the consent)")
+    ap.add_argument("--node", default="node", help="path to Node 22")
+    ap.add_argument("--dist", default=None, help="folder with the built scripts (default: dist/ of this repository)")
+    a = ap.parse_args(argv)
+    if a.baud not in ol.BAUDS:
+        raise SystemExit("--baud must be one of %s." % ", ".join(map(str, sorted(ol.BAUDS))))
+    if not os.path.isdir(a.dir):
+        raise SystemExit("No folder %s." % a.dir)
+    fd = ol.open_port(a.port, a.baud, True)
+    link = ol.Link(fd, a.baud, "hot", goals=GOALS, log=lambda t: print("  link: " + t))
+    hot = Hot(link, a.dir, a.node, a.dist, a.confirm_submit)
+    print("Hot side on %s at %d baud, network %s, goals: %s. SUBMIT: %s. Waiting for the cold machine (Ctrl-C stops)."
+          % (a.port, a.baud, hot.network, ", ".join(sorted(GOALS)), "asked here" if a.confirm_submit else "answered by the cold side's SEND"))
+    try:
+        while True:
+            goal = link.wait_hello()
+            hot.session(goal)
+    except KeyboardInterrupt:
+        link.abort("hot-stopped")
+        link.flush()
+        print("\nStopped.")
+        return 0
+    finally:
+        link.stop()
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
