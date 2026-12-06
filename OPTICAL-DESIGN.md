@@ -92,18 +92,23 @@ or unparsable line is dropped and counted, as in `serial_test.py`.
 
 | Type | Direction | Fields | Meaning |
 |---|---|---|---|
-| `HELLO` | cold → hot | version, goal | Starts a session. The session id is 8 random hex, chosen by the cold side |
+| `HELLO` | cold → hot | version, goal | Starts a session. The session id is 8 random hex, chosen by the cold side; repeated until READY |
+| `READY` | hot → cold | version | The hot side took the session (repeated if a HELLO comes again). An unknown goal gets `ABORT unknown-goal` |
 | `OFFER` | either | msg#, kind, bytes, chunks, sha256 | A message is about to follow |
 | `DATA` | either | msg#, chunk#, base64url | One chunk (up to 400 characters) |
-| `STATUS` | either | msg#, `need` + list of chunk numbers, or `done` | The receiver says what is missing, or that the SHA-256 matched |
 | `PING` | either | msg# | "Send me your STATUS for this message" |
-| `EVENT` | hot → cold | code, short text | Progress ("syncing", "submitted <tx id>"), shown on the cold side |
+| `STATUS` | either | msg#, then `done`, `need` + chunk ranges (`0-4,9`), `offer` (resend the OFFER) or `wait` (not receiving yet) | The receiver's answer |
+| `EVENT` | either | event#, code, base64url text | Progress ("syncing", "submitted <tx id>"), sent once; numbered so a repeat shows once. Text is reduced to printable characters before it is shown. `alive` every 20 s keeps a quiet session open |
 | `ABORT` | either | reason | Ends the session on both sides |
 
 **Delivery** is selective repeat. The sender sends `OFFER` and every `DATA` line, then `PING`.
-The receiver answers `STATUS need …` with the gaps, or `done`. The sender resends only the gaps,
-up to a retry limit, then reports the failure (`ABORT`). The payload is deflated before it is
-split (MQR1 does the same), and the receiver inflates it with a cap and checks the SHA-256.
+The receiver answers `STATUS need …` with the gaps, or `done`. The sender resends only the gaps.
+It gives up (`ABORT`) after 12 PINGs in a row with no answer (about 35 s at 9600 baud), or 12
+answers in a row with no progress. The payload is deflated before it is split (MQR1 does the
+same), and the receiver inflates it with the kind's cap and checks the length and the SHA-256.
+A receiver not yet waiting answers `wait`, which is not counted as a failure. A side that closed a
+session still answers a late `PING` for a message it took with `done` (its last `done` may have
+been lost), and nothing else.
 
 Both directions run at once, one line at a time on each beam. A short `STATUS` costs little,
 so the return path is cheap even on a slow link.
@@ -112,8 +117,9 @@ so the return path is cheap even on a slow link.
 
 A session is one goal: the cold side sends `HELLO`, then the steps of that goal in a fixed order
 (section 6). Each side knows the goal's steps, so each knows which kind comes next and refuses
-the rest. A session times out after a set time without a line (default 10 minutes; a hot sync
-sends `EVENT` lines meanwhile). Stale lines from an earlier session are dropped by the id.
+the rest. Both sides send `EVENT alive` every 20 s, so a long step (a hot sync, a cold proof)
+keeps the session open; a side that hears nothing from the other for 2 minutes ends it (the link
+is lost). Stale lines from an earlier session are dropped by the id.
 
 ## 5. Message kinds
 
@@ -178,7 +184,8 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 1. **Hot SUBMIT question:** keep it for every goal, drop it (SIGN alone is the consent), or keep it
    only for some goals (for example the bridge payout). Suggested: off by default, on with a flag.
 2. **Speed:** the baud for each pair, from `serial_test.py` (suggested: the clean maximum, one step down).
-3. **Session timeout:** 10 minutes suggested; a first sync may need longer.
+3. **Quiet timeout:** 2 minutes without any line from the other side (keepalives every 20 s) ends a session.
+   A long step does not end it; a cut light path does.
 4. **Caps:** confirm the starting caps in section 5 against real file sizes.
 
 ## 9. Phases
@@ -186,7 +193,7 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | Phase | What | Done when |
 |---|---|---|
 | L0 | `serial_test.py` and the hardware milestones H1–H3 | done for the wire; H1 waits for parts |
-| L1 | `optical_link.py`: link layer and sessions, tested over pseudo-terminals | lost and damaged lines recovered in the tests; clean on H2 |
+| L1 | `optical_link.py`: link layer and sessions, tested over pseudo-terminals | built: recovers 200 KB with 10 % lost / 5 % damaged / 5 % repeated, and 100 KB at 40 % lost / 10 % damaged; H2 (`optical_link.py pair`) waits for parts |
 | L2 | File transfer by command (`optical_link.py send <kind> <file>` / `receive`), both directions | replaces QR for any file, still by hand |
 | L3 | Confirm mode (SIGN) in the cold scripts | each prints its summary and stops without SIGN |
 | L4 | Goals G0–G3: `optical_cold.py` and `hot_server.py --optical` | one Preprod NIGHT transfer from Tails, started on the cold side, only SIGN typed |
