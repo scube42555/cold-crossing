@@ -39,7 +39,7 @@ import time
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from serial_test import BAUDS, configure, open_port  # noqa: E402
+from serial_test import BAUDS, configure, drain, open_port  # noqa: E402
 
 VERSION = "1"
 MAX_LINE = 600           # bytes in a line, newline included
@@ -63,6 +63,7 @@ KIND = re.compile(r"^[a-z]{1,12}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 B64 = re.compile(r"^[A-Za-z0-9_-]{1,%d}$" % CHUNK)
 RANGES = re.compile(r"^[0-9]{1,9}(-[0-9]{1,9})?(,[0-9]{1,9}(-[0-9]{1,9})?)*$")
+PACE = 0.9               # share of the line rate the writer uses (see _writer)
 KEEPALIVE = 20.0         # seconds without sending anything in a session: send EVENT alive
 EVENT_TEXT = 200         # bytes of event text
 
@@ -165,15 +166,17 @@ class Link:
     Hot:   goal = link.wait_hello(); kind, data = link.receive({"pubkey"}); link.event("sync", "syncing"); link.send(...)
     """
 
-    def __init__(self, fd, baud, role, goals=(), log=None, on_event=None, idle_timeout=120.0, retries=12):
+    def __init__(self, fd, baud, role, goals=(), log=None, on_event=None, idle_timeout=120.0, retries=12, pace=PACE):
         if role not in ("cold", "hot"):
             raise ValueError("role is cold or hot")
         self.fd, self.baud, self.role = fd, baud, role
+        self.pace = pace          # None: write as fast as the port takes it (pseudo-terminals in the tests)
+        self.free_at = 0.0        # when the line is free for the next one, at the paced rate
         self.goals = set(goals)
         self.log = log or (lambda text: None)
         self.on_event = on_event or (lambda code, text: None)
         self.idle_timeout, self.retries = idle_timeout, retries
-        self.reply_timeout = 1.0 + 3 * MAX_LINE * 10 / baud  # one PING out, one STATUS back, one line in the way
+        self.reply_timeout = 1.0 + 3 * MAX_LINE * 10 / (baud * (pace or 1))  # one PING out, one STATUS back, one line in the way
         self.cv = threading.Condition()
         self.out = queue.PriorityQueue()
         self.order = itertools.count()
@@ -226,6 +229,13 @@ class Link:
                     self.last_sent = time.monotonic()
                 self._put(line, control=True)
                 continue
+            if self.pace:
+                # No faster than `pace` of what the baud carries, so the adapter is never kept full: insurance after
+                # an FT232R on Tails once stalled with bytes stuck when it was (OPTICAL-DESIGN.md, "Measured so far").
+                now = time.monotonic()
+                if self.free_at > now:
+                    time.sleep(self.free_at - now)
+                self.free_at = max(self.free_at, now) + len(line) * 10 / (self.pace * self.baud)
             view = memoryview(line)
             try:
                 while view:
@@ -266,10 +276,9 @@ class Link:
         """Wait until every queued line has been written and has left the adapter."""
         with self.cv:
             self.cv.wait_for(lambda: self.pending == 0 or self.stopping.is_set())
-        try:
-            termios.tcdrain(self.fd)
-        except termios.error:
-            pass
+        stuck = drain(self.fd, self.baud)  # bounded: tcdrain waits forever if the adapter stops sending
+        if stuck:
+            self.log("the adapter stopped sending with %d bytes queued: try another USB port" % stuck)
 
     def stop(self):
         self.stopping.set()
@@ -682,8 +691,8 @@ def cmd_selftest(a):
         m2, s2 = _pty()
         relay = Relay(m1, m2, loss, damage, dup)
         events = []
-        cold = Link(s1, 9600, "cold", log=lambda t: None, on_event=lambda c, t: events.append((c, t)), idle_timeout=30)
-        hot = Link(s2, 9600, "hot", goals={"test"}, idle_timeout=30)
+        cold = Link(s1, 9600, "cold", log=lambda t: None, on_event=lambda c, t: events.append((c, t)), idle_timeout=30, pace=None)
+        hot = Link(s2, 9600, "hot", goals={"test"}, idle_timeout=30, pace=None)
         cold.reply_timeout = hot.reply_timeout = 0.3  # a pseudo-terminal is fast
         cold.retries = hot.retries = 30               # and with 0.3 s per try, patience is cheap
         print("%s run (lines lost %.0f%%, damaged %.0f%%, repeated %.0f%%):" % (title, 100 * loss, 100 * damage, 100 * dup))

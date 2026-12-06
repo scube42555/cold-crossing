@@ -28,6 +28,7 @@ import os
 import random
 import select
 import string
+import struct
 import sys
 import termios
 import threading
@@ -199,32 +200,94 @@ def reader(fd, stats, stop):
             buf = b""
 
 
-def sender(fd, seconds, size, rng, count=None, mangle=None):
-    """Write packets until `seconds` pass (or `count` are sent). The writes block, so the speed is the line's own."""
-    sent = 0
-    end = time.monotonic() + seconds
+def queued(fd):
+    """Bytes the kernel still holds for sending, or None where it cannot say."""
+    try:
+        return struct.unpack("i", fcntl.ioctl(fd, termios.TIOCOUTQ, b"\0\0\0\0"))[0]
+    except OSError:
+        return None
+
+
+def drain(fd, baud):
+    """Wait until what was written has been sent, like tcdrain, but bounded: tcdrain waits forever if the adapter stops
+    sending. Returns None when drained, else the number of bytes stuck."""
+    last, changed = None, time.monotonic()
+    while True:
+        n = queued(fd)
+        if n is None:
+            try:
+                termios.tcdrain(fd)
+            except termios.error:
+                pass
+            return None
+        if n == 0:
+            break
+        now = time.monotonic()
+        if n != last:
+            last, changed = n, now
+        elif now - changed > max(5.0, 4 * 256 * 10 / baud):
+            return n
+        time.sleep(0.05)
+    time.sleep(min(0.5, 300 * 10 / baud))  # the adapter's own buffer (a few hundred bytes) empties after the kernel's
+    return None
+
+
+def sender(fd, seconds, size, rng, count=None, mangle=None, pace=None, baud=9600, out=None, kernel_drain=False):
+    """Write packets until `seconds` pass (or `count` are sent). Without `pace` the writes block, so the speed is the
+    line's own; with pace (0.1 to 1) no faster than that share of what the baud carries, so the adapter never fills."""
+    sent, written = 0, 0
+    start = time.monotonic()
+    end = start + seconds
     while time.monotonic() < end and (count is None or sent < count):
         p = packet(sent, size, rng)
         if mangle:
             p = mangle(sent, p)
+        if pace:
+            ahead = start + written / (pace * baud / 10) - time.monotonic()
+            if ahead > 0:
+                time.sleep(ahead)
         view = memoryview(p)
         while view:
             n = os.write(fd, view)
             view = view[n:]
+        written += len(p)
         sent += 1
-    try:
-        termios.tcdrain(fd)
-    except termios.error:
-        pass
+    if kernel_drain:
+        # The way the first versions waited (--drain kernel): the kernel's tcdrain, which for an FTDI adapter keeps
+        # asking the chip whether it has finished, and waits without limit. Kept to compare the two.
+        try:
+            termios.tcdrain(fd)
+        except termios.error:
+            pass
+        stuck = None
+    else:
+        stuck = drain(fd, baud)
+    if stuck:
+        print("WARNING:   the adapter stopped sending with %d bytes still queued in the kernel (try another USB port, "
+              "or --pace 0.9)." % stuck, file=out or sys.stdout)
+        termios.tcflush(fd, termios.TCOFLUSH)  # so that closing the port does not wait for them
     return sent
 
 
-def run_link(tx_fd, rx_fd, baud, seconds, size, mangle=None, out=None, count=None):
+def run_link(tx_fd, rx_fd, baud, seconds, size, mangle=None, out=None, count=None, pace=None, kernel_drain=False):
     stats, stop = Stats(), threading.Event()
     t = threading.Thread(target=reader, args=(rx_fd, stats, stop), daemon=True)
     t.start()
-    sent = sender(tx_fd, seconds, size, random.Random(), count=count, mangle=mangle)
-    time.sleep(max(1.0, 3 * (size + 25) * 10 / baud))  # let the last packets arrive
+    sent = sender(tx_fd, seconds, size, random.Random(), count=count, mangle=mangle, pace=pace, baud=baud, out=out,
+                  kernel_drain=kernel_drain)
+    # The adapter and the kernel may still hold seconds of data after the sender returns (some kernels report the
+    # buffer empty early, and at 9600 baud a few packets take a second): wait until the last packet has been seen,
+    # or nothing has arrived for a while, not for a fixed time.
+    quiet = max(2.0, 4 * (size + 25) * 10 / baud)
+    since, give_up = time.monotonic(), time.monotonic() + 60
+    while time.monotonic() < give_up:
+        with stats.lock:
+            if stats.next is not None and stats.next >= sent:
+                break
+            heard = stats.last_at or since
+        if time.monotonic() - max(heard, since) > quiet:
+            break
+        time.sleep(0.1)
     stop.set()
     t.join(2)
     return stats.report(baud, sent, out)
@@ -259,13 +322,19 @@ def warn_mm():
         print("Note: ModemManager is running and may probe the adapter (see `list`).", file=sys.stderr)
 
 
+def mode(a):
+    return "%s, drain %s" % ("paced at %.0f%%" % (100 * a.pace) if a.pace else "unpaced", a.drain)
+
+
 def cmd_loopback(a):
     warn_mm()
     fd = open_port(a.port, a.baud, write=True)
-    print("Loopback on %s at %d baud for %d s, %d-character packets: TX must reach RX of the same adapter." % (a.port, a.baud, a.seconds, a.size))
+    print("Loopback on %s at %d baud for %d s, %d-character packets, %s: TX must reach RX of the same adapter."
+          % (a.port, a.baud, a.seconds, a.size, mode(a)))
     try:
-        return 0 if run_link(fd, fd, a.baud, a.seconds, a.size) else 1
+        return 0 if run_link(fd, fd, a.baud, a.seconds, a.size, pace=a.pace, kernel_drain=a.drain == "kernel") else 1
     finally:
+        termios.tcflush(fd, termios.TCIOFLUSH)
         os.close(fd)
 
 
@@ -275,10 +344,11 @@ def cmd_pair(a):
     warn_mm()
     tx = open_port(a.port, a.baud, write=True)
     rx = open_port(a.rx, a.baud, write=False)
-    print("Pair: %s sends, %s receives, %d baud for %d s, %d-character packets." % (a.port, a.rx, a.baud, a.seconds, a.size))
+    print("Pair: %s sends, %s receives, %d baud for %d s, %d-character packets, %s." % (a.port, a.rx, a.baud, a.seconds, a.size, mode(a)))
     try:
-        return 0 if run_link(tx, rx, a.baud, a.seconds, a.size) else 1
+        return 0 if run_link(tx, rx, a.baud, a.seconds, a.size, pace=a.pace, kernel_drain=a.drain == "kernel") else 1
     finally:
+        termios.tcflush(tx, termios.TCIOFLUSH)
         os.close(tx)
         os.close(rx)
 
@@ -288,10 +358,11 @@ def cmd_send(a):
     fd = open_port(a.port, a.baud, write=True)
     print("Sending on %s at %d baud for %d s (%d-character packets). Start recv on the other side first." % (a.port, a.baud, a.seconds, a.size))
     try:
-        sent = sender(fd, a.seconds, a.size, random.Random())
+        sent = sender(fd, a.seconds, a.size, random.Random(), pace=a.pace, baud=a.baud, kernel_drain=a.drain == "kernel")
         print("Sent %d packet(s). recv on the other side reports what arrived." % sent)
         return 0
     finally:
+        termios.tcflush(fd, termios.TCIOFLUSH)
         os.close(fd)
 
 
@@ -376,11 +447,22 @@ def main(argv=None):
         p.add_argument("--seconds", type=int, default=0 if name == "recv" else (30 if name == "send" else 10))
         if name != "recv":
             p.add_argument("--size", type=int, default=200, help="characters per packet (the MQR1 frames are about 500)")
+            p.add_argument("--pace", type=float, default=None,
+                           help="send no faster than this share of what the baud carries (0.1 to 1), so the adapter never fills")
+            p.add_argument("--drain", choices=("poll", "kernel"), default="poll",
+                           help="how to wait for the last bytes to leave: poll the queue (default, bounded) or the "
+                                "kernel's tcdrain (the first versions' way, unbounded; for comparison)")
     a = ap.parse_args(argv)
+    if getattr(a, "pace", None) is not None and not 0.1 <= a.pace <= 1:
+        raise SystemExit("--pace is from 0.1 to 1.")
     if getattr(a, "size", 200) < 1 or getattr(a, "size", 200) > 4000:
         raise SystemExit("--size is from 1 to 4000.")
-    return {"list": cmd_list, "selftest": cmd_selftest, "loopback": cmd_loopback, "pair": cmd_pair,
-            "send": cmd_send, "recv": cmd_recv}[a.cmd](a)
+    try:
+        return {"list": cmd_list, "selftest": cmd_selftest, "loopback": cmd_loopback, "pair": cmd_pair,
+                "send": cmd_send, "recv": cmd_recv}[a.cmd](a)
+    except KeyboardInterrupt:
+        print("\nCancelled.")
+        return 130
 
 
 if __name__ == "__main__":

@@ -75,8 +75,8 @@ class TransferTest(unittest.TestCase):
         self.dir.cleanup()
 
     def links(self, goal):
-        cold = ol.Link(self.s1, 9600, "cold", idle_timeout=20)
-        hot = ol.Link(self.s2, 9600, "hot", goals={goal}, idle_timeout=20)
+        cold = ol.Link(self.s1, 9600, "cold", idle_timeout=20, pace=None)
+        hot = ol.Link(self.s2, 9600, "hot", goals={goal}, idle_timeout=20, pace=None)
         for x in (cold, hot):
             x.reply_timeout, x.retries = 0.3, 30
         self.links = [cold, hot]

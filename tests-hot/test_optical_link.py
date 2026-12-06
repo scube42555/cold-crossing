@@ -103,7 +103,7 @@ class HotRefusesTest(unittest.TestCase):
         os.close(self.slave)
 
     def hot(self):
-        self.link = ol.Link(self.slave, 9600, "hot", goals={"test"})
+        self.link = ol.Link(self.slave, 9600, "hot", goals={"test"}, pace=None)
         self.link.reply_timeout = 0.3
         return self.link
 
@@ -196,7 +196,7 @@ class HotRefusesTest(unittest.TestCase):
         self.assertEqual(hot.counts["stale"], 2)
 
     def test_the_cold_side_shows_only_printable_event_text(self):
-        self.link = cold = ol.Link(self.slave, 9600, "cold", on_event=lambda c, t: seen.append((c, t)))
+        self.link = cold = ol.Link(self.slave, 9600, "cold", on_event=lambda c, t: seen.append((c, t)), pace=None)
         seen = []
         cold.reply_timeout = 0.3
         t = threading.Thread(target=cold.start, args=("test", 5), daemon=True)
@@ -213,7 +213,7 @@ class HotRefusesTest(unittest.TestCase):
         self.assertEqual(seen, [("sync", "50%?]0;owned? done")])
 
     def test_the_cold_side_gives_up_when_nothing_answers(self):
-        self.link = cold = ol.Link(self.slave, 9600, "cold")
+        self.link = cold = ol.Link(self.slave, 9600, "cold", pace=None)
         cold.reply_timeout = 0.2
         with self.assertRaises(ol.LinkError):
             cold.start("test", timeout=1)
@@ -222,8 +222,8 @@ class HotRefusesTest(unittest.TestCase):
         a, b = pty()
         mb, sb = pty()
         relay = ol.Relay(a, mb)
-        cold = ol.Link(b, 9600, "cold")
-        hot = ol.Link(sb, 9600, "hot", goals={"status"})
+        cold = ol.Link(b, 9600, "cold", pace=None)
+        hot = ol.Link(sb, 9600, "hot", goals={"status"}, pace=None)
         try:
             with self.assertRaises(ol.Aborted):
                 cold.start("test", timeout=5)
@@ -240,8 +240,8 @@ class SessionTest(unittest.TestCase):
         m1, s1 = pty()
         m2, s2 = pty()
         relay = ol.Relay(m1, m2, loss, damage, dup, seed=3)
-        cold = ol.Link(s1, 9600, "cold", idle_timeout=30)
-        hot = ol.Link(s2, 9600, "hot", goals={"test"}, idle_timeout=30)
+        cold = ol.Link(s1, 9600, "cold", idle_timeout=30, pace=None)
+        hot = ol.Link(s2, 9600, "hot", goals={"test"}, idle_timeout=30, pace=None)
         cold.reply_timeout = hot.reply_timeout = 0.3
         cold.retries = hot.retries = 30
         try:

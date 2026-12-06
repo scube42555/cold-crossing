@@ -115,8 +115,9 @@ def write_whole(path, data, force):
 
 
 def eta(nbytes, baud):
-    """A rough time for `nbytes` of data: base64 and framing add about 45 %; 10 bits a byte. Compression only helps."""
-    return nbytes * 1.45 * 10 / baud
+    """A rough time for `nbytes` of data: base64 and framing add about 45 %; 10 bits a byte; the link writes at 90 % of
+    the line rate. Compression only helps."""
+    return nbytes * 1.45 * 10 / (baud * ol.PACE)
 
 
 # ---- the four steps, on a Link (the commands open the port; the tests pass pseudo-terminals) -------------------------
@@ -248,8 +249,8 @@ def selftest(_a):
             m1, s1 = ol._pty()
             m2, s2 = ol._pty()
             relay = ol.Relay(m1, m2, 0.10, 0.05, 0.05, seed=5)
-            cold = ol.Link(s1, 9600, "cold", idle_timeout=30)
-            hot = ol.Link(s2, 9600, "hot", goals={goal}, idle_timeout=30)
+            cold = ol.Link(s1, 9600, "cold", idle_timeout=30, pace=None)
+            hot = ol.Link(s2, 9600, "hot", goals={goal}, idle_timeout=30, pace=None)
             for x in (cold, hot):
                 x.reply_timeout, x.retries = 0.3, 30
 

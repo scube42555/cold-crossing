@@ -39,6 +39,22 @@ RXD ─ 74HC14 ─ phototransistor       <~~~~~~~~   IR LED ─ 2N2222 ─1kΩ�
 Expected speed: the phototransistor's edges (10–20 µs) limit it, about 19200–38400 baud with
 1 kΩ. Each pair of machines gets the highest speed `serial_test.py` measures clean, minus one step.
 
+**Measured so far** (FT232R, TX wired to RX on the same adapter):
+- Arch, 2026-12-05: clean at 9600 and 115200 baud; 3 Mbaud lost 0.06 % (the host not keeping up, no flow control).
+- Tails, 2026-12-06: clean at 115200 (60 s) and 1 Mbaud. At 9600 and 19200, 1.5–6 % of packets were damaged or
+  lost, on both USB controllers. **The cause is the kernel's `tcdrain`**: while it waits for an FTDI adapter to
+  finish, it keeps asking the chip over USB whether it has, and bytes arriving meanwhile get damaged or lost. At
+  9600 about 4.6 s of each run arrives during that wait, at 115200 only 0.4 s, hence the low speeds. A/B test on
+  the ehci port, nothing else changed: polling the output queue instead (`TIOCOUTQ`, the default now) clean 6 of
+  6 runs; `--drain kernel` (`tcdrain`) errors 6 of 6 (4.69–6.25 %), from the home folder and from the USB stick
+  alike. **So neither tool calls `tcdrain`**: both poll the queue, with a time limit (`tcdrain` also waited
+  forever when the adapter stalled).
+- On the xhci port the adapter once stalled with 2 bytes stuck (unpaced, polling); paced at 90 % it was clean.
+  One run each, so thin evidence; the link layer writes at 90 % of the line rate (`PACE` in `optical_link.py`) as
+  insurance, at a cost of 10 %, to be revisited on the optical link.
+- Tails setup per session: an administrator password at the Welcome Screen, then `sudo systemctl stop ModemManager`.
+  The port opened without a `chmod`, also after replugging.
+
 **Hardware milestones** (each measured with `serial_test.py`):
 
 | | Setup | Command |
