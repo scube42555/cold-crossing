@@ -6,6 +6,8 @@ session and answers it by running the hot scripts, the same ones the hot page ru
   transfer  as status; then receive tx.hex; sponsor-submit; send a receipt (submitted with its id, or why not)
   shielded  hot-zswap-feed over cold-shielded-txs.txt (in --dir); send the feed; then as transfer (sponsor-submit
             adds the spend to that list, so the next feed has the change)
+  wrap      as status, then hot-contract-feed (the pinned wnight contract) and send it; then as transfer
+  redeem    as shielded for the feed, then hot-contract-feed; then as transfer
 
     read -rs SPONSOR_MNEMONIC; export SPONSOR_MNEMONIC          (for transfer; the scripts read it, this never does)
     python3 tools/optical_hot.py /dev/ttyUSB0 [--baud 9600] [--dir .] [--confirm-submit] [--node node] [--dist dist]
@@ -32,11 +34,12 @@ import optical_file as of  # noqa: E402
 import optical_link as ol  # noqa: E402
 
 REPO = os.path.dirname(HERE)
-GOALS = {"status", "transfer", "shielded"}
+GOALS = {"status", "transfer", "shielded", "wrap", "redeem"}
 PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question (as hot_server.py)
 SUBMITTED = re.compile(r"Submitted transaction ([0-9a-f]{64})")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 PUBLIC, SNAPSHOT, TX, FEED = "cold-public.json", "cold-unshielded.snapshot.json", "tx.hex", "cold-zswap.feed.json"
+CONTRACT = "cold-contract.feed.json"  # hot-contract-feed's default name; it runs in the session folder to write there
 TX_LIST = "cold-shielded-txs.txt"  # the cold wallet's shielded transactions, in --dir (sponsor-submit appends to it)
 SPONSOR_SECRETS = ("SPONSOR_MNEMONIC", "SPONSOR_SEED")  # only whether one is set is looked at, never the value
 
@@ -120,9 +123,9 @@ class Hot:
             raise Step("%s is missing on the hot machine (npm run build)" % name)
         return p
 
-    def run(self, argv, extra_env=None):
+    def run(self, argv, extra_env=None, cwd=None):
         env = dict(self.env, **(extra_env or {}))
-        return Runner(self.link, [self.node] + argv, self.dir, env, self.echo)
+        return Runner(self.link, [self.node] + argv, cwd or self.dir, env, self.echo)
 
     def session_folder(self):
         folder = os.path.join(self.dir, "optical", time.strftime("%Y%m%d-%H%M%S") + "-" + self.link.sid)
@@ -169,6 +172,20 @@ class Hot:
         self.link.send("zswapfeed", data)
         self.echo("Feed sent.")
 
+    def contract(self, folder):
+        """Last before the cold side builds: any wrap or redeem on chain makes a contract feed stale."""
+        self.link.event("step", "hot-contract-feed: the wnight contract's state")
+        self.echo("Running hot-contract-feed...")
+        r = self.run([self.script("hot-contract-feed")], cwd=folder)
+        out = os.path.join(folder, CONTRACT)
+        if r.wait() != 0 or not os.path.isfile(out):
+            raise Step("hot-contract-feed failed: %s" % last_line(r.output()))
+        data = of.slurp(out)
+        of.check_content("contractfeed", data)
+        self.link.event("step", "sending the contract feed")
+        self.link.send("contractfeed", data)
+        self.echo("Contract feed sent.")
+
     def submit(self, folder):
         self.echo("Waiting for the cold side to build and sign (it asks for SEND there)...")
         self.link.event("step", "waiting for tx.hex")
@@ -205,11 +222,13 @@ class Hot:
         try:
             if goal != "status" and not any(os.environ.get(n) for n in SPONSOR_SECRETS):
                 raise Step("SPONSOR_MNEMONIC is not set on the hot machine")
-            if goal in ("status", "transfer"):
+            if goal in ("status", "transfer", "wrap"):
                 self.take_public(folder)
                 self.watch(folder)
             else:
                 self.feed(folder)
+            if goal in ("wrap", "redeem"):
+                self.contract(folder)
             if goal != "status":
                 receipt = self.submit(folder)
                 self.echo("Result: %s" % json.dumps(receipt))

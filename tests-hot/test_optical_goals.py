@@ -189,6 +189,36 @@ class GoalTest(unittest.TestCase):
         self.assertIn("cold-stopped", heard.get("abort", ""))
         self.assertLess(heard["after"], 10, "told at once, not left to its quiet timeout")
         self.assertEqual(os.listdir(self.sessions(self.cold_dir)), [], "nothing written")
+    def test_a_wrap_gets_the_snapshot_and_the_contract_feed(self):
+        receipt = self.run_both(lambda: self.cold("SEND").wrap("2000000"))
+        self.assertEqual(receipt["result"], "submitted")
+        hot_session, cold_session = self.sessions(self.hot_dir), self.sessions(self.cold_dir)
+        for name in ("cold-unshielded.snapshot.json", "cold-contract.feed.json", "tx.hex"):
+            self.assertEqual(slurp(os.path.join(hot_session, name)), slurp(os.path.join(cold_session, name)), name)
+        self.assertTrue(any("cwd " + hot_session in s for s in self.hot_said), "hot-contract-feed ran in the session folder")
+        args = json.loads(slurp(os.path.join(self.cold_dir, "fake-cold-args.json")))
+        rel = os.path.relpath(cold_session, self.cold_dir)
+        self.assertEqual(args, ["2000000", "--feed", os.path.join(rel, "cold-contract.feed.json"),
+                                "--snapshot", os.path.join(rel, "cold-unshielded.snapshot.json"), "--out", os.path.join(rel, "tx.hex")])
+
+    def test_a_redeem_gets_both_feeds_and_passes_the_recipient(self):
+        self.listed()
+        to = "mn_addr_preprod1" + "r" * 50
+        receipt = self.run_both(lambda: self.cold("SEND").redeem("1000000", to))
+        self.assertEqual(receipt["result"], "submitted")
+        cold_session = self.sessions(self.cold_dir)
+        self.assertEqual(sorted(os.listdir(cold_session)), ["cold-contract.feed.json", "cold-zswap.feed.json", "receipt.json", "tx.hex"])
+        self.assertFalse(os.path.exists(os.path.join(self.sessions(self.hot_dir), "cold-public.json")))
+        args = json.loads(slurp(os.path.join(self.cold_dir, "fake-cold-args.json")))
+        self.assertEqual(args[:2], ["1000000", to])
+        self.assertEqual(args[2::2], ["--feed", "--zswap-feed", "--out"])
+
+    def test_a_redeem_declined_sends_nothing(self):
+        self.listed()
+        with self.assertRaises(oc.Stop):
+            self.run_both(lambda: self.cold("no").redeem("1000000"))
+        self.assertFalse(os.path.exists(os.path.join(self.hot_dir, "fake-submitted")))
+
 
 class SourceTest(unittest.TestCase):
     def test_the_helpers_name_secrets_only_to_see_whether_one_is_set(self):

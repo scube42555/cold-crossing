@@ -11,6 +11,12 @@ and runs the cold scripts with fixed arguments; it never touches a key and never
     python3 tools/optical_cold.py shielded <port> <recipient mn_shield-addr_...> <amount> --token <64 hex> [--baud 9600]
         the zswap feed from the hot side (its cold-shielded-txs.txt), then cold-shielded-transfer here (SEND, then it
         proves for minutes, from prover-keys/ in this folder); then as transfer
+    python3 tools/optical_cold.py wrap   <port> <amount in STAR>
+        snapshot and the wnight contract feed from the hot side, then cold-deposit here (SEND; proves about 3 min)
+    python3 tools/optical_cold.py redeem <port> <amount> [--to <mn_addr_...>]
+        the zswap feed and the contract feed, then cold-redeem here (SEND; proves about 10 min); NIGHT goes to this
+        wallet's own unshielded address unless --to
+    wrap and redeem use prover-keys/ and wnight/ in this folder, as when run by hand
     common options: --node node, --dist <folder with the built scripts>
 
 Run it in the cold working folder (where cold-public.json is). Every session gets a folder of its own,
@@ -33,7 +39,7 @@ import optical_link as ol  # noqa: E402
 
 REPO = os.path.dirname(HERE)
 NIGHT = "0" * 64
-SNAPSHOT, TX, RECEIPT, FEED = "cold-unshielded.snapshot.json", "tx.hex", "receipt.json", "cold-zswap.feed.json"
+SNAPSHOT, TX, RECEIPT, FEED, CONTRACT = "cold-unshielded.snapshot.json", "tx.hex", "receipt.json", "cold-zswap.feed.json", "cold-contract.feed.json"
 COLD_SECRETS = ("COLD_MNEMONIC", "COLD_SEED")  # only whether one is set is looked at, never the value
 
 
@@ -153,15 +159,41 @@ class Cold:
             raise Stop("--token needs the 64-hex token type (for wNIGHT, its color)")
         script = self.script("cold-shielded-transfer")
         folder = self.open("shielded")
-        self.say("Waiting for the zswap feed (the hot side runs hot-zswap-feed; its progress shows here)...")
-        _, data = self.link.receive({"zswapfeed"})
-        of.check_content("zswapfeed", data)
-        feed = os.path.join(folder, FEED)
-        of.write_whole(feed, data, False)
-        self.say("Feed: %d bytes, SHA-256 %s..." % (len(data), of.short_sha(data)))
+        feed = self.get_file(folder, "zswapfeed", FEED, "the zswap feed (the hot side runs hot-zswap-feed)")
         out = os.path.join(folder, TX)
         return self.sign_and_submit("cold-shielded-transfer",
                                     [script, recipient, amount, "--token", token, "--feed", feed, "--out", out], folder, out)
+
+    def wrap(self, amount):
+        self.need_secret()
+        script = self.script("cold-deposit")
+        data, pub = self.read_public()
+        folder = self.open("wrap")
+        self.link.send("pubkey", data)
+        snap = self.get_snapshot(folder, pub)
+        contract = self.get_file(folder, "contractfeed", CONTRACT, "the contract feed (the hot side runs hot-contract-feed)")
+        out = os.path.join(folder, TX)
+        return self.sign_and_submit("cold-deposit", [script, amount, "--feed", contract, "--snapshot", snap, "--out", out], folder, out)
+
+    def redeem(self, amount, to=None):
+        self.need_secret()
+        script = self.script("cold-redeem")
+        folder = self.open("redeem")
+        feed = self.get_file(folder, "zswapfeed", FEED, "the zswap feed (the hot side runs hot-zswap-feed)")
+        contract = self.get_file(folder, "contractfeed", CONTRACT, "the contract feed (the hot side runs hot-contract-feed)")
+        out = os.path.join(folder, TX)
+        return self.sign_and_submit("cold-redeem", [script, amount] + ([to] if to else []) +
+                                    ["--feed", contract, "--zswap-feed", feed, "--out", out], folder, out)
+
+    def get_file(self, folder, kind, name, what):
+        """One file of `kind` from the hot side, checked and saved under this session's fixed name."""
+        self.say("Waiting for %s; its progress shows here..." % what)
+        _, data = self.link.receive({kind})
+        of.check_content(kind, data)
+        path = os.path.join(folder, name)
+        of.write_whole(path, data, False)
+        self.say("%s: %d bytes, SHA-256 %s..." % (name, len(data), of.short_sha(data)))
+        return path
 
     def sign_and_submit(self, name, argv, folder, out):
         """The cold script on this terminal (its summary, its word); then only its fresh tx.hex crosses; the receipt."""
@@ -190,10 +222,14 @@ class Cold:
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Cold side of the optical link: start a goal with the hot machine.")
     sub = ap.add_subparsers(dest="goal", required=True)
-    for name in ("status", "transfer", "shielded"):
+    for name in ("status", "transfer", "shielded", "wrap", "redeem"):
         p = sub.add_parser(name)
         p.add_argument("port")
-        if name != "status":
+        if name in ("wrap", "redeem"):
+            p.add_argument("amount", help="wrap: STAR of NIGHT to lock; redeem: wNIGHT's smallest unit (paid out as STAR)")
+        if name == "redeem":
+            p.add_argument("--to", help="unshielded mn_addr_... for the NIGHT (default: this wallet's own)")
+        if name in ("transfer", "shielded"):
             p.add_argument("recipient")
             p.add_argument("amount", help="in STAR (1 NIGHT = 1,000,000 STAR), or the token's smallest unit")
             p.add_argument("--token", required=name == "shielded",
@@ -214,8 +250,12 @@ def main(argv=None):
             cold.guarded(cold.status)
         elif a.goal == "transfer":
             cold.guarded(cold.transfer, a.recipient, a.amount, a.token)
-        else:
+        elif a.goal == "shielded":
             cold.guarded(cold.shielded, a.recipient, a.amount, a.token)
+        elif a.goal == "wrap":
+            cold.guarded(cold.wrap, a.amount)
+        else:
+            cold.guarded(cold.redeem, a.amount, a.to)
         return 0
     except (Stop, of.FileError, ol.LinkError) as e:
         print("STOPPED: %s" % e)
