@@ -171,6 +171,7 @@ with the relay's output as the hot answer and the Cardano witness or payout as t
 | Piece | Where | What |
 |---|---|---|
 | `tools/optical_link.py` | both | The link layer (section 4.1): framing, CRC, selective repeat, sessions. Python stdlib only, so it runs on Tails |
+| `tools/optical_file.py` | both | One file by command (phase L2): `get`/`put` (cold), `serve`/`take` (hot) |
 | `tools/optical_cold.py` | cold | In a terminal: choose a goal, run the cold scripts with fixed arguments, ask for SIGN, send. Opens the port read-write (the link needs the return path) |
 | `tools/hot_server.py --optical <port>` | hot | Answers cold sessions by running the same jobs the hot page runs, shows progress on the hot page |
 | cold scripts: a confirm mode | cold | `cold-transfer`, `cold-shielded-transfer`, `cold-deposit`, `cold-redeem` print their summary and wait for SIGN on standard input before signing, as `sponsor-submit` waits for SUBMIT. Without the flag they behave as now |
@@ -194,7 +195,7 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 |---|---|---|
 | L0 | `serial_test.py` and the hardware milestones H1–H3 | done for the wire; H1 waits for parts |
 | L1 | `optical_link.py`: link layer and sessions, tested over pseudo-terminals | built: recovers 200 KB with 10 % lost / 5 % damaged / 5 % repeated, and 100 KB at 40 % lost / 10 % damaged; H2 (`optical_link.py pair`) waits for parts |
-| L2 | File transfer by command (`optical_link.py send <kind> <file>` / `receive`), both directions | replaces QR for any file, still by hand |
+| L2 | File transfer by command, both directions: `optical_file.py` `get` / `put` on the cold side, `serve` / `take` on the hot side | built: content checked (hex, JSON object, feed kind), output named on the command line only, written whole, never over a file without `--force`; tested over pseudo-terminals; waits for parts |
 | L3 | Confirm mode (SIGN) in the cold scripts | each prints its summary and stops without SIGN |
 | L4 | Goals G0–G3: `optical_cold.py` and `hot_server.py --optical` | one Preprod NIGHT transfer from Tails, started on the cold side, only SIGN typed |
 | L5 | Bridge goals (G4), after the `bridge` merge | one lock-to-mint round trip over light |
