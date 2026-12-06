@@ -1,0 +1,193 @@
+# Optical serial link between the hot and cold machines: design note
+
+Status: **design, not built.** Branch `optical`. Written 2026-12-05.
+Done so far: `tools/serial_test.py` (error-rate test), passed on a real FT232R loopback wire
+(9600 and 115200 baud clean at 100 %; 3 Mbaud lost 0.06 %, a host-side overrun).
+
+## 1. Why
+
+QR transfer (README section 7) works but is slow and fiddly for large or numerous files:
+zswap and contract feeds, bridge payout inputs, several files per step, a camera to aim, frames
+to wait for, a file to download and decode on each side. The owner wants a link that:
+
+- carries files both ways with no camera and no hand steps,
+- runs a whole job (a "goal") as one batch, **started on the cold side**,
+- lets the hot side do its part automatically when the cold side's request arrives,
+- stops only where a person must agree: **SIGN** on the cold machine (and, if chosen, SUBMIT on the hot one).
+
+Light is the only connection. The two machines are never wired together electrically.
+
+## 2. Hardware
+
+One USB-UART adapter (FTDI FT232R) per machine, jumper at 5V, used for both directions. Each
+machine powers its own half from its own adapter: no shared ground, no shared supply.
+
+```
+HOT                                                    COLD
+TXD ─1kΩ─ 2N2222 ─ IR LED (940 nm)   ~~~~~~~~>   phototransistor ─ 74HC14 ─ RXD
+RXD ─ 74HC14 ─ phototransistor       <~~~~~~~~   IR LED ─ 2N2222 ─1kΩ─ TXD
+```
+
+- **Transmitter:** TXD drives a 2N2222 through 1 kΩ; the transistor switches the LED's ground
+  (the KY-005-style board: DAT and VCC to 5V, its GND to the collector). TXD idle high = LED on.
+- **Receiver:** common emitter: 5V ─ load resistor (1–4.7 kΩ) ─ collector; emitter to GND;
+  collector into a 74HC14 or CD40106B gate (pin 1 in, pin 2 out to RXD). 0.1 µF across pins 14/7,
+  unused inputs to GND. Light pulls the collector low and the inverter makes RXD high: idle high, as UART expects.
+- **Separate the beams** (short black tubes or a divider): a machine's own LED must not reach its own receiver.
+- The 38 kHz receiver modules (KY-022) do not fit this design: they answer only to a 38 kHz carrier.
+
+Expected speed: the phototransistor's edges (10–20 µs) limit it, about 19200–38400 baud with
+1 kΩ. Each pair of machines gets the highest speed `serial_test.py` measures clean, minus one step.
+
+**Hardware milestones** (each measured with `serial_test.py`):
+
+| | Setup | Command |
+|---|---|---|
+| H1 | One adapter: its LED shines into its own receiver | `loopback /dev/ttyUSB0 --baud 9600`, then higher |
+| H2 | Two adapters on one machine, both directions (A→B and B→A) | `pair A B`, then `pair B A` |
+| H3 | Across the two machines, each direction | `recv` on one side, `send` on the other, then swap |
+
+## 3. What must stay true (the rules)
+
+The link adds an input to the cold machine that is always listening, and a faster output from it.
+These rules keep the cold machine cold. Every later phase is checked against them.
+
+1. **No electrical path.** Light only. Each side powered by its own adapter.
+2. **The cold side leads.** The hot side never starts a goal; it only answers a cold request. A
+   message the cold side did not ask for, at the step it is in, is dropped and logged.
+3. **Received data is only data.** It is never run, never used as a file name or a command
+   argument, and never decides which program runs. Files are written under fixed names into one
+   session folder. Each kind has a size cap, and decompression is capped as in `qr-decode`.
+   The existing checks still apply (snapshot checks, feed checks, contract pins, network names).
+4. **The link helpers never see a secret.** The cold helper starts the cold scripts with fixed
+   arguments; the seed and passphrase stay in the terminal's environment for the scripts to read,
+   as with `hot_server.py`. The helper never reads, logs or sends them.
+5. **SIGN is the consent.** Nothing is signed until the person at the cold machine has seen the
+   summary and typed SIGN. The signed result is sent only after that.
+6. **The cold side sends only a fixed list of kinds** (section 5): public data and signed
+   transactions, each a file a cold script wrote. The hot side logs everything it receives, so
+   the owner can see what came across.
+7. **The hot side still checks before it submits** (sponsor-submit's checks, `wellFormed`,
+   crosscheck) and refuses a mismatch, whatever the cold side sent.
+8. **The cold page keeps the QR path.** Tor Browser cannot open a serial port; the link is for
+   the cold scripts run from a terminal.
+
+What the rules do not change: a cold machine whose software is already compromised could hide
+data in what it sends, over QR as well as light. The fixed kinds and the hot-side log narrow
+that; they do not close it. The defence remains a cold machine that only ever runs the bundle.
+
+## 4. Protocol
+
+### 4.1 Link layer
+
+Raw 8N1, no flow control, the speed fixed per pair (`--baud`). Text lines, so a receiver that
+missed bytes finds the next line by its start and newline:
+
+```
+OL1 <type> <session> <fields...> <crc32 hex>\n
+```
+
+The CRC32 covers everything between `OL1 ` and the CRC. Lines are at most 600 bytes; a longer
+or unparsable line is dropped and counted, as in `serial_test.py`.
+
+| Type | Direction | Fields | Meaning |
+|---|---|---|---|
+| `HELLO` | cold → hot | version, goal | Starts a session. The session id is 8 random hex, chosen by the cold side |
+| `OFFER` | either | msg#, kind, bytes, chunks, sha256 | A message is about to follow |
+| `DATA` | either | msg#, chunk#, base64url | One chunk (up to 400 characters) |
+| `STATUS` | either | msg#, `need` + list of chunk numbers, or `done` | The receiver says what is missing, or that the SHA-256 matched |
+| `PING` | either | msg# | "Send me your STATUS for this message" |
+| `EVENT` | hot → cold | code, short text | Progress ("syncing", "submitted <tx id>"), shown on the cold side |
+| `ABORT` | either | reason | Ends the session on both sides |
+
+**Delivery** is selective repeat. The sender sends `OFFER` and every `DATA` line, then `PING`.
+The receiver answers `STATUS need …` with the gaps, or `done`. The sender resends only the gaps,
+up to a retry limit, then reports the failure (`ABORT`). The payload is deflated before it is
+split (MQR1 does the same), and the receiver inflates it with a cap and checks the SHA-256.
+
+Both directions run at once, one line at a time on each beam. A short `STATUS` costs little,
+so the return path is cheap even on a slow link.
+
+### 4.2 Sessions
+
+A session is one goal: the cold side sends `HELLO`, then the steps of that goal in a fixed order
+(section 6). Each side knows the goal's steps, so each knows which kind comes next and refuses
+the rest. A session times out after a set time without a line (default 10 minutes; a hot sync
+sends `EVENT` lines meanwhile). Stale lines from an earlier session are dropped by the id.
+
+## 5. Message kinds
+
+The kinds reuse the file formats the scripts already read and write; nothing new is invented on
+the cold side. Caps are starting values, to be set from real file sizes.
+
+| Kind | Direction | File | Cap |
+|---|---|---|---|
+| `pubkey` | cold → hot | `cold-public.json` | 16 KiB |
+| `snapshot` | hot → cold | `cold-unshielded.snapshot.json` | 4 MiB |
+| `zswapfeed` | hot → cold | `cold-zswap.feed.json` | 4 MiB |
+| `contractfeed` | hot → cold | `cold-contract.feed.json` | 1 MiB |
+| `tx` | cold → hot | `tx.hex` | 1 MiB |
+| `receipt` | hot → cold | the submitted transaction's id and block (new, small JSON) | 4 KiB |
+
+When the `bridge` branch is merged: `bpending`, `bpayin` (hot → cold), `cunsigned` (hot → cold),
+`cwitness`, `bpayout` (cold → hot), with the kinds and checks the bridge already has.
+
+## 6. Goals
+
+The person picks a goal on the cold machine and gives its details (recipient, amount). **The
+details stay on the cold side**: the hot side learns only the goal's name, and the transaction
+when it is signed.
+
+**G0. Status** (no signing)
+1. cold → hot: `HELLO status`, `pubkey`
+2. hot: `hot-watch` (and `hot-zswap-feed` when the cold transaction list exists); `EVENT` lines while syncing
+3. hot → cold: `snapshot` (and `zswapfeed`)
+4. cold: shows the balances
+
+**G1. NIGHT transfer** (unshielded)
+1. cold → hot: `HELLO transfer`, `pubkey`
+2. hot: `hot-watch`, then `snapshot` back
+3. cold: `cold-transfer <to> <amount>` builds the transaction and shows its summary, then waits for **SIGN**
+4. cold → hot: `tx`
+5. hot: `sponsor-submit` (its checks; SUBMIT question only if the hot side asks it, section 8)
+6. hot → cold: `receipt`
+
+**G2. Shielded transfer:** as G1, with `hot-zswap-feed` and `cold-shielded-transfer` (proves
+locally, minutes); `sponsor-submit` appends the spend to `cold-shielded-txs.txt`.
+
+**G3. Wrap / redeem wNIGHT:** as G2, with `hot-contract-feed` as well, and `cold-deposit` / `cold-redeem`.
+
+**G4. Bridge** (after `bridge` is merged): mint, burn, payout and mark-paid as goals,
+with the relay's output as the hot answer and the Cardano witness or payout as the cold reply.
+
+## 7. Software
+
+| Piece | Where | What |
+|---|---|---|
+| `tools/optical_link.py` | both | The link layer (section 4.1): framing, CRC, selective repeat, sessions. Python stdlib only, so it runs on Tails |
+| `tools/optical_cold.py` | cold | In a terminal: choose a goal, run the cold scripts with fixed arguments, ask for SIGN, send. Opens the port read-write (the link needs the return path) |
+| `tools/hot_server.py --optical <port>` | hot | Answers cold sessions by running the same jobs the hot page runs, shows progress on the hot page |
+| cold scripts: a confirm mode | cold | `cold-transfer`, `cold-shielded-transfer`, `cold-deposit`, `cold-redeem` print their summary and wait for SIGN on standard input before signing, as `sponsor-submit` waits for SUBMIT. Without the flag they behave as now |
+
+Tests: the link layer over a pair of pseudo-terminals with lost, damaged and repeated lines
+injected (as in `serial_test.py selftest`); each goal with stand-in scripts (as `tests-hot/fake-dist`
+does for the hot page); then H2 wiring on one machine before any run across the two.
+
+## 8. Decisions for the owner
+
+1. **Hot SUBMIT question:** keep it for every goal, drop it (SIGN alone is the consent), or keep it
+   only for some goals (for example the bridge payout). Suggested: off by default, on with a flag.
+2. **Speed:** the baud for each pair, from `serial_test.py` (suggested: the clean maximum, one step down).
+3. **Session timeout:** 10 minutes suggested; a first sync may need longer.
+4. **Caps:** confirm the starting caps in section 5 against real file sizes.
+
+## 9. Phases
+
+| Phase | What | Done when |
+|---|---|---|
+| L0 | `serial_test.py` and the hardware milestones H1–H3 | done for the wire; H1 waits for parts |
+| L1 | `optical_link.py`: link layer and sessions, tested over pseudo-terminals | lost and damaged lines recovered in the tests; clean on H2 |
+| L2 | File transfer by command (`optical_link.py send <kind> <file>` / `receive`), both directions | replaces QR for any file, still by hand |
+| L3 | Confirm mode (SIGN) in the cold scripts | each prints its summary and stops without SIGN |
+| L4 | Goals G0–G3: `optical_cold.py` and `hot_server.py --optical` | one Preprod NIGHT transfer from Tails, started on the cold side, only SIGN typed |
+| L5 | Bridge goals (G4), after the `bridge` merge | one lock-to-mint round trip over light |
