@@ -4,6 +4,8 @@ session and answers it by running the hot scripts, the same ones the hot page ru
 
   status    receive cold-public.json; hot-watch; send the snapshot
   transfer  as status; then receive tx.hex; sponsor-submit; send a receipt (submitted with its id, or why not)
+  shielded  hot-zswap-feed over cold-shielded-txs.txt (in --dir); send the feed; then as transfer (sponsor-submit
+            adds the spend to that list, so the next feed has the change)
 
     read -rs SPONSOR_MNEMONIC; export SPONSOR_MNEMONIC          (for transfer; the scripts read it, this never does)
     python3 tools/optical_hot.py /dev/ttyUSB0 [--baud 9600] [--dir .] [--confirm-submit] [--node node] [--dist dist]
@@ -30,11 +32,12 @@ import optical_file as of  # noqa: E402
 import optical_link as ol  # noqa: E402
 
 REPO = os.path.dirname(HERE)
-GOALS = {"status", "transfer"}
+GOALS = {"status", "transfer", "shielded"}
 PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question (as hot_server.py)
 SUBMITTED = re.compile(r"Submitted transaction ([0-9a-f]{64})")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
-PUBLIC, SNAPSHOT, TX = "cold-public.json", "cold-unshielded.snapshot.json", "tx.hex"
+PUBLIC, SNAPSHOT, TX, FEED = "cold-public.json", "cold-unshielded.snapshot.json", "tx.hex", "cold-zswap.feed.json"
+TX_LIST = "cold-shielded-txs.txt"  # the cold wallet's shielded transactions, in --dir (sponsor-submit appends to it)
 SPONSOR_SECRETS = ("SPONSOR_MNEMONIC", "SPONSOR_SEED")  # only whether one is set is looked at, never the value
 
 
@@ -150,6 +153,22 @@ class Hot:
         self.link.send("snapshot", data)
         self.echo("Snapshot sent.")
 
+    def feed(self, folder):
+        listed = os.path.join(self.dir, TX_LIST)
+        if not os.path.isfile(listed):
+            raise Step("no %s on the hot machine: list the transactions that paid the cold shielded address in it" % TX_LIST)
+        self.link.event("step", "hot-zswap-feed: the cold wallet's shielded coins")
+        self.echo("Running hot-zswap-feed...")
+        out = os.path.join(folder, FEED)
+        r = self.run([self.script("hot-zswap-feed"), "--list", listed, "--out", out])
+        if r.wait() != 0 or not os.path.isfile(out):
+            raise Step("hot-zswap-feed failed: %s" % last_line(r.output()))
+        data = of.slurp(out)
+        of.check_content("zswapfeed", data)
+        self.link.event("step", "sending the feed")
+        self.link.send("zswapfeed", data)
+        self.echo("Feed sent.")
+
     def submit(self, folder):
         self.echo("Waiting for the cold side to build and sign (it asks for SEND there)...")
         self.link.event("step", "waiting for tx.hex")
@@ -184,11 +203,14 @@ class Hot:
         folder = self.session_folder()
         self.echo("Session %s: %s  (files in %s)" % (self.link.sid, goal, folder))
         try:
-            if goal == "transfer" and not any(os.environ.get(n) for n in SPONSOR_SECRETS):
+            if goal != "status" and not any(os.environ.get(n) for n in SPONSOR_SECRETS):
                 raise Step("SPONSOR_MNEMONIC is not set on the hot machine")
-            self.take_public(folder)
-            self.watch(folder)
-            if goal == "transfer":
+            if goal in ("status", "transfer"):
+                self.take_public(folder)
+                self.watch(folder)
+            else:
+                self.feed(folder)
+            if goal != "status":
                 receipt = self.submit(folder)
                 self.echo("Result: %s" % json.dumps(receipt))
                 self.link.send("receipt", json.dumps(receipt).encode())

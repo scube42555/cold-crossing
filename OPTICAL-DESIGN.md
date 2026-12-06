@@ -177,8 +177,11 @@ when it is signed.
 5. hot: `sponsor-submit` (its checks; SUBMIT question only if the hot side asks it, section 8)
 6. hot → cold: `receipt`
 
-**G2. Shielded transfer:** as G1, with `hot-zswap-feed` and `cold-shielded-transfer` (proves
-locally, minutes); `sponsor-submit` appends the spend to `cold-shielded-txs.txt`.
+**G2. Shielded transfer:** no public key crosses. The hot side runs `hot-zswap-feed` over its
+`cold-shielded-txs.txt` (the payments into the cold shielded address, listed there by hand as now, and
+the wallet's own earlier spends) and sends the feed; then as G1, with `cold-shielded-transfer` (SEND,
+then it proves locally for minutes); `sponsor-submit` appends the spend to the list, so the next feed
+has the change. Any refusal on the cold side, once a session is open, sends ABORT at once.
 
 **G3. Wrap / redeem wNIGHT:** as G2, with `hot-contract-feed` as well, and `cold-deposit` / `cold-redeem`.
 
@@ -217,5 +220,5 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L1 | `optical_link.py`: link layer and sessions, tested over pseudo-terminals | built: recovers 200 KB with 10 % lost / 5 % damaged / 5 % repeated, and 100 KB at 40 % lost / 10 % damaged; H2 (`optical_link.py pair`) waits for parts |
 | L2 | File transfer by command, both directions: `optical_file.py` `get` / `put` on the cold side, `serve` / `take` on the hot side | built: content checked (hex, JSON object, feed kind), output named on the command line only, written whole, never over a file without `--force`; tested over pseudo-terminals; waits for parts |
 | L3 | Consent in the cold scripts | **folded into L4** (2026-12-06): every cold script already asks for its word before signing; nothing to add |
-| L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status and G1 NIGHT transfer built, tested over pseudo-terminals with stand-in scripts; G2 and G3 to do. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
+| L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer and G2 shielded transfer built, tested over pseudo-terminals with stand-in scripts; G3 to do. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
 | L5 | Bridge goals (G4), after the `bridge` merge | one lock-to-mint round trip over light |

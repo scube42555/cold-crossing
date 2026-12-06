@@ -7,6 +7,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -14,6 +15,7 @@ TOOLS = os.path.join(os.path.dirname(HERE), "tools")
 sys.path.insert(0, TOOLS)
 import optical_cold as oc  # noqa: E402
 import optical_hot as oh  # noqa: E402
+import optical_file as of  # noqa: E402
 import optical_link as ol  # noqa: E402
 from optical_file import slurp  # noqa: E402
 
@@ -90,7 +92,12 @@ class GoalTest(unittest.TestCase):
             self.assertFalse(t.is_alive(), "the hot side did not finish its session")
 
     def cold(self, word="SEND"):
-        return oc.Cold(self.cold_link, dist=FAKE, stdin=self.answer(word), say=self.cold_said.append)
+        c = oc.Cold(self.cold_link, dist=FAKE, stdin=self.answer(word), say=self.cold_said.append)
+
+        class Guarded:  # as main() calls the goals: a refusal on the cold side ends the session on both
+            def __getattr__(_, name):
+                return lambda *a: c.guarded(getattr(c, name), *a)
+        return Guarded()
 
     def sessions(self, where):
         root = os.path.join(where, "optical" if where == self.hot_dir else "optical-sessions")
@@ -141,6 +148,47 @@ class GoalTest(unittest.TestCase):
             self.run_both(lambda: self.cold().status())
         self.assertTrue(any("network" in s for s in self.hot_said), self.hot_said)
 
+    def listed(self):
+        with open(os.path.join(self.hot_dir, "cold-shielded-txs.txt"), "w") as f:
+            f.write("# a payment to the cold shielded address\n" + "12" * 32 + "\n")
+
+    def test_a_shielded_transfer_goes_through(self):
+        self.listed()
+        token = "af" * 32
+        receipt = self.run_both(lambda: self.cold("SEND").shielded("mn_shield-addr_preprod1" + "q" * 100, "5", token))
+        self.assertEqual(receipt["result"], "submitted")
+        hot_session, cold_session = self.sessions(self.hot_dir), self.sessions(self.cold_dir)
+        self.assertEqual(slurp(os.path.join(hot_session, "cold-zswap.feed.json")), slurp(os.path.join(cold_session, "cold-zswap.feed.json")))
+        self.assertEqual(slurp(os.path.join(hot_session, "tx.hex")), slurp(os.path.join(cold_session, "tx.hex")))
+        self.assertTrue(any("Listed transactions: 1" in s for s in self.hot_said), self.hot_said)
+        self.assertFalse(os.path.exists(os.path.join(hot_session, "cold-public.json")), "a shielded spend needs no public key")
+
+    def test_without_a_transaction_list_the_hot_side_says_so(self):
+        with self.assertRaises(ol.Aborted):
+            self.run_both(lambda: self.cold("SEND").shielded("mn_shield-addr_preprod1" + "q" * 100, "5", "af" * 32))
+        self.assertTrue(any("cold-shielded-txs.txt" in s for s in self.hot_said), self.hot_said)
+
+    def test_a_feed_of_another_kind_is_refused_by_the_cold_side(self):
+        # The real hot side checks its own feed before sending (so the check above it never lets this through);
+        # this one is hostile and skips that, to show the cold side refuses on its own and tells the hot side at once.
+        heard = {}
+
+        def hostile_hot():
+            self.hot_link.wait_hello(20)
+            t0 = time.monotonic()
+            try:  # the ABORT may arrive while the send is still waiting for its last answer, or after
+                self.hot_link.send("zswapfeed", b'{"kind": "wnight-contract-feed"}')
+                self.hot_link.receive({"tx"})
+            except ol.Aborted as e:
+                heard["abort"], heard["after"] = str(e), time.monotonic() - t0
+        t = threading.Thread(target=hostile_hot, daemon=True)
+        t.start()
+        with self.assertRaises(of.FileError):
+            self.cold("SEND").shielded("mn_shield-addr_preprod1" + "q" * 100, "5", "af" * 32)
+        t.join(20)
+        self.assertIn("cold-stopped", heard.get("abort", ""))
+        self.assertLess(heard["after"], 10, "told at once, not left to its quiet timeout")
+        self.assertEqual(os.listdir(self.sessions(self.cold_dir)), [], "nothing written")
 
 class SourceTest(unittest.TestCase):
     def test_the_helpers_name_secrets_only_to_see_whether_one_is_set(self):

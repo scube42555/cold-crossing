@@ -8,6 +8,9 @@ and runs the cold scripts with fixed arguments; it never touches a key and never
     python3 tools/optical_cold.py transfer <port> <recipient> <amount in STAR> [--token <64 hex>] [--baud 9600]
         snapshot from the hot side, then cold-transfer here: it shows its summary and asks for SEND on this terminal;
         only then is tx.hex sent; the hot side submits it and sends back a receipt
+    python3 tools/optical_cold.py shielded <port> <recipient mn_shield-addr_...> <amount> --token <64 hex> [--baud 9600]
+        the zswap feed from the hot side (its cold-shielded-txs.txt), then cold-shielded-transfer here (SEND, then it
+        proves for minutes, from prover-keys/ in this folder); then as transfer
     common options: --node node, --dist <folder with the built scripts>
 
 Run it in the cold working folder (where cold-public.json is). Every session gets a folder of its own,
@@ -30,7 +33,7 @@ import optical_link as ol  # noqa: E402
 
 REPO = os.path.dirname(HERE)
 NIGHT = "0" * 64
-SNAPSHOT, TX, RECEIPT = "cold-unshielded.snapshot.json", "tx.hex", "receipt.json"
+SNAPSHOT, TX, RECEIPT, FEED = "cold-unshielded.snapshot.json", "tx.hex", "receipt.json", "cold-zswap.feed.json"
 COLD_SECRETS = ("COLD_MNEMONIC", "COLD_SEED")  # only whether one is set is looked at, never the value
 
 
@@ -110,6 +113,18 @@ class Cold:
         finally:
             signal.signal(signal.SIGINT, old)
 
+    def guarded(self, fn, *args):
+        """Any refusal here, once a session is open, ends it on both sides at once (the hot side is told, not left
+        waiting for its quiet timeout)."""
+        try:
+            return fn(*args)
+        except ol.Aborted:
+            raise
+        except BaseException:
+            self.link.abort("cold-stopped")
+            self.link.flush()
+            raise
+
     def status(self):
         data, pub = self.read_public()
         folder = self.open("status")
@@ -118,20 +133,43 @@ class Cold:
         self.link.end()
         return folder
 
-    def transfer(self, recipient, amount, token=None):
+    def need_secret(self):
         if not any(os.environ.get(n) for n in COLD_SECRETS):
             raise Stop("COLD_MNEMONIC is not set in this terminal: read -rs COLD_MNEMONIC; export COLD_MNEMONIC")
+
+    def transfer(self, recipient, amount, token=None):
+        self.need_secret()
         script = self.script("cold-transfer")
         data, pub = self.read_public()
         folder = self.open("transfer")
         self.link.send("pubkey", data)
         snap = self.get_snapshot(folder, pub)
         out = os.path.join(folder, TX)
-        self.say("\nRunning cold-transfer here. Check its summary; it asks for SEND.\n")
-        rc = self.run_script([script, recipient, amount, snap, out] + (["--token", token] if token else []))
+        return self.sign_and_submit("cold-transfer", [script, recipient, amount, snap, out] + (["--token", token] if token else []), folder, out)
+
+    def shielded(self, recipient, amount, token):
+        self.need_secret()
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", token or ""):
+            raise Stop("--token needs the 64-hex token type (for wNIGHT, its color)")
+        script = self.script("cold-shielded-transfer")
+        folder = self.open("shielded")
+        self.say("Waiting for the zswap feed (the hot side runs hot-zswap-feed; its progress shows here)...")
+        _, data = self.link.receive({"zswapfeed"})
+        of.check_content("zswapfeed", data)
+        feed = os.path.join(folder, FEED)
+        of.write_whole(feed, data, False)
+        self.say("Feed: %d bytes, SHA-256 %s..." % (len(data), of.short_sha(data)))
+        out = os.path.join(folder, TX)
+        return self.sign_and_submit("cold-shielded-transfer",
+                                    [script, recipient, amount, "--token", token, "--feed", feed, "--out", out], folder, out)
+
+    def sign_and_submit(self, name, argv, folder, out):
+        """The cold script on this terminal (its summary, its word); then only its fresh tx.hex crosses; the receipt."""
+        self.say("\nRunning %s here. Check its summary; it asks for its word (SEND).\n" % name)
+        rc = self.run_script(argv)
         if rc != 0 or not os.path.isfile(out):
             self.link.abort("cancelled")
-            raise Stop("cold-transfer did not write tx.hex (exit %s): nothing was sent" % rc)
+            raise Stop("%s did not write tx.hex (exit %s): nothing was sent" % (name, rc))
         tx = of.read_for_sending("tx", out)
         self.say("\nSending tx.hex: %d bytes, SHA-256 %s..., about %.0f s or less." % (len(tx), of.short_sha(tx), of.eta(len(tx), self.link.baud)))
         self.link.send("tx", tx)
@@ -152,13 +190,14 @@ class Cold:
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Cold side of the optical link: start a goal with the hot machine.")
     sub = ap.add_subparsers(dest="goal", required=True)
-    for name in ("status", "transfer"):
+    for name in ("status", "transfer", "shielded"):
         p = sub.add_parser(name)
         p.add_argument("port")
-        if name == "transfer":
+        if name != "status":
             p.add_argument("recipient")
             p.add_argument("amount", help="in STAR (1 NIGHT = 1,000,000 STAR), or the token's smallest unit")
-            p.add_argument("--token", help="64-hex token type (default NIGHT)")
+            p.add_argument("--token", required=name == "shielded",
+                           help="64-hex token type (transfer: default NIGHT; shielded: required, for wNIGHT its color)")
         p.add_argument("--baud", type=int, default=9600)
         p.add_argument("--public", default="cold-public.json")
         p.add_argument("--node", default="node", help="path to Node 22")
@@ -172,9 +211,11 @@ def main(argv=None):
     cold = Cold(link, a.public, a.node, a.dist)
     try:
         if a.goal == "status":
-            cold.status()
+            cold.guarded(cold.status)
+        elif a.goal == "transfer":
+            cold.guarded(cold.transfer, a.recipient, a.amount, a.token)
         else:
-            cold.transfer(a.recipient, a.amount, a.token)
+            cold.guarded(cold.shielded, a.recipient, a.amount, a.token)
         return 0
     except (Stop, of.FileError, ol.LinkError) as e:
         print("STOPPED: %s" % e)
