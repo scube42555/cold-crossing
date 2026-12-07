@@ -73,6 +73,7 @@ class Cold:
         self.link, self.public, self.node = link, public, node
         self.dist = dist or os.path.join(REPO, "dist")
         self.stdin, self.say = stdin, say  # stdin: None = this terminal (tests pass their own)
+        self.folder = None  # the session folder, once one is open
 
     def script(self, name):
         p = os.path.join(self.dist, name + ".js")
@@ -91,6 +92,7 @@ class Cold:
         self.link.start(goal)
         folder = os.path.join("optical-sessions", time.strftime("%Y%m%d-%H%M%S") + "-" + self.link.sid)
         os.makedirs(folder, mode=0o700)
+        self.folder = folder
         self.say("Session %s with the hot machine: %s  (files in %s)" % (self.link.sid, goal, folder))
         return folder
 
@@ -256,6 +258,7 @@ def main(argv=None):
             cold.guarded(cold.wrap, a.amount)
         else:
             cold.guarded(cold.redeem, a.amount, a.to)
+        print("Done. Files in %s" % cold.folder)
         return 0
     except (Stop, of.FileError, ol.LinkError) as e:
         print("STOPPED: %s" % e)

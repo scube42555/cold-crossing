@@ -162,6 +162,29 @@ class HotRefusesTest(unittest.TestCase):
         self.peer.write(ol.frame("PING", self.SID, 1))
         self.assertEqual(self.peer.read_type("STATUS"), ("STATUS", self.SID, ["1", "wait"]))
 
+    def test_a_message_sent_before_receive_is_held_not_resent(self):
+        hot = self.opened()
+        self.offer(1, "pubkey", b'{"a":1}' * 300)  # before receive(): the race seen on the wired pair
+        self.assertEqual(self.peer.read_type("STATUS"), ("STATUS", self.SID, ["1", "done"]))
+        self.assertEqual(hot.receive({"pubkey"}, timeout=2), ("pubkey", b'{"a":1}' * 300))
+
+    def test_only_one_message_is_held_before_receive(self):
+        hot = self.opened()
+        self.offer(1, "pubkey", b"one")
+        self.assertEqual(self.peer.read_type("STATUS"), ("STATUS", self.SID, ["1", "done"]))
+        self.offer(2, "pubkey", b"two")
+        self.peer.write(ol.frame("PING", self.SID, 2))
+        self.assertEqual(self.peer.read_type("STATUS"), ("STATUS", self.SID, ["2", "wait"]))
+        self.assertEqual(hot.receive({"pubkey"}, timeout=2), ("pubkey", b"one"))
+
+    def test_a_held_message_of_the_wrong_kind_aborts_at_receive(self):
+        hot = self.opened()
+        self.offer(1, "tx", b"00")
+        self.assertEqual(self.peer.read_type("STATUS"), ("STATUS", self.SID, ["1", "done"]))
+        with self.assertRaises(ol.Aborted):
+            hot.receive({"pubkey"}, timeout=2)
+        self.assertEqual(self.peer.read_type("ABORT"), ("ABORT", self.SID, ["unexpected-kind"]))
+
     def test_an_unexpected_kind_aborts(self):
         hot = self.opened()
         t, got = self.receive_in_thread(hot, {"pubkey"})
@@ -257,6 +280,8 @@ class SessionTest(unittest.TestCase):
     def test_clean(self):
         ok, _, text = self.session(0, 0, 0, 50000)
         self.assertTrue(ok, text)
+        self.assertIn("resent chunks: cold 0, hot 0", text, "a clean link must not resend (a message sent a moment "
+                      "before the other side called receive() used to be dropped and sent again whole)")
 
     def test_a_bad_light_path_still_delivers_every_byte(self):
         ok, spoiled, text = self.session(0.25, 0.10, 0.05, 50000)

@@ -218,7 +218,8 @@ class Hot:
 
     def session(self, goal):
         folder = self.session_folder()
-        self.echo("Session %s: %s  (files in %s)" % (self.link.sid, goal, folder))
+        sid = self.link.sid  # the link forgets it once the session ends
+        self.echo("Session %s: %s  (files in %s)" % (sid, goal, folder))
         try:
             if goal != "status" and not any(os.environ.get(n) for n in SPONSOR_SECRETS):
                 raise Step("SPONSOR_MNEMONIC is not set on the hot machine")
@@ -234,14 +235,14 @@ class Hot:
                 self.echo("Result: %s" % json.dumps(receipt))
                 self.link.send("receipt", json.dumps(receipt).encode())
             self.link.end()
-            self.echo("Session %s done." % self.link.sid)
+            self.echo("Session %s done." % sid)
         except (Step, of.FileError) as e:
-            self.echo("Session %s stopped: %s" % (self.link.sid, e))
+            self.echo("Session %s stopped: %s" % (sid, e))
             self.link.event("failed", str(e)[:180])
             self.link.abort("hot-failed")
             self.link.end()
         except ol.LinkError as e:
-            self.echo("Session %s ended: %s" % (self.link.sid, e))
+            self.echo("Session %s ended: %s" % (sid, e))
             self.link.end()
 
 

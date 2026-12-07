@@ -21,6 +21,7 @@ The port is opened exclusively (no other program can open it meanwhile), raw 8N1
 running it may probe a new adapter with AT commands: the tool says so.
 """
 import argparse
+import errno
 import fcntl
 import glob
 import grp
@@ -160,6 +161,12 @@ def open_port(path, baud, write):
                          % (path, group, group, path))
     except FileNotFoundError:
         raise SystemExit("%s does not exist. `python3 tools/serial_test.py list` shows the adapters." % path)
+    except OSError as e:
+        if e.errno != errno.EBUSY:
+            raise
+        raise SystemExit("%s is in use by another program: another test (the `pair` commands open both ports "
+                         "themselves, so run them in one terminal only), optical_hot.py, or ModemManager. "
+                         "Stop it and try again." % path)
     try:
         fcntl.ioctl(fd, termios.TIOCEXCL)  # no other program may open it while we have it
     except OSError:

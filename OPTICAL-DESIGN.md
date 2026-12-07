@@ -55,6 +55,11 @@ Expected speed: the phototransistor's edges (10–20 µs) limit it, about 19200�
   insurance, at a cost of 10 %, to be revisited on the optical link.
 - Tails setup per session: an administrator password at the Welcome Screen, then `sudo systemctl stop ModemManager`.
   The port opened without a `chmod`, also after replugging.
+- Arch, 2026-12-06, two FT232R adapters on one machine, wired TX to RX both ways (H2 by wire): `optical_link.py pair`
+  clean at 9600 baud (whole session 82.4 s, 20 KB in about 34 s, so about 860 B/s at 90 % pace) and 115200 (9.8 s,
+  20 KB in 3.3 s). 0 bad lines, 0 resends. The first 9600 run took 151.5 s: every message the other side started a
+  moment before `receive()` was dropped and sent again whole (a link bug, found here, fixed: rule 2). The G0 status
+  goal ran over the same wire with the real `hot-watch` on Preprod.
 
 **Hardware milestones** (each measured with `serial_test.py`):
 
@@ -71,7 +76,9 @@ These rules keep the cold machine cold. Every later phase is checked against the
 
 1. **No electrical path.** Light only. Each side powered by its own adapter.
 2. **The cold side leads.** The hot side never starts a goal; it only answers a cold request. A
-   message the cold side did not ask for, at the step it is in, is dropped and logged.
+   message of a kind the cold side did not ask for, at the step it is in, ends the session. (One
+   message that arrives a moment before the step asks is held, under its kind's cap, and checked
+   when the step asks; the wired pair test showed that otherwise every such message is sent twice.)
 3. **Received data is only data.** It is never run, never used as a file name or a command
    argument, and never decides which program runs. Files are written under fixed names into one
    session folder. Each kind has a size cap, and decompression is capped as in `qr-decode`.

@@ -365,9 +365,14 @@ class Link:
             if (self.incoming.kind, self.incoming.nbytes, self.incoming.n, self.incoming.sha) != (kind, nbytes, n, sha):
                 raise _Refuse("offer-changed")
             return
+        if kind not in KINDS:
+            raise _Refuse("unexpected-kind")
         if not self.expect:
-            return  # not waiting yet: the PING gets "wait"
-        if kind not in self.expect:
+            # Not waiting yet: the other side often starts its next message a moment before this side calls
+            # receive(). Hold one message (its kind is checked when receive() asks); a second gets "wait" to a PING.
+            if self.inbox:
+                return
+        elif kind not in self.expect:
             raise _Refuse("unexpected-kind")
         if nbytes > KINDS[kind]:
             raise _Refuse("too-large")
@@ -561,8 +566,14 @@ class Link:
         with self.cv:
             self.expect = kinds
             try:
-                while not self.inbox:
+                while True:
+                    held = [m.kind for m in [self.incoming] if m] + [k for k, _ in self.inbox]
+                    if any(k not in kinds for k in held):  # one that came before this step asked: rule 2 still holds
+                        self._abort_locked("unexpected-kind")
+                        self.cv.notify_all()
                     self._check()
+                    if self.inbox:
+                        break
                     if end is not None and time.monotonic() > end:
                         raise LinkError("nothing of kind %s arrived in time" % "/".join(sorted(kinds)))
                     self.cv.wait(0.5)
