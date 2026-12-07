@@ -230,15 +230,36 @@ redeem on chain makes it stale. `prover-keys/` and `wnight/` are the cold folder
   Lookups are only ever within the goal's chain and network.
 - Adding: `optical_cold.py address-add <name> <address> --network <net>` (the prefix gives the chain and kind; Midnight
   prefixes must agree with `--network`; Cardano `addr_test1` / `addr1` must agree with test or main, and only
-  `--network` tells Preprod from Preview), or `address-add <name> --network <net>` with `RECIPIENT_MNEMONIC` set: every
-  address that phrase gives (Midnight unshielded, shielded and DUST; Cardano account 0, address 0) shown together and
-  saved on a typed word. **`--network` is required: nothing is assumed**, now or when mainnet comes.
+  `--network` tells Preprod from Preview), or `address-add <name>` with `RECIPIENT_MNEMONIC` set: every address that
+  phrase gives (Midnight unshielded, shielded and DUST; Cardano account 0, address 0) shown together and saved on a
+  typed word. **With a typed address `--network` is required: nothing is assumed**, now or when mainnet comes. With a
+  phrase nothing needs assuming: it gives the addresses on every network, so all of preview, preprod and mainnet are
+  added (decided 2026-12-07), or only `--network`'s; `undeployed` only when asked for. Lookups stay within the goal's
+  network, and mainnet goals stay refused by the scripts until `ALLOW_MAINNET=1`.
 - Recipient from the hot machine: `transfer --to-from-hot <amount>`; the hot side sends the address given with
   `optical_hot.py --recipient`, or asks for it on the hot terminal at that moment. The cold side checks its form,
   checksum and network, then: **known** shows its name and goes on; **new** says "NEW ADDRESS, proposed by the hot
   machine. Compare all of it with the recipient's own wallet or the person who gave it, not with the hot screen" and
   asks for a name to keep it (or `once`). The ends of an address are not enough: they are what an attacker matches.
   The cold script's own summary before SEND is unchanged.
+- **As built (2026-12-07):** `cold-address-book` (`read`, `write`, `derive`): HKDF-SHA256 over the BIP-39 seed (the
+  passphrase counts) with a fresh salt, AES-256-GCM with a fresh IV, the header as additional data; `read` and `write`
+  load only the address codecs (0.3 s), `derive` loads the wallet SDK. An existing book must open before it is
+  written over, so another wallet's book is never replaced. Every Midnight entry is decoded for its own network and
+  kind before it is sealed. `tools/addresses.py` checks form, checksum, kind and network first (Bech32m for Midnight,
+  Bech32 and the header byte for Cardano) and refuses any other `mn_` type unshown (`mn_shield-esk` is a secret
+  key). Commands: `address-add` (typed: ADD after the address is shown whole and in groups), `address-list`,
+  `address-remove` (REMOVE). A name never replaces an address, and an address is never under two names. A recipient
+  can be a name (`transfer bob 5000000`; `redeem --to bob`); a typed address that is in the book shows its name.
+  `--to-from-hot` (transfer, shielded, redeem) opens the goal as `<goal>-to-from-hot`: the hot side sends
+  `recipient` (`{"kind", "address"}`) from `--recipient` when it is of the kind asked, otherwise asks on its terminal
+  (a wrong kind or network is refused there and asked again). The cold side refuses another network or kind with
+  ABORT `bad-recipient`; a known address shows its name; a new one is shown whole and in groups, then a name keeps
+  it (`from: hot`), `once` uses it, nothing stops the session. `derive` works out every network asked for in one run
+  (about 6 s: it loads the wallet SDK), gets `RECIPIENT_MNEMONIC` and not the cold phrase; the book's runs get the cold phrase and not the recipient's.
+  **Not yet:** the Cardano address of a recipient phrase (G6, with the bridge's Cardano library; typed Cardano
+  addresses are kept now). **Not stopped:** an older copy of the same wallet's book put back in place of the current
+  one opens (it is missing the newest entries; nothing can be added or changed that way).
 
 **G6. Bridge and ADA** (phase L5, after `bridge` is merged): mint, burn, payout and mark-paid as goals,
 with the relay's output as the hot answer and the Cardano witness or payout as the cold reply; and `ada`, a plain
@@ -296,6 +317,6 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L1 | `optical_link.py`: link layer and sessions, tested over pseudo-terminals | built: recovers 200 KB with 10 % lost / 5 % damaged / 5 % repeated, and 100 KB at 40 % lost / 10 % damaged; H2 (`optical_link.py pair`) waits for parts |
 | L2 | File transfer by command, both directions: `optical_file.py` `get` / `put` on the cold side, `serve` / `take` on the hot side | built: content checked (hex, JSON object, feed kind), output named on the command line only, written whole, never over a file without `--force`; tested over pseudo-terminals; waits for parts |
 | L3 | Consent in the cold scripts | **folded into L4** (2026-12-06): every cold script already asks for its word before signing; nothing to add |
-| L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts; G0 run by wire (2026-12-06). G4 (time and wallet checks) built 2026-12-07, tested over pseudo-terminals with stand-ins; the wallet panel also run offline with the real scripts and a throwaway key (11.7 s on the hot laptop). Next: G5 (address book). Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
+| L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts; G0 run by wire (2026-12-06). G4 (time and wallet checks) built 2026-12-07, tested over pseudo-terminals with stand-ins; the wallet panel also run offline with the real scripts and a throwaway key (11.7 s on the hot laptop). G5 (address book, recipient from the hot side) built 2026-12-07, tested over pseudo-terminals with stand-ins; the sealing tested in Node, and `derive` checked offline against `cold-export-public` and `cold-shielded-transfer --address` with a throwaway phrase. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
 | L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light |
 | L6 | Bundle: the lean `--optical` bundle; a reproducible build and its manifest; then updates over the link with staging and INSTALL | the manifest hash of a CI build matches a local build of the same commit |

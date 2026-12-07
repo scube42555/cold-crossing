@@ -17,7 +17,19 @@ and runs the cold scripts with fixed arguments; it never touches a key and never
         the zswap feed and the contract feed, then cold-redeem here (SEND; proves about 10 min); NIGHT goes to this
         wallet's own unshielded address unless --to
     wrap and redeem use prover-keys/ and wnight/ in this folder, as when run by hand
-    common options: --node node, --dist <folder with the built scripts>
+    common options: --node node, --dist <folder with the built scripts>, --book address-book.enc
+
+The address book (G5), sealed with this wallet's key by cold-address-book (COLD_MNEMONIC set; kept on the stick):
+    python3 tools/optical_cold.py address-add <name> <address> --network preprod
+    read -rs RECIPIENT_MNEMONIC; export RECIPIENT_MNEMONIC       (another wallet's phrase; the script reads it)
+    python3 tools/optical_cold.py address-add <name> [--network preprod]  that phrase's Midnight addresses, on preview,
+                                                                          preprod and mainnet (or only --network)
+    python3 tools/optical_cold.py address-list [--network preprod]        (default: every network)
+    python3 tools/optical_cold.py address-remove <name> [--network preprod]   (default: the name and all its addresses)
+--network is required to add a typed address: nothing is assumed, and it must agree with the address. A recipient can then be a
+name (transfer savings 5000000). With --to-from-hot instead of a recipient, the hot machine proposes one: a known
+address shows its name; a new one is shown whole, to compare with the recipient's own wallet (not the hot screen),
+then named, used once, or refused.
 
 Before the hot side is contacted, with COLD_MNEMONIC set, a wallet panel shows the network and this wallet's
 addresses (cold-export-public and cold-shielded-transfer --address work them out; this helper never reads the phrase).
@@ -43,6 +55,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import addresses as ad  # noqa: E402
 import optical_file as of  # noqa: E402
 import optical_link as ol  # noqa: E402
 
@@ -50,6 +63,15 @@ REPO = os.path.dirname(HERE)
 NIGHT = "0" * 64
 SNAPSHOT, TX, RECEIPT, FEED, CONTRACT = "cold-unshielded.snapshot.json", "tx.hex", "receipt.json", "cold-zswap.feed.json", "cold-contract.feed.json"
 COLD_SECRETS = ("COLD_MNEMONIC", "COLD_SEED")  # only whether one is set is looked at, never the value
+RECIPIENT_SECRETS = ("RECIPIENT_MNEMONIC", "RECIPIENT_SEED")  # address-add: another wallet's phrase, read by the script
+COLD_NAMES = COLD_SECRETS + ("COLD_PASSPHRASE",)  # removed from the environment cold-address-book derive gets
+RECIPIENT_NAMES = RECIPIENT_SECRETS + ("RECIPIENT_PASSPHRASE",)  # removed from the environment every other script gets
+BOOK = "address-book.enc"
+PHRASE_NETWORKS = ("preview", "preprod", "mainnet")  # address-add from a phrase without --network: all of these
+ASK = "-to-from-hot"  # a goal name ending in this asks the hot side for the recipient (G5)
+NEW_ADDRESS = ("Compare ALL of it with the recipient's own wallet, or with the person who gave it to you, not with the hot "
+               "machine's screen: a hot machine that lies shows the same wrong address there. The first and last few "
+               "characters are not enough: they are what an attacker matches.")
 CLOCK = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.(\d{3})Z local ([0-9A-Za-z :+\-]{1,40})")
 SHIELDED = re.compile(r"Shielded address:\s+(mn_shield-addr_[a-z]+1[02-9ac-hj-np-z]+)")
 PUBLIC_GOALS = {"status", "transfer", "wrap"}  # the goals that send cold-public.json
@@ -111,14 +133,15 @@ def balances(snapshot):
 
 
 class Cold:
-    def __init__(self, link, public="cold-public.json", node="node", dist=None, stdin=None, say=print):
-        self.link, self.public, self.node = link, public, node
+    def __init__(self, link, public="cold-public.json", node="node", dist=None, stdin=None, say=print, book=BOOK):
+        self.link, self.public, self.node, self.book_path = link, public, node, book
         self.dist = dist or os.path.join(REPO, "dist")
         self.stdin, self.say = stdin, say  # stdin: None = this terminal (tests pass their own)
         self.folder = None  # the session folder, once one is open
         self.clocks = 0     # clock events seen
         self.holding = None  # while a cold script has the terminal, events wait here
         self.wallet = None  # the panel's addresses, once worked out
+        self.book = None    # the address book, once opened
 
     def on_event(self, code, text):
         """A hot event (the link's reader thread). Shown at once, unless a cold script has the terminal: then it waits,
@@ -196,6 +219,200 @@ class Cold:
                        "Move the file aside if you mean to switch wallets. Nothing was sent."
                        % (self.public, have["address"], have["network"], pub["address"], pub["network"]))
         self.say("%s matches this phrase." % self.public)
+
+    # -- the address book (G5): cold-address-book seals it with this wallet's key; this helper only sees addresses --
+
+    def book_script(self, args, stdin=None, env=None):
+        p = subprocess.run([self.node, self.script("cold-address-book")] + args, input=stdin, env=env or self.cold_env(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+        return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
+
+    def cold_env(self):
+        env = dict(os.environ)
+        for n in RECIPIENT_NAMES:
+            env.pop(n, None)
+        return env
+
+    def read_book(self):
+        """The book, opened with this wallet's key (an empty one if there is no file yet)."""
+        if self.book is not None:
+            return self.book
+        if not os.path.exists(self.book_path):
+            self.book = {"version": 1, "entries": {}}
+            return self.book
+        rc, out, err = self.book_script(["read", "--book", self.book_path], env=self.cold_env())
+        line = next((x for x in out.split("\n") if x.startswith("BOOK ")), None)
+        if rc != 0 or line is None:
+            raise Stop("%s: %s" % (self.book_path, last_line(err or out)))
+        self.book = json.loads(line[5:])
+        return self.book
+
+    def write_book(self, book):
+        rc, out, err = self.book_script(["write", "--book", self.book_path], stdin=json.dumps(book).encode(), env=self.cold_env())
+        if rc != 0:
+            raise Stop("the address book was not saved: %s" % last_line(err or out))
+        self.book = book
+        self.say(last_line(out))
+
+    def network(self):
+        if self.wallet:
+            return self.wallet["network"]
+        return self.read_public()[1]["network"]
+
+    def recipient(self, given, kind):
+        """A recipient typed on this terminal: an address, or a name in the book. Its form, checksum, kind and network are
+        checked here; the cold script decodes it again and shows it in its summary before SEND."""
+        place = "midnight-%s" % self.network()
+        if ad.NAME.match(given) and not given.startswith(("mn_", "addr")):
+            book = self.read_book()
+            found = book_lookup(book, given, place, kind)
+            if not found:
+                raise Stop("no %r with a %s address for %s in the address book (address-list shows what is in it)" % (given, kind, place))
+            self.say("Recipient: %s, from the address book: %s" % (given, found))
+            return found
+        addr = self.check_address(given, kind, place)
+        name = book_find(self.read_book(), place, kind, addr.text) if os.path.exists(self.book_path) else None
+        self.say("Recipient: %s (%s)" % (addr.text, "in the address book as %s" % name if name else "not in the address book"))
+        return addr.text
+
+    def check_address(self, text, kind, place):
+        try:
+            addr = ad.classify(text)
+        except ad.AddressError as e:
+            raise Stop("the recipient: %s" % e)
+        if addr.place != place or addr.kind != kind:
+            raise Stop("the recipient is a %s %s address; this needs a %s one for %s" % (addr.place, addr.kind, kind, place))
+        return addr
+
+    def from_hot(self, kind):
+        """The recipient the hot side proposes (G5). Known: its name is shown. New: compared by the person, then kept
+        under a name, used once, or refused."""
+        place = "midnight-%s" % self.network()
+        self.say("Waiting for the recipient from the hot machine (it may be asking for it there)...")
+        _, data = self.link.receive({"recipient"})
+        of.check_content("recipient", data)
+        offered = json.loads(data)
+        try:
+            addr = ad.classify(offered["address"])
+        except ad.AddressError as e:
+            self.link.abort("bad-recipient")
+            raise Stop("the hot machine's recipient: %s" % e)
+        if offered["kind"] != kind or addr.place != place or addr.kind != kind:
+            self.link.abort("bad-recipient")
+            raise Stop("the hot machine sent a %s %s address; this needs a %s one for %s" % (addr.place, addr.kind, kind, place))
+        book = self.read_book()
+        name = book_find(book, place, kind, addr.text)
+        if name:
+            self.say("Recipient from the hot machine: %s, in the address book: %s" % (name, addr.text))
+            return addr.text
+        self.say("NEW ADDRESS, proposed by the hot machine (not in the address book):")
+        self.say("  %s" % addr.text)
+        self.say("  in groups: %s" % ad.groups(addr.text))
+        self.say(NEW_ADDRESS)
+        while True:
+            word = self.ask("Type a name to keep it in the address book, once to use it this time only, or nothing to stop: ")
+            if word == "once":
+                return addr.text
+            if not word:
+                self.link.abort("cancelled")
+                raise Stop("recipient not accepted; nothing was signed")
+            if not ad.NAME.match(word):
+                self.say("A name is up to 32 of a-z 0-9 . _ - (starting with a letter or digit).")
+                continue
+            try:
+                new = book_add(book, word, place, kind, addr.text, "hot")
+            except Stop as e:
+                self.say(str(e))
+                continue
+            self.write_book(new)
+            return addr.text
+
+    # -- the address book's own commands (no session) --
+
+    def address_add(self, name, address, network):
+        self.need_secret()
+        if not ad.NAME.match(name) or name == "once":
+            raise Stop("a name is up to 32 of a-z 0-9 . _ - (starting with a letter or digit), and not 'once'")
+        if network is not None and network not in ad.NETWORKS:
+            raise Stop("--network must be one of %s" % ", ".join(ad.NETWORKS))
+        if address:
+            if network is None:
+                raise Stop("--network is required with an address: nothing is assumed, and it must agree with the address")
+            try:
+                addr = ad.for_network(ad.classify(address), network)
+            except ad.AddressError as e:
+                raise Stop(str(e))
+            items, source = [(addr.place, addr.kind, addr.text)], "typed"
+        else:
+            if not any(os.environ.get(n) for n in RECIPIENT_SECRETS):
+                raise Stop("give the address, or set RECIPIENT_MNEMONIC to the recipient's phrase for all its addresses: "
+                           "read -rs RECIPIENT_MNEMONIC; export RECIPIENT_MNEMONIC")
+            items, source = self.derive([network] if network else list(PHRASE_NETWORKS)), "phrase"
+        book = self.read_book()
+        new = book
+        for place, kind, text in items:
+            new = book_add(new, name, place, kind, text, source)
+        if new == book:
+            self.say("Already in the address book as %s; nothing to change." % name)
+            return
+        self.say("Add to the address book as %s:" % name)
+        for place, kind, text in items:
+            self.say("  %s %s: %s" % (place, kind, text))
+        if source == "typed":
+            self.say("  in groups: %s" % ad.groups(items[0][2]))
+            self.say(NEW_ADDRESS.replace("hot machine's screen: a hot machine that lies shows the same wrong address there",
+                                         "screen you copied it from: what was copied can have been changed"))
+        else:
+            self.say("(From the phrase in RECIPIENT_MNEMONIC, for %s. Its Cardano address is not worked out here yet (G6): "
+                     "add it with address-add %s addr_test1... --network preprod.)"
+                     % (network or "every network (%s)" % ", ".join(PHRASE_NETWORKS), name))
+        if self.ask("Type ADD to keep it (anything else stops): ") != "ADD":
+            raise Stop("nothing added")
+        self.write_book(new)
+
+    def derive(self, networks):
+        """Every Midnight address of the phrase in RECIPIENT_MNEMONIC on each of `networks` (read by the script, never here)."""
+        env = dict(os.environ)
+        for n in COLD_NAMES:
+            env.pop(n, None)
+        env.pop("MIDNIGHT_NETWORK", None)  # derive works for every network at once; it contacts none
+        rc, out, err = self.book_script(["derive", "--networks", ",".join(networks)], env=env)
+        line = next((x for x in out.split("\n") if x.startswith("DERIVED ")), None)
+        if rc != 0 or line is None:
+            raise Stop("cold-address-book derive: %s" % last_line(err or out))
+        got = json.loads(line[8:])
+        items = []
+        for network in networks:
+            for kind in ("unshielded", "shielded", "dust"):
+                addr = ad.classify(str(got.get(network, {}).get(kind, "")))
+                if addr.kind != kind or addr.network != network:
+                    raise Stop("cold-address-book derive gave a %s %s address for %s %s" % (addr.place, addr.kind, network, kind))
+                items.append((addr.place, kind, addr.text))
+        return items
+
+    def address_list(self, network=None):
+        self.need_secret()
+        book = self.read_book()
+        names = sorted(book["entries"])
+        self.say("Address book %s: %d name(s)%s" % (self.book_path, len(names), ", network %s" % network if network else ""))
+        for name in names:
+            rows = [(place, kind, item) for place, kinds in sorted(book["entries"][name].items())
+                    if not network or place.endswith("-" + network) for kind, item in sorted(kinds.items())]
+            if rows:
+                self.say("  %s" % name)
+            for place, kind, item in rows:
+                self.say("    %-17s %-10s %s  (added %s, %s)" % (place, kind, item["address"], item["added"], item["from"]))
+
+    def address_remove(self, name, network=None):
+        self.need_secret()
+        book = self.read_book()
+        new = book_remove(book, name, network)
+        if new == book:
+            raise Stop("no %r%s in the address book" % (name, " on %s" % network if network else ""))
+        self.say("Remove %s%s from the address book." % (name, " (its %s addresses)" % network if network else ""))
+        if self.ask("Type REMOVE to remove it (anything else stops): ") != "REMOVE":
+            raise Stop("nothing removed")
+        self.write_book(new)
 
     def script(self, name):
         p = os.path.join(self.dist, name + ".js")
@@ -275,11 +492,18 @@ class Cold:
             raise Stop("COLD_MNEMONIC is not set in this terminal: read -rs COLD_MNEMONIC; export COLD_MNEMONIC")
 
     def transfer(self, recipient, amount, token=None):
+        """recipient: an address, a name in the book, or None to ask the hot side."""
         self.need_secret()
         self.panel("transfer")
         script = self.script("cold-transfer")
         data, pub = self.read_public()
-        folder = self.open("transfer")
+        if recipient is None:
+            self.read_book()
+            folder = self.open("transfer" + ASK)
+            recipient = self.from_hot("unshielded")
+        else:
+            recipient = self.recipient(recipient, "unshielded")
+            folder = self.open("transfer")
         self.link.send("pubkey", data)
         snap = self.get_snapshot(folder, pub)
         out = os.path.join(folder, TX)
@@ -291,7 +515,13 @@ class Cold:
             raise Stop("--token needs the 64-hex token type (for wNIGHT, its color)")
         self.panel("shielded")
         script = self.script("cold-shielded-transfer")
-        folder = self.open("shielded")
+        if recipient is None:
+            self.read_book()
+            folder = self.open("shielded" + ASK)
+            recipient = self.from_hot("shielded")
+        else:
+            recipient = self.recipient(recipient, "shielded")
+            folder = self.open("shielded")
         feed = self.get_file(folder, "zswapfeed", FEED, "the zswap feed (the hot side runs hot-zswap-feed)")
         out = os.path.join(folder, TX)
         return self.sign_and_submit("cold-shielded-transfer",
@@ -309,11 +539,17 @@ class Cold:
         out = os.path.join(folder, TX)
         return self.sign_and_submit("cold-deposit", [script, amount, "--feed", contract, "--snapshot", snap, "--out", out], folder, out)
 
-    def redeem(self, amount, to=None):
+    def redeem(self, amount, to=None, to_from_hot=False):
         self.need_secret()
         self.panel("redeem")
         script = self.script("cold-redeem")
-        folder = self.open("redeem")
+        if to_from_hot:
+            self.read_book()
+            folder = self.open("redeem" + ASK)
+            to = self.from_hot("unshielded")
+        else:
+            to = self.recipient(to, "unshielded") if to else None
+            folder = self.open("redeem")
         feed = self.get_file(folder, "zswapfeed", FEED, "the zswap feed (the hot side runs hot-zswap-feed)")
         contract = self.get_file(folder, "contractfeed", CONTRACT, "the contract feed (the hot side runs hot-contract-feed)")
         out = os.path.join(folder, TX)
@@ -356,6 +592,50 @@ class Cold:
         return r
 
 
+def book_lookup(book, name, place, kind):
+    item = book["entries"].get(name, {}).get(place, {}).get(kind)
+    return item["address"] if item else None
+
+
+def book_find(book, place, kind, address):
+    for name, places in sorted(book["entries"].items()):
+        item = places.get(place, {}).get(kind)
+        if item and item["address"] == address:
+            return name
+    return None
+
+
+def book_add(book, name, place, kind, address, source):
+    """A new book with `address` under `name` (the old one unchanged). Never replaces an address: remove it first."""
+    have = book_lookup(book, name, place, kind)
+    if have == address:
+        return book
+    if have:
+        raise Stop("%s already has a different %s %s address (%s). Remove it first: address-remove %s --network %s"
+                   % (name, place, kind, have, name, place.split("-", 1)[1]))
+    other = book_find(book, place, kind, address)
+    if other:
+        raise Stop("that address is already in the address book as %s" % other)
+    new = json.loads(json.dumps(book))
+    new["entries"].setdefault(name, {}).setdefault(place, {})[kind] = {
+        "address": address, "added": time.strftime("%Y-%m-%d"), "from": source}
+    return new
+
+
+def book_remove(book, name, network=None):
+    new = json.loads(json.dumps(book))
+    places = new["entries"].get(name)
+    if places is None:
+        return book
+    if network:
+        for place in [p for p in places if p.endswith("-" + network)]:
+            del places[place]
+        if places:
+            return new if new != book else book
+    del new["entries"][name]
+    return new
+
+
 def last_line(text):
     lines = [x.strip() for x in text.split("\n") if x.strip()]
     return ol.printable(lines[-1][:200]) if lines else "no output"
@@ -365,27 +645,63 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Cold side of the optical link: start a goal with the hot machine.")
     sub = ap.add_subparsers(dest="goal", required=True)
     for name in ("status", "transfer", "shielded", "wrap", "redeem"):
-        p = sub.add_parser(name)
+        p = sub.add_parser(name, usage="%%(prog)s [options] %s" % {
+            "transfer": "(<recipient> | --to-from-hot) <amount>", "shielded": "(<recipient> | --to-from-hot) <amount> --token <64 hex>",
+            "wrap": "<amount>", "redeem": "<amount> [--to <recipient> | --to-from-hot]", "status": ""}[name])
         p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
         if name in ("wrap", "redeem"):
             p.add_argument("amount", help="wrap: STAR of NIGHT to lock; redeem: wNIGHT's smallest unit (paid out as STAR)")
         if name == "redeem":
-            p.add_argument("--to", help="unshielded mn_addr_... for the NIGHT (default: this wallet's own)")
+            p.add_argument("--to", help="unshielded mn_addr_... or a name in the address book, for the NIGHT (default: this wallet's own)")
         if name in ("transfer", "shielded"):
-            p.add_argument("recipient")
-            p.add_argument("amount", help="in STAR (1 NIGHT = 1,000,000 STAR), or the token's smallest unit")
+            p.add_argument("args", nargs="+", metavar="recipient amount",
+                           help="recipient: an address or a name in the address book (left out with --to-from-hot); "
+                                "amount: in STAR (1 NIGHT = 1,000,000 STAR), or the token's smallest unit")
             p.add_argument("--token", required=name == "shielded",
                            help="64-hex token type (transfer: default NIGHT; shielded: required, for wNIGHT its color)")
+        if name in ("transfer", "shielded", "redeem"):
+            p.add_argument("--to-from-hot", action="store_true",
+                           help="the hot machine proposes the recipient; a new one is compared by you and named or used once")
         p.add_argument("--baud", type=int, default=9600)
         p.add_argument("--public", default="cold-public.json")
+    for name in ("address-add", "address-list", "address-remove"):
+        p = sub.add_parser(name)
+        if name != "address-list":
+            p.add_argument("name")
+        if name == "address-add":
+            p.add_argument("address", nargs="?", help="left out: every address of the phrase in RECIPIENT_MNEMONIC")
+        p.add_argument("--network", choices=ad.NETWORKS,
+                       help="address-add: required with an address (it must agree); with RECIPIENT_MNEMONIC and no address, "
+                            "only this network (default: preview, preprod and mainnet). Otherwise: only this network")
+    for p in sub.choices.values():
+        p.add_argument("--book", default=BOOK, help="the sealed address book (default: %s here)" % BOOK)
         p.add_argument("--node", default="node", help="path to Node 22")
         p.add_argument("--dist", default=None, help="folder with the built scripts (default: dist/ next to tools/)")
     a = ap.parse_args(argv)
+    if a.goal.startswith("address-"):
+        cold = Cold(None, node=a.node, dist=a.dist, book=a.book)
+        try:
+            if a.goal == "address-add":
+                cold.address_add(a.name, a.address, a.network)
+            elif a.goal == "address-list":
+                cold.address_list(a.network)
+            else:
+                cold.address_remove(a.name, a.network)
+            return 0
+        except Stop as e:
+            print("STOPPED: %s" % e)
+            return 1
+    if a.goal in ("transfer", "shielded"):
+        if len(a.args) != (1 if a.to_from_hot else 2):
+            ap.error("%s takes %s" % (a.goal, "only the amount with --to-from-hot" if a.to_from_hot else "a recipient and an amount"))
+        a.recipient, a.amount = (None, a.args[0]) if a.to_from_hot else a.args
+    if a.goal == "redeem" and a.to and a.to_from_hot:
+        ap.error("redeem takes --to or --to-from-hot, not both")
     if a.baud not in ol.BAUDS:
         raise SystemExit("--baud must be one of %s." % ", ".join(map(str, sorted(ol.BAUDS))))
     fd = ol.open_port(ol.choose_port(a.port), a.baud, True)
     link = ol.Link(fd, a.baud, "cold", log=lambda t: print("  link: " + t), on_event=lambda c, t: cold.on_event(c, t))
-    cold = Cold(link, a.public, a.node, a.dist)
+    cold = Cold(link, a.public, a.node, a.dist, book=a.book)
     try:
         if a.goal == "status":
             cold.guarded(cold.status)
@@ -396,7 +712,7 @@ def main(argv=None):
         elif a.goal == "wrap":
             cold.guarded(cold.wrap, a.amount)
         else:
-            cold.guarded(cold.redeem, a.amount, a.to)
+            cold.guarded(cold.redeem, a.amount, a.to, a.to_from_hot)
         print("Done. Files in %s" % cold.folder)
         return 0
     except (Stop, of.FileError, ol.LinkError) as e:

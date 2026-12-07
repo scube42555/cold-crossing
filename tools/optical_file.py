@@ -59,6 +59,8 @@ def check_content(kind, data):
         raise FileError("a %s file must be one JSON object" % kind)
     if kind in FEED_KINDS and value.get("kind") != FEED_KINDS[kind]:
         raise FileError('a %s file must have "kind": "%s"' % (kind, FEED_KINDS[kind]))
+    if kind == "recipient" and not (isinstance(value.get("address"), str) and value.get("kind") in ("unshielded", "shielded")):
+        raise FileError('a recipient must be {"kind": "unshielded" or "shielded", "address": "..."}')
 
 
 def slurp(path):

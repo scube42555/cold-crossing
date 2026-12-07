@@ -8,9 +8,12 @@ session and answers it by running the hot scripts, the same ones the hot page ru
             adds the spend to that list, so the next feed has the change)
   wrap      as status, then hot-contract-feed (the pinned wnight contract) and send it; then as transfer
   redeem    as shielded for the feed, then hot-contract-feed; then as transfer
+  with the cold side's --to-from-hot (transfer, shielded, redeem): first the recipient, from --recipient when it is
+            of the kind asked for, or asked on this terminal; the cold side checks it and has the person compare a new
+            one with the recipient's own wallet (OPTICAL-DESIGN.md, G5)
 
     read -rs SPONSOR_MNEMONIC; export SPONSOR_MNEMONIC          (for transfer; the scripts read it, this never does)
-    python3 tools/optical_hot.py [--port /dev/ttyUSB0] [--baud 9600] [--dir .] [--confirm-submit] [--node node] [--dist dist]
+    python3 tools/optical_hot.py [--port /dev/ttyUSB0] [--baud 9600] [--dir .] [--confirm-submit] [--recipient <addr>] [--node node] [--dist dist]
 
 The cold side's typed word (SEND) is the consent; sponsor-submit's own "Type SUBMIT" question is answered here,
 after its checks have passed, unless --confirm-submit asks you instead. sponsor-submit still checks everything it
@@ -34,11 +37,14 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import addresses as ad  # noqa: E402
 import optical_file as of  # noqa: E402
 import optical_link as ol  # noqa: E402
 
 REPO = os.path.dirname(HERE)
-GOALS = {"status", "transfer", "shielded", "wrap", "redeem"}
+ASK = "-to-from-hot"  # the cold side asks this side for the recipient (G5)
+BASE_GOALS = {"status", "transfer", "shielded", "wrap", "redeem"}
+GOALS = BASE_GOALS | {g + ASK for g in ("transfer", "shielded", "redeem")}
 PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question (as hot_server.py)
 SUBMITTED = re.compile(r"Submitted transaction ([0-9a-f]{64})")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
@@ -110,7 +116,7 @@ class Runner:
 
 
 class Hot:
-    def __init__(self, link, directory, node="node", dist=None, confirm_submit=False, ask=input, echo=print):
+    def __init__(self, link, directory, node="node", dist=None, confirm_submit=False, ask=input, echo=print, recipient=None):
         self.link, self.dir, self.node = link, os.path.abspath(directory), node
         self.dist = dist or os.path.join(REPO, "dist")
         self.confirm_submit, self.ask, self.echo = confirm_submit, ask, echo
@@ -120,6 +126,7 @@ class Hot:
         self.env = dict(os.environ)
         for name in ("COLD_PUBLIC_FILE", "SNAPSHOT_FILE", "COLD_TX_LIST", "npm_config_dry_run"):
             self.env.pop(name, None)
+        self.recipient = recipient  # --recipient: proposed to a cold side that asks, when its kind fits
         self.sync = None  # the background sponsor-sync, kept across sessions: one at a time
         self.sync_started = None
 
@@ -237,6 +244,30 @@ class Hot:
         self.link.send("contractfeed", data)
         self.echo("Contract feed sent.")
 
+    def send_recipient(self, kind):
+        """G5: the cold side asked for the recipient. --recipient if it fits, else asked here. The cold side checks it
+        again, and has the person compare a new one with the recipient's own wallet before using it."""
+        given, tries = self.recipient, 0
+        while True:
+            if given:
+                try:
+                    addr = ad.classify(given)
+                    if addr.chain != "midnight" or addr.kind != kind or addr.network != self.network:
+                        raise ad.AddressError("this is a %s %s address; the cold side asked for a %s one on midnight-%s"
+                                              % (addr.place, addr.kind, kind, self.network))
+                    break
+                except ad.AddressError as e:
+                    self.echo("Recipient refused: %s" % e)
+            tries += 1
+            if tries > 3:
+                raise Step("no usable recipient given on the hot machine")
+            self.link.event("step", "the hot machine is asking for the recipient")
+            given = self.ask("The cold side asks for the recipient: paste a %s %s address (empty stops): " % (kind, self.network)).strip()
+            if not given:
+                raise Step("no recipient given on the hot machine")
+        self.echo("Proposing to the cold side: %s" % addr.text)
+        self.link.send("recipient", json.dumps({"kind": kind, "address": addr.text}).encode())
+
     def submit(self, folder):
         self.echo("Waiting for the cold side to build and sign (it asks for SEND there)...")
         self.clock()  # again, just before the cold side builds: what it checks expiries against
@@ -270,15 +301,19 @@ class Hot:
         return {"result": "failed", "reason": last_line(r.output())}
 
     def session(self, goal):
+        asked = goal.endswith(ASK)
+        goal = goal[:-len(ASK)] if asked else goal
         folder = self.session_folder()
         sid = self.link.sid  # the link forgets it once the session ends
-        self.echo("Session %s: %s  (files in %s)" % (sid, goal, folder))
+        self.echo("Session %s: %s%s  (files in %s)" % (sid, goal, ", the cold side asks for the recipient" if asked else "", folder))
         try:
             self.clock()
             if goal != "status" and not any(os.environ.get(n) for n in SPONSOR_SECRETS):
                 raise Step("SPONSOR_MNEMONIC is not set on the hot machine")
             if goal != "status":
                 self.sponsor_ahead()
+            if asked:
+                self.send_recipient("shielded" if goal == "shielded" else "unshielded")
             if goal in ("status", "transfer", "wrap"):
                 self.take_public(folder)
                 self.watch(folder)
@@ -323,6 +358,7 @@ def main(argv=None):
     ap.add_argument("--confirm-submit", action="store_true", help="ask here before submitting (default: the cold side's SEND is the consent)")
     ap.add_argument("--node", default="node", help="path to Node 22")
     ap.add_argument("--dist", default=None, help="folder with the built scripts (default: dist/ of this repository)")
+    ap.add_argument("--recipient", help="an address to propose when the cold side asks (--to-from-hot); asked here otherwise")
     a = ap.parse_args(argv)
     if a.baud not in ol.BAUDS:
         raise SystemExit("--baud must be one of %s." % ", ".join(map(str, sorted(ol.BAUDS))))
@@ -331,9 +367,14 @@ def main(argv=None):
     a.port = ol.choose_port(a.port)
     fd = ol.open_port(a.port, a.baud, True)
     link = ol.Link(fd, a.baud, "hot", goals=GOALS, log=lambda t: print("  link: " + t))
-    hot = Hot(link, a.dir, a.node, a.dist, a.confirm_submit)
+    if a.recipient:
+        try:
+            ad.classify(a.recipient)
+        except ad.AddressError as e:
+            raise SystemExit("--recipient: %s" % e)
+    hot = Hot(link, a.dir, a.node, a.dist, a.confirm_submit, recipient=a.recipient)
     print("Hot side on %s at %d baud, network %s, goals: %s. SUBMIT: %s. Waiting for the cold machine (Ctrl-C stops)."
-          % (a.port, a.baud, hot.network, ", ".join(sorted(GOALS)), "asked here" if a.confirm_submit else "answered by the cold side's SEND"))
+          % (a.port, a.baud, hot.network, ", ".join(sorted(BASE_GOALS)), "asked here" if a.confirm_submit else "answered by the cold side's SEND"))
     try:
         while True:
             goal = link.wait_hello()

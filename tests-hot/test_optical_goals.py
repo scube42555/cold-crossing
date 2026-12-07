@@ -13,6 +13,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(os.path.dirname(HERE), "tools")
 sys.path.insert(0, TOOLS)
+import addresses as ad  # noqa: E402
 import optical_cold as oc  # noqa: E402
 import optical_hot as oh  # noqa: E402
 import optical_file as of  # noqa: E402
@@ -21,7 +22,12 @@ from optical_file import slurp  # noqa: E402
 
 FAKE = os.path.join(HERE, "fake-dist")
 ADDRESS = "mn_addr_preprod1" + "q" * 50
-RECIPIENT = "mn_addr_preprod1" + "z" * 50
+# Well-formed (checksummed) made-up addresses: the cold side now checks a recipient's form before anything is sent.
+RECIPIENT = ad.encode("mn_addr_preprod", bytes(range(32)))
+OTHER = ad.encode("mn_addr_preprod", bytes(range(1, 33)))
+SHIELDED_TO = ad.encode("mn_shield-addr_preprod", bytes(range(64)))
+DUST_TO = ad.encode("mn_dust_preprod", bytes(range(9)))
+CARDANO_TO = ad.encode("addr_test", bytes([0x60]) + bytes(range(28)), ad.BECH32)
 
 
 def snapshot(address=ADDRESS, network="preprod"):
@@ -80,9 +86,9 @@ class GoalTest(unittest.TestCase):
         self.addCleanup(os.close, r)
         return r
 
-    def run_both(self, cold_fn, confirm_submit=False, ask=None):
+    def run_both(self, cold_fn, confirm_submit=False, ask=None, recipient=None):
         hot = oh.Hot(self.hot_link, self.hot_dir, dist=FAKE, confirm_submit=confirm_submit, ask=ask or (lambda q: "SUBMIT"),
-                     echo=self.hot_said.append)
+                     echo=self.hot_said.append, recipient=recipient)
         t = threading.Thread(target=lambda: hot.session(self.hot_link.wait_hello(20)), daemon=True)
         t.start()
         try:
@@ -101,6 +107,15 @@ class GoalTest(unittest.TestCase):
             def __getattr__(_, name):
                 return lambda *a: c.guarded(getattr(c, name), *a)
         return Guarded()
+
+    def no_hot(self, fn):
+        """A cold goal that must stop before the hot side is contacted."""
+        with self.assertRaises(oc.Stop) as c:
+            fn()
+        with self.assertRaises(ol.LinkError, msg="the hot side was contacted"):
+            self.hot_link.wait_hello(1.5)
+        self.assertFalse(os.path.exists(os.path.join(self.cold_dir, "optical-sessions")))
+        return str(c.exception)
 
     def sessions(self, where):
         root = os.path.join(where, "optical" if where == self.hot_dir else "optical-sessions")
@@ -160,7 +175,7 @@ class GoalTest(unittest.TestCase):
     def test_a_shielded_transfer_goes_through(self):
         self.listed()
         token = "af" * 32
-        receipt = self.run_both(lambda: self.cold("SEND").shielded("mn_shield-addr_preprod1" + "q" * 100, "5", token))
+        receipt = self.run_both(lambda: self.cold("SEND").shielded(SHIELDED_TO, "5", token))
         self.assertEqual(receipt["result"], "submitted")
         hot_session, cold_session = self.sessions(self.hot_dir), self.sessions(self.cold_dir)
         self.assertEqual(slurp(os.path.join(hot_session, "cold-zswap.feed.json")), slurp(os.path.join(cold_session, "cold-zswap.feed.json")))
@@ -170,7 +185,7 @@ class GoalTest(unittest.TestCase):
 
     def test_without_a_transaction_list_the_hot_side_says_so(self):
         with self.assertRaises(ol.Aborted):
-            self.run_both(lambda: self.cold("SEND").shielded("mn_shield-addr_preprod1" + "q" * 100, "5", "af" * 32))
+            self.run_both(lambda: self.cold("SEND").shielded(SHIELDED_TO, "5", "af" * 32))
         self.assertTrue(any("cold-shielded-txs.txt" in s for s in self.hot_said), self.hot_said)
 
     def test_a_feed_of_another_kind_is_refused_by_the_cold_side(self):
@@ -189,7 +204,7 @@ class GoalTest(unittest.TestCase):
         t = threading.Thread(target=hostile_hot, daemon=True)
         t.start()
         with self.assertRaises(of.FileError):
-            self.cold("SEND").shielded("mn_shield-addr_preprod1" + "q" * 100, "5", "af" * 32)
+            self.cold("SEND").shielded(SHIELDED_TO, "5", "af" * 32)
         t.join(20)
         self.assertIn("cold-stopped", heard.get("abort", ""))
         self.assertLess(heard["after"], 10, "told at once, not left to its quiet timeout")
@@ -208,7 +223,7 @@ class GoalTest(unittest.TestCase):
 
     def test_a_redeem_gets_both_feeds_and_passes_the_recipient(self):
         self.listed()
-        to = "mn_addr_preprod1" + "r" * 50
+        to = OTHER
         receipt = self.run_both(lambda: self.cold("SEND").redeem("1000000", to))
         self.assertEqual(receipt["result"], "submitted")
         cold_session = self.sessions(self.cold_dir)
@@ -232,15 +247,6 @@ class G4Test(GoalTest):
     def setUp(self):
         super().setUp()
         self.relay.loss = self.relay.damage = self.relay.dup = 0.0
-
-    def no_hot(self, fn):
-        """A cold goal that must stop before the hot side is contacted."""
-        with self.assertRaises(oc.Stop) as c:
-            fn()
-        with self.assertRaises(ol.LinkError, msg="the hot side was contacted"):
-            self.hot_link.wait_hello(1.5)
-        self.assertFalse(os.path.exists(os.path.join(self.cold_dir, "optical-sessions")))
-        return str(c.exception)
 
     def test_the_panel_shows_the_wallet_and_the_clock_is_compared(self):
         self.run_both(lambda: self.cold().status())
@@ -314,6 +320,211 @@ class G4Test(GoalTest):
             self.assertIn("--port" if found else "Plug one in", str(c.exception))
 
 
+class G5Test(GoalTest):
+    """The address book and the recipient from the hot side (OPTICAL-DESIGN.md, G5), with the stand-in
+    cold-address-book (the real one's sealing is tested in tests/addressbook.test.ts). A clean relay, as G4's."""
+
+    def setUp(self):
+        super().setUp()
+        self.relay.loss = self.relay.damage = self.relay.dup = 0.0
+        self.log = os.path.join(self.tmp.name, "book.log")
+        os.environ["FAKE_BOOK_LOG"] = self.log
+
+    def offline(self, answers=""):
+        """A Cold for the book commands: no link."""
+        return oc.Cold(None, dist=FAKE, stdin=self.answer(answers), say=self.cold_said.append)
+
+    def book(self):
+        return oc.Cold(None, dist=FAKE, say=lambda s: None).read_book()
+
+    def add(self, name, address, network="preprod"):
+        self.offline("ADD").address_add(name, address, network)
+
+    def test_an_address_is_added_listed_and_removed(self):
+        self.add("bob", RECIPIENT)
+        self.assertEqual(oc.book_lookup(self.book(), "bob", "midnight-preprod", "unshielded"), RECIPIENT)
+        self.assertEqual(self.book()["entries"]["bob"]["midnight-preprod"]["unshielded"]["from"], "typed")
+        self.assertTrue(any("in groups: " in s for s in self.cold_said))
+        self.add("bob", CARDANO_TO)  # the same name, another chain
+        self.assertIn("cardano-preprod", self.book()["entries"]["bob"])
+        self.offline().address_list("preprod")
+        self.assertTrue(any(RECIPIENT in s and "unshielded" in s for s in self.cold_said), self.cold_said)
+        self.offline("REMOVE").address_remove("bob", "preprod")
+        self.assertEqual(self.book()["entries"], {})
+
+    def test_nothing_is_added_without_add(self):
+        with self.assertRaises(oc.Stop):
+            self.offline("yes").address_add("bob", RECIPIENT, "preprod")
+        self.assertFalse(os.path.exists(oc.BOOK))
+
+    def test_the_network_must_agree_and_nothing_is_assumed(self):
+        for address, network in ((RECIPIENT, "preview"), (RECIPIENT, "mainnet"), (CARDANO_TO, "mainnet"), (CARDANO_TO, "undeployed")):
+            with self.assertRaises(oc.Stop, msg=(address[:12], network)):
+                self.add("bob", address, network)
+        self.add("bob", CARDANO_TO, "preview")  # only the person can tell preview from preprod for Cardano
+        self.assertIn("cardano-preview", self.book()["entries"]["bob"])
+        self.assertEqual(oc.main(["address-add", "carol", RECIPIENT, "--dist", FAKE]), 1)  # a typed address needs --network
+        self.assertNotIn("carol", self.book()["entries"])
+
+    def test_an_address_is_never_replaced_or_kept_under_two_names(self):
+        self.add("bob", RECIPIENT)
+        with self.assertRaises(oc.Stop) as c:
+            self.add("bob", OTHER)
+        self.assertIn("address-remove", str(c.exception))
+        with self.assertRaises(oc.Stop) as c:
+            self.add("carol", RECIPIENT)
+        self.assertIn("already in the address book as bob", str(c.exception))
+
+    def test_a_key_or_a_typo_is_refused(self):
+        esk = ad.encode("mn_shield-esk_preprod", bytes(range(40)))
+        with self.assertRaises(oc.Stop) as c:
+            self.add("bob", esk)
+        self.assertNotIn(esk, str(c.exception))
+        self.assertIn("key", str(c.exception))
+        typo = RECIPIENT[:-1] + ("q" if RECIPIENT[-1] != "q" else "p")
+        with self.assertRaises(oc.Stop) as c:
+            self.add("bob", typo)
+        self.assertIn("checksum", str(c.exception))
+
+    def derived(self):
+        os.environ["RECIPIENT_MNEMONIC"] = "recipient-marker-77"  # allow-secret
+        hrp = lambda kind, net: "mn_%s%s" % (kind, "" if net == "mainnet" else "_" + net)
+        nets = {net: {"unshielded": ad.encode(hrp("addr", net), bytes(32)), "shielded": ad.encode(hrp("shield-addr", net), bytes(64)),
+                      "dust": ad.encode(hrp("dust", net), bytes(9))} for net in ("preview", "preprod", "mainnet", "undeployed")}
+        os.environ["FAKE_DERIVED"] = json.dumps(nets)
+        return nets
+
+    def test_a_recipient_phrase_adds_every_address_on_every_network(self):
+        nets = self.derived()
+        self.add("bob", None, None)
+        entry = self.book()["entries"]["bob"]
+        self.assertEqual(sorted(entry), ["midnight-mainnet", "midnight-preprod", "midnight-preview"])  # not undeployed
+        for net in ("preview", "preprod", "mainnet"):
+            self.assertEqual({k: v["address"] for k, v in entry["midnight-" + net].items()}, nets[net])
+        self.assertEqual({v["from"] for p in entry.values() for v in p.values()}, {"phrase"})
+        with open(self.log) as f:
+            runs = f.read().split("\n")
+        # derive gets the recipient's phrase and not the cold one; the book gets the cold one and not the recipient's
+        self.assertIn("derive cold=no recipient=yes network=undefined", runs)
+        self.assertTrue(all("recipient=no" in r for r in runs if r.startswith(("read", "write"))), runs)
+        self.assertFalse(any("marker-77" in s for s in self.cold_said))
+
+    def test_a_recipient_phrase_with_a_network_adds_only_that_one(self):
+        self.derived()
+        self.add("bob", None, "undeployed")
+        self.assertEqual(sorted(self.book()["entries"]["bob"]), ["midnight-undeployed"])
+
+    def test_a_book_of_another_wallet_is_not_used(self):
+        self.add("bob", RECIPIENT)
+        os.environ["COLD_MNEMONIC"] = "another-marker-77"  # allow-secret
+        with self.assertRaises(oc.Stop) as c:
+            self.book()
+        self.assertIn("does not open with this phrase", str(c.exception))
+        with self.assertRaises(oc.Stop):  # and is not written over
+            self.add("carol", OTHER)
+
+    def test_a_name_is_a_recipient(self):
+        self.add("bob", RECIPIENT)
+        receipt = self.run_both(lambda: self.cold("SEND").transfer("bob", "1000000"))
+        self.assertEqual(receipt["result"], "submitted")
+        self.assertIn("Recipient: bob, from the address book: " + RECIPIENT, self.cold_said)
+
+    def test_an_unknown_name_or_a_wrong_kind_stops_before_the_hot_side(self):
+        self.assertIn("no 'carol'", self.no_hot(lambda: self.cold("SEND").transfer("carol", "1000000")))
+        self.assertIn("shielded", self.no_hot(lambda: self.cold("SEND").transfer(SHIELDED_TO, "1000000")))
+
+    def test_a_typed_address_in_the_book_shows_its_name(self):
+        self.add("bob", RECIPIENT)
+        self.run_both(lambda: self.cold("SEND").transfer(RECIPIENT, "1000000"))
+        self.assertIn("Recipient: %s (in the address book as bob)" % RECIPIENT, self.cold_said)
+
+    def test_a_known_recipient_from_the_hot_side_shows_its_name(self):
+        self.add("bob", RECIPIENT)
+        receipt = self.run_both(lambda: self.cold("SEND").transfer(None, "1000000"), recipient=RECIPIENT)
+        self.assertEqual(receipt["result"], "submitted")
+        self.assertIn("Recipient from the hot machine: bob, in the address book: " + RECIPIENT, self.cold_said)
+        self.assertTrue(any("asks for the recipient" in s for s in self.hot_said), self.hot_said)
+
+    def test_a_new_recipient_from_the_hot_side_is_named_and_kept(self):
+        receipt = self.run_both(lambda: self.cold("carol\nSEND").transfer(None, "1000000"), recipient=RECIPIENT)
+        self.assertEqual(receipt["result"], "submitted")
+        said = "\n".join(self.cold_said)
+        self.assertIn("NEW ADDRESS, proposed by the hot machine", said)
+        self.assertIn("not with the hot machine's screen", said)
+        self.assertEqual(self.book()["entries"]["carol"]["midnight-preprod"]["unshielded"]["from"], "hot")
+
+    def test_a_new_recipient_can_be_used_once(self):
+        receipt = self.run_both(lambda: self.cold("once\nSEND").transfer(None, "1000000"), recipient=RECIPIENT)
+        self.assertEqual(receipt["result"], "submitted")
+        self.assertFalse(os.path.exists(oc.BOOK))
+
+    def test_a_refused_recipient_ends_the_session_with_nothing_signed(self):
+        with self.assertRaises(oc.Stop):
+            self.run_both(lambda: self.cold("\nSEND").transfer(None, "1000000"), recipient=RECIPIENT)
+        self.assertFalse(os.path.exists(os.path.join(self.hot_dir, "fake-submitted")))
+        self.assertFalse(os.path.exists(os.path.join(self.sessions(self.cold_dir), "tx.hex")))
+
+    def test_the_hot_side_asks_on_its_terminal_and_refuses_the_wrong_kind(self):
+        asked = []
+
+        def ask(q):
+            asked.append(q)
+            if "recipient" not in q:
+                return "SUBMIT"
+            return SHIELDED_TO if len(asked) == 1 else RECIPIENT  # first the wrong kind, then the right one
+        receipt = self.run_both(lambda: self.cold("once\nSEND").transfer(None, "1000000"), ask=ask)
+        self.assertEqual(receipt["result"], "submitted")
+        self.assertEqual(len([q for q in asked if "recipient" in q]), 2)
+        self.assertTrue(any("Recipient refused" in s for s in self.hot_said), self.hot_said)
+
+    def test_a_shielded_recipient_from_the_hot_side(self):
+        self.listed()
+        receipt = self.run_both(lambda: self.cold("once\nSEND").shielded(None, "5", "af" * 32), recipient=SHIELDED_TO)
+        self.assertEqual(receipt["result"], "submitted")
+
+    def test_a_hostile_hot_side_cannot_slip_in_another_network(self):
+        heard = {}
+
+        def hostile_hot():
+            self.hot_link.wait_hello(20)
+            try:
+                self.hot_link.send("recipient", json.dumps({"kind": "unshielded", "address": ad.encode("mn_addr_preview", bytes(32))}).encode())
+                self.hot_link.receive({"pubkey"})
+            except ol.Aborted as e:
+                heard["abort"] = str(e)
+        t = threading.Thread(target=hostile_hot, daemon=True)
+        t.start()
+        with self.assertRaises(oc.Stop) as c:
+            self.cold("once\nSEND").transfer(None, "1000000")
+        t.join(20)
+        self.assertIn("midnight-preview", str(c.exception))
+        self.assertIn("bad-recipient", heard.get("abort", ""))
+
+
+class AddressTest(unittest.TestCase):
+    def test_kinds_networks_and_checksums(self):
+        self.assertEqual(ad.classify(RECIPIENT).place, "midnight-preprod")
+        self.assertEqual(ad.classify(SHIELDED_TO).kind, "shielded")
+        self.assertEqual(ad.classify(DUST_TO).kind, "dust")
+        self.assertEqual(ad.classify(ad.encode("mn_addr", bytes(32))).network, "mainnet")
+        self.assertEqual(ad.classify(RECIPIENT.upper()).text, RECIPIENT)
+        self.assertEqual(ad.classify(CARDANO_TO).network, "test")
+        self.assertEqual(ad.for_network(ad.classify(CARDANO_TO), "preprod").place, "cardano-preprod")
+        for bad in ("", "bob", RECIPIENT[:-1] + "x", RECIPIENT[:20] + RECIPIENT[20:].upper(),
+                    ad.encode("mn_addr_mainnet", bytes(32)), ad.encode("mn_addr_preprod", bytes(32), ad.BECH32),
+                    ad.encode("addr", bytes([0x60]) + bytes(28), ad.BECH32), ad.encode("addr_test", bytes([0x60]) + bytes(28)),
+                    ad.encode("addr_test", bytes([0x00]) + bytes(28), ad.BECH32), ad.encode("stake_test", bytes(29), ad.BECH32),
+                    ad.encode("mn_shield-esk_preprod", bytes(40)), "x" * 400):
+            with self.assertRaises(ad.AddressError, msg=bad[:30]):
+                ad.classify(bad)
+
+    def test_a_name_never_looks_like_an_address(self):
+        for name in ("bob", "savings-2", "a.b_c"):
+            self.assertTrue(ad.NAME.match(name))
+        for a in (RECIPIENT, CARDANO_TO, "Bob", "-x", "x" * 33):
+            self.assertFalse(ad.NAME.match(a), a)
+
+
 class ClockTest(unittest.TestCase):
     def test_advice(self):
         t = 1_800_000_000.0
@@ -337,7 +548,8 @@ class SourceTest(unittest.TestCase):
                 src = f.read()
             code = "\n".join(line for line in src.split("\n") if not line.lstrip().startswith(("#", "read -rs")))
             uses = re.findall(r"[A-Z]+_(?:MNEMONIC|SEED|PASSPHRASE)", code.split('"""', 2)[2])
-            allowed = {"COLD_MNEMONIC", "COLD_SEED", "SPONSOR_MNEMONIC", "SPONSOR_SEED"}
+            allowed = {"COLD_MNEMONIC", "COLD_SEED", "COLD_PASSPHRASE", "SPONSOR_MNEMONIC", "SPONSOR_SEED",
+                       "RECIPIENT_MNEMONIC", "RECIPIENT_SEED", "RECIPIENT_PASSPHRASE"}
             self.assertTrue(set(uses) <= allowed, (name, uses))
             for line in code.split("\n"):
                 if re.search(r"_(MNEMONIC|SEED|PASSPHRASE)", line) and "SECRETS = (" not in line and '"""' not in line:
