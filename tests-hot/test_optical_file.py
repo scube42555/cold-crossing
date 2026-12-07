@@ -48,11 +48,11 @@ class ContentTest(unittest.TestCase):
             with open(bad, "w") as f:
                 f.write("not hex")
             port = os.path.join(d, "no-port")  # opening it would fail differently
-            for argv, words in ((["put", port, "snapshot", tx], "does not go that way"),
-                                (["get", port, "tx", os.path.join(d, "o")], "does not go that way"),
-                                (["put", port, "tx", bad], "hex"),
-                                (["take", port, "tx", tx], "exists"),
-                                (["serve", port, "snapshot", os.path.join(d, "missing.json")], "cannot read")):
+            for argv, words in ((["put", "--port", port, "snapshot", tx], "does not go that way"),
+                                (["get", "--port", port, "tx", os.path.join(d, "o")], "does not go that way"),
+                                (["put", "--port", port, "tx", bad], "hex"),
+                                (["take", "--port", port, "tx", tx], "exists"),
+                                (["serve", "--port", port, "snapshot", os.path.join(d, "missing.json")], "cannot read")):
                 with self.assertRaises(SystemExit) as c:
                     of.main(argv)
                 self.assertIn("Refused", str(c.exception), argv)

@@ -89,10 +89,13 @@ class GoalTest(unittest.TestCase):
             return cold_fn()
         finally:
             t.join(30)
+            if hot.sync is not None:  # a background sponsor-sync the session left running
+                hot.sync.wait()
             self.assertFalse(t.is_alive(), "the hot side did not finish its session")
 
     def cold(self, word="SEND"):
         c = oc.Cold(self.cold_link, dist=FAKE, stdin=self.answer(word), say=self.cold_said.append)
+        self.cold_link.on_event = c.on_event  # as main() wires it
 
         class Guarded:  # as main() calls the goals: a refusal on the cold side ends the session on both
             def __getattr__(_, name):
@@ -143,6 +146,8 @@ class GoalTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.sessions(self.cold_dir)), [], "nothing written for a refused snapshot")
 
     def test_the_hot_side_refuses_a_public_key_for_another_network(self):
+        # Without the phrase the cold side cannot check the file (with it, the panel stops first: see G4's tests).
+        del os.environ["COLD_MNEMONIC"]
         self.write_public("mainnet")
         with self.assertRaises(ol.Aborted):
             self.run_both(lambda: self.cold().status())
@@ -218,6 +223,111 @@ class GoalTest(unittest.TestCase):
         with self.assertRaises(oc.Stop):
             self.run_both(lambda: self.cold("no").redeem("1000000"))
         self.assertFalse(os.path.exists(os.path.join(self.hot_dir, "fake-submitted")))
+
+
+class G4Test(GoalTest):
+    """Time and wallet checks (OPTICAL-DESIGN.md, G4). A clean relay: progress events are not resent, so on a lossy
+    line one may be missed (the goals do not depend on them; these tests look at them)."""
+
+    def setUp(self):
+        super().setUp()
+        self.relay.loss = self.relay.damage = self.relay.dup = 0.0
+
+    def no_hot(self, fn):
+        """A cold goal that must stop before the hot side is contacted."""
+        with self.assertRaises(oc.Stop) as c:
+            fn()
+        with self.assertRaises(ol.LinkError, msg="the hot side was contacted"):
+            self.hot_link.wait_hello(1.5)
+        self.assertFalse(os.path.exists(os.path.join(self.cold_dir, "optical-sessions")))
+        return str(c.exception)
+
+    def test_the_panel_shows_the_wallet_and_the_clock_is_compared(self):
+        self.run_both(lambda: self.cold().status())
+        self.assertIn("  unshielded: " + ADDRESS, self.cold_said)
+        self.assertIn("  shielded:   mn_shield-addr_preprod1" + "s" * 50, self.cold_said)
+        self.assertIn("cold-public.json matches this phrase.", self.cold_said)
+        self.assertTrue(any(s.startswith("Clock: within 2 s") for s in self.cold_said), self.cold_said)
+
+    def test_a_first_cold_public_is_saved_on_share_and_sent(self):
+        os.remove(os.path.join(self.cold_dir, "cold-public.json"))
+        receipt = self.run_both(lambda: self.cold("SHARE\nSEND").transfer(RECIPIENT, "1000000"))
+        self.assertEqual(receipt["result"], "submitted")
+        self.assertEqual(json.loads(slurp(os.path.join(self.cold_dir, "cold-public.json")))["address"], ADDRESS)
+        self.assertTrue(any("first time for this wallet" in s for s in self.cold_said), self.cold_said)
+        self.assertTrue(os.path.exists(os.path.join(self.sessions(self.hot_dir), "cold-public.json")))
+
+    def test_without_share_nothing_is_saved_or_sent(self):
+        os.remove(os.path.join(self.cold_dir, "cold-public.json"))
+        said = self.no_hot(lambda: self.cold("no\nSEND").transfer(RECIPIENT, "1000000"))
+        self.assertIn("not saved", said)
+        self.assertFalse(os.path.exists(os.path.join(self.cold_dir, "cold-public.json")))
+
+    def test_a_cold_public_of_another_wallet_stops_before_the_hot_side(self):
+        os.environ["FAKE_COLD_ADDRESS"] = "mn_addr_preprod1" + "x" * 50
+        said = self.no_hot(lambda: self.cold("SEND").transfer(RECIPIENT, "1000000"))
+        self.assertIn("Move the file aside", said)
+
+    def test_status_without_the_phrase_or_the_file_says_how(self):
+        del os.environ["COLD_MNEMONIC"]
+        os.remove(os.path.join(self.cold_dir, "cold-public.json"))
+        self.assertIn("read -rs COLD_MNEMONIC", self.no_hot(lambda: self.cold().status()))
+
+    def test_the_sponsor_syncs_ahead_and_submit_waits_for_it(self):
+        os.environ["FAKE_SYNC_MS"] = "1500"
+        receipt = self.run_both(lambda: self.cold("SEND").transfer(RECIPIENT, "1000000"))
+        self.assertEqual(receipt["result"], "submitted")
+        said = "\n".join(self.hot_said)
+        self.assertIn("Starting sponsor-sync in the background", said)
+        self.assertLess(said.index("sync | Synced in 1 s"), said.index("answered SUBMIT"), "sponsor-submit ran before the sync ended")
+        self.assertLess(said.index("sponsor-sync finished."), said.index("answered SUBMIT"))
+        self.assertTrue(any("hot sponsor: synced" in s for s in self.cold_said), self.cold_said)
+
+    def test_with_no_saved_sponsor_state_the_cold_side_builds_nothing(self):
+        os.environ.update(FAKE_SYNC_FIRST="1", FAKE_SYNC_MS="3000")
+        hot = oh.Hot(self.hot_link, self.hot_dir, dist=FAKE, echo=self.hot_said.append)
+        t = threading.Thread(target=lambda: hot.session(self.hot_link.wait_hello(20)), daemon=True)
+        t.start()
+        with self.assertRaises(ol.Aborted):
+            self.cold("SEND").transfer(RECIPIENT, "1000000")
+        t.join(30)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(any("first sync takes hours" in s for s in self.cold_said), self.cold_said)
+        self.assertFalse(any("Running cold-transfer" in s for s in self.cold_said), "the cold script ran")
+        self.assertIsNone(hot.sync.proc.poll(), "the first sync should keep running")
+        hot.sync.wait()
+
+    def test_hot_lines_wait_while_a_cold_script_has_the_terminal(self):
+        c = oc.Cold(self.cold_link, dist=FAKE, say=self.cold_said.append)
+        c.holding = []
+        c.on_event("sponsor", "synced")
+        self.assertEqual(self.cold_said, [])
+        self.assertEqual(c.holding, ["  hot sponsor: synced"])
+
+    def test_the_port_is_the_only_adapter_or_must_be_named(self):
+        import serial_test as st
+        self.assertEqual(st.choose_port("/dev/ttyX"), "/dev/ttyX")
+        self.assertEqual(st.choose_port(None, [("/dev/ttyUSB0", "FTDI")]), "/dev/ttyUSB0")
+        for found in ([], [("/dev/ttyUSB0", "a"), ("/dev/ttyUSB1", "b")]):
+            with self.assertRaises(SystemExit) as c:
+                st.choose_port(None, found)
+            self.assertIn("--port" if found else "Plug one in", str(c.exception))
+
+
+class ClockTest(unittest.TestCase):
+    def test_advice(self):
+        t = 1_800_000_000.0
+        self.assertTrue(oc.clock_advice(oh.clock_text(t + 1.5), now=t)[0].startswith("Clock: within 2 s"))
+        slow = "\n".join(oc.clock_advice(oh.clock_text(t + 205), now=t))
+        self.assertIn("3 min 25 s slow", slow)
+        self.assertIn('sudo date --utc --set="+205 seconds"', slow)
+        self.assertNotIn("WARNING", slow)
+        fast = "\n".join(oc.clock_advice(oh.clock_text(t - 4000), now=t))
+        self.assertIn("fast", fast)
+        self.assertIn('--set="-4000 seconds"', fast)
+        self.assertIn("WARNING", fast)
+        for bad in ("", "yesterday", "2026-13-45T99:99:99.000Z local x", "2026-12-07T14:31:05.123Z local $(reboot)"):
+            self.assertEqual(oc.clock_advice(bad, now=t), ["Clock: the hot side's time was unreadable; not compared."], bad)
 
 
 class SourceTest(unittest.TestCase):

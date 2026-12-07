@@ -39,7 +39,7 @@ import time
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from serial_test import BAUDS, configure, drain, open_port  # noqa: E402
+from serial_test import BAUDS, choose_port, configure, drain, open_port  # noqa: E402
 
 VERSION = "1"
 MAX_LINE = 600           # bytes in a line, newline included

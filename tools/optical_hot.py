@@ -10,13 +10,17 @@ session and answers it by running the hot scripts, the same ones the hot page ru
   redeem    as shielded for the feed, then hot-contract-feed; then as transfer
 
     read -rs SPONSOR_MNEMONIC; export SPONSOR_MNEMONIC          (for transfer; the scripts read it, this never does)
-    python3 tools/optical_hot.py /dev/ttyUSB0 [--baud 9600] [--dir .] [--confirm-submit] [--node node] [--dist dist]
+    python3 tools/optical_hot.py [--port /dev/ttyUSB0] [--baud 9600] [--dir .] [--confirm-submit] [--node node] [--dist dist]
 
 The cold side's typed word (SEND) is the consent; sponsor-submit's own "Type SUBMIT" question is answered here,
 after its checks have passed, unless --confirm-submit asks you instead. sponsor-submit still checks everything it
 always checks and refuses on a mismatch. Every session gets a folder of its own, <dir>/optical/<time>-<session>/, so
 nothing from one session is mistaken for another's; the sponsor's saved state stays in <dir> as before.
-Stop with Ctrl-C.
+
+For a goal that submits, sponsor-sync starts in the background as the session opens, so the sponsor catches up while
+the cold side proves; sponsor-submit waits for it to end (they share the state file). With no saved sponsor state (a
+first sync, hours) the session stops at once and the sync keeps running. The hot time goes to the cold side, which
+compares it with its own clock (OPTICAL-DESIGN.md, G4). Stop with Ctrl-C.
 """
 import argparse
 import codecs
@@ -51,8 +55,8 @@ class Step(Exception):
 class Runner:
     """One hot script, its output echoed here and its latest line sent to the cold side as progress."""
 
-    def __init__(self, link, argv, cwd, env, echo):
-        self.link, self.echo = link, echo
+    def __init__(self, link, argv, cwd, env, echo, code="hot", prefix="  | "):
+        self.link, self.echo, self.code, self.prefix = link, echo, code, prefix  # code None: no progress events
         self.text, self.lock = "", threading.Lock()
         self.proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, bufsize=0)
@@ -72,13 +76,13 @@ class Runner:
             pending += text
             *lines, pending = pending.split("\n")
             for line in lines:
-                self.echo("  | " + ol.printable(line))
+                self.echo(self.prefix + ol.printable(line))
             last = next((x for x in reversed(lines) if x.strip()), None)
-            if last and time.monotonic() - last_event > 5:
-                self.link.event("hot", last.strip()[:160])
+            if self.code and last and time.monotonic() - last_event > 5:
+                self.link.event(self.code, last.strip()[:160])
                 last_event = time.monotonic()
         if pending:
-            self.echo("  | " + ol.printable(pending))
+            self.echo(self.prefix + ol.printable(pending))
 
     def output(self):
         with self.lock:
@@ -116,6 +120,8 @@ class Hot:
         self.env = dict(os.environ)
         for name in ("COLD_PUBLIC_FILE", "SNAPSHOT_FILE", "COLD_TX_LIST", "npm_config_dry_run"):
             self.env.pop(name, None)
+        self.sync = None  # the background sponsor-sync, kept across sessions: one at a time
+        self.sync_started = None
 
     def script(self, name):
         p = os.path.join(self.dist, name + ".js")
@@ -123,9 +129,54 @@ class Hot:
             raise Step("%s is missing on the hot machine (npm run build)" % name)
         return p
 
-    def run(self, argv, extra_env=None, cwd=None):
+    def run(self, argv, extra_env=None, cwd=None, **kw):
         env = dict(self.env, **(extra_env or {}))
-        return Runner(self.link, [self.node] + argv, cwd or self.dir, env, self.echo)
+        return Runner(self.link, [self.node] + argv, cwd or self.dir, env, self.echo, **kw)
+
+    # -- the sponsor, ahead of the last step --
+
+    def sponsor_ahead(self, wait=120.0):
+        """Start sponsor-sync (unless one is still running) and see where it resumes from. No saved state means a
+        first sync, hours: stop the session now, before the cold side builds and proves, and let the sync run on."""
+        if self.sync is None or self.sync.proc.poll() is not None:
+            if self.sync is not None:
+                self.sync.wait()
+            self.echo("Starting sponsor-sync in the background (the sponsor catches up while the cold side works)...")
+            self.sync = self.run([self.script("sponsor-sync")], code=None, prefix="  sync | ")
+            self.sync_started = time.strftime("%H:%M")
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            out = self.sync.output()
+            if "No saved state" in out:
+                raise Step("the sponsor has no saved state: a first sync takes hours. It has been running on the hot machine "
+                           "since %s (sponsor-sync); start the goal again when it has finished" % self.sync_started)
+            if "Resuming from" in out:
+                self.link.event("sponsor", "syncing in the background (resumes from its saved state)")
+                return
+            if self.sync.proc.poll() is not None:
+                if self.sync.wait() != 0:
+                    raise Step("sponsor-sync failed: %s" % last_line(out))
+                return
+            time.sleep(0.2)
+        self.echo("sponsor-sync has not said yet where it resumes from; going on.")
+
+    def sponsor_done(self):
+        """Before sponsor-submit: let the background sync finish, so the two never share the state file."""
+        if self.sync is None:
+            return
+        if self.sync.proc.poll() is None:
+            self.echo("Waiting for the background sponsor-sync to finish...")
+            self.link.event("step", "waiting for the sponsor's sync to finish")
+        rc = self.sync.wait()
+        if rc == 0:
+            self.echo("sponsor-sync finished.")
+            self.link.event("sponsor", "synced (%s UTC)" % time.strftime("%H:%M:%S", time.gmtime()))
+        else:
+            self.echo("sponsor-sync ended with exit %s: %s. sponsor-submit syncs by itself." % (rc, last_line(self.sync.output())))
+        self.sync = None
+
+    def clock(self):
+        self.link.event("clock", clock_text())
 
     def session_folder(self):
         folder = os.path.join(self.dir, "optical", time.strftime("%Y%m%d-%H%M%S") + "-" + self.link.sid)
@@ -188,12 +239,14 @@ class Hot:
 
     def submit(self, folder):
         self.echo("Waiting for the cold side to build and sign (it asks for SEND there)...")
+        self.clock()  # again, just before the cold side builds: what it checks expiries against
         self.link.event("step", "waiting for tx.hex")
         _, data = self.link.receive({"tx"})
         of.check_content("tx", data)
         tx = os.path.join(folder, TX)
         of.write_whole(tx, data, False)
         self.echo("Received tx.hex: %d bytes, SHA-256 %s..." % (len(data), of.short_sha(data)))
+        self.sponsor_done()
         self.link.event("step", "sponsor-submit: sync, checks, fee, submit")
         r = self.run([self.script("sponsor-submit"), tx],
                      {"SNAPSHOT_FILE": os.path.join(folder, SNAPSHOT), "COLD_PUBLIC_FILE": os.path.join(folder, PUBLIC)})
@@ -221,8 +274,11 @@ class Hot:
         sid = self.link.sid  # the link forgets it once the session ends
         self.echo("Session %s: %s  (files in %s)" % (sid, goal, folder))
         try:
+            self.clock()
             if goal != "status" and not any(os.environ.get(n) for n in SPONSOR_SECRETS):
                 raise Step("SPONSOR_MNEMONIC is not set on the hot machine")
+            if goal != "status":
+                self.sponsor_ahead()
             if goal in ("status", "transfer", "wrap"):
                 self.take_public(folder)
                 self.watch(folder)
@@ -246,6 +302,14 @@ class Hot:
             self.link.end()
 
 
+def clock_text(now=None):
+    """This machine's time for the cold side: UTC to the millisecond, and local with its zone, e.g.
+    2026-12-07T14:31:05.123Z local 2026-12-07 06:31:05 PST."""
+    now = time.time() if now is None else now
+    return "%s.%03dZ local %s" % (time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)), int(now * 1000) % 1000,
+                                  time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(now)))
+
+
 def last_line(text):
     lines = [x.strip() for x in text.split("\n") if x.strip()]
     return ol.printable(lines[-1][:200]) if lines else "no output"
@@ -253,7 +317,7 @@ def last_line(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Hot side of the optical link: answers the cold machine's sessions.")
-    ap.add_argument("port")
+    ap.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
     ap.add_argument("--baud", type=int, default=9600)
     ap.add_argument("--dir", default=".", help="the hot working folder (the sponsor's saved state is here)")
     ap.add_argument("--confirm-submit", action="store_true", help="ask here before submitting (default: the cold side's SEND is the consent)")
@@ -264,6 +328,7 @@ def main(argv=None):
         raise SystemExit("--baud must be one of %s." % ", ".join(map(str, sorted(ol.BAUDS))))
     if not os.path.isdir(a.dir):
         raise SystemExit("No folder %s." % a.dir)
+    a.port = ol.choose_port(a.port)
     fd = ol.open_port(a.port, a.baud, True)
     link = ol.Link(fd, a.baud, "hot", goals=GOALS, log=lambda t: print("  link: " + t))
     hot = Hot(link, a.dir, a.node, a.dist, a.confirm_submit)

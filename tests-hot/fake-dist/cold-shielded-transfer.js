@@ -4,6 +4,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 
 const argv = process.argv.slice(2);
+if (argv.includes('--address')) {
+  console.log(`Network:          ${process.env.MIDNIGHT_NETWORK}`);
+  console.log(`Shielded address: mn_shield-addr_preprod1${'s'.repeat(50)}`);
+  process.exit(0);
+}
 const flag = (n) => argv[argv.indexOf(n) + 1];
 console.log(`ARGS ${JSON.stringify(argv)}`);
 const feed = JSON.parse(readFileSync(flag('--feed'), 'utf8'));

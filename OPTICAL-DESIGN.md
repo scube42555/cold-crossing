@@ -160,6 +160,7 @@ the cold side. Caps are starting values, to be set from real file sizes.
 | `contractfeed` | hot → cold | `cold-contract.feed.json` | 1 MiB |
 | `tx` | cold → hot | `tx.hex` | 1 MiB |
 | `receipt` | hot → cold | the submitted transaction's id and block (new, small JSON) | 4 KiB |
+| `recipient` | hot → cold | G5: one proposed recipient address (new, small JSON), only when the cold side asks | 1 KiB |
 
 When the `bridge` branch is merged: `bpending`, `bpayin` (hot → cold), `cunsigned` (hot → cold),
 `cwitness`, `bpayout` (cold → hot), with the kinds and checks the bridge already has.
@@ -197,8 +198,56 @@ about 3 minutes). Redeem: no public key; the zswap feed as G2, then the contract
 unless `--to`. The contract feed comes last, just before the cold side builds, because any wrap or
 redeem on chain makes it stale. `prover-keys/` and `wnight/` are the cold folder's, as by hand.
 
-**G4. Bridge** (after `bridge` is merged): mint, burn, payout and mark-paid as goals,
-with the relay's output as the hot answer and the Cardano witness or payout as the cold reply.
+**G4. Time and wallet checks** (all goals; decided 2026-12-07)
+- **Port:** `--port` is optional. With one USB serial adapter it is used and named (`Port: /dev/ttyUSB0 (FTDI ...)`);
+  with none or several the tool stops and lists them. The `pair` tests keep both ports as arguments.
+- **Wallet panel (cold):** with `COLD_MNEMONIC` set, before the hot side is contacted, `optical_cold.py` runs
+  `cold-export-public` in a fresh private folder and `cold-shielded-transfer --address` (the scripts read the phrase;
+  the helper still never does) and shows the network and both addresses. With no `cold-public.json` yet it says this
+  is the first time, shows what this wallet will use from now on, and saves the file only after **SHARE** (anything
+  else stops, nothing sent). With one, its address must be the phrase's, or the goal stops before anything is sent
+  (a mistyped phrase or the wrong folder). `status` without the phrase uses the file as it is.
+- **Sponsor ahead (hot):** for a goal that submits, the hot side starts `sponsor-sync` in the background as the
+  session opens, so the sponsor catches up while the cold side proves. If it reports no saved state (a first sync,
+  hours), the session stops at once, before the cold side builds anything, and the sync keeps running. Only one sync
+  runs at a time, across sessions; `sponsor-submit` waits for it to end, so the two never share the state file. Its
+  progress reaches the cold screen (`sponsor: ...`).
+- **Clock:** the hot side sends its time (UTC, and local with its zone) as an event when the session opens and again
+  before it waits for `tx.hex`. The cold side compares it with its own clock (the line takes under a second to cross
+  at 9600 baud, so 2 s is the noise level), says how far off it is, and above 2 s suggests
+  `sudo date --utc --set="+205 seconds"` (stays right however late it is typed) and the absolute form. **It never sets
+  the clock itself**: the time comes from the networked machine, which could lie; a wrong clock cannot move funds but
+  can make a transaction expire or a feed be refused. Above 5 minutes it warns; it does not stop. A lost event is
+  said ("no clock from the hot side this time"), not guessed. The cold scripts already print each `tx.hex`'s expiry.
+
+**G5. Address book** (cold; after G4)
+- One book, on the cold USB stick (Tails here keeps nothing in RAM across reboots): `address-book.enc` in the cold
+  working folder, or `--book`. **Encrypted and authenticated with a key derived from `COLD_MNEMONIC`** by a small cold
+  script (`cold-address-book`), so the hot machine, if the stick ever passes through it, can neither read it nor
+  add or change an entry: a changed book fails its check and is not used. One book per cold wallet.
+- Entries: a name, then addresses by chain and network, the date added and where from:
+  `{"savings": {"midnight-preprod": {"unshielded": ..., "shielded": ..., "dust": ...}, "cardano-preprod": {"address": ...}}}`.
+  Lookups are only ever within the goal's chain and network.
+- Adding: `optical_cold.py address-add <name> <address> --network <net>` (the prefix gives the chain and kind; Midnight
+  prefixes must agree with `--network`; Cardano `addr_test1` / `addr1` must agree with test or main, and only
+  `--network` tells Preprod from Preview), or `address-add <name> --network <net>` with `RECIPIENT_MNEMONIC` set: every
+  address that phrase gives (Midnight unshielded, shielded and DUST; Cardano account 0, address 0) shown together and
+  saved on a typed word. **`--network` is required: nothing is assumed**, now or when mainnet comes.
+- Recipient from the hot machine: `transfer --to-from-hot <amount>`; the hot side sends the address given with
+  `optical_hot.py --recipient`, or asks for it on the hot terminal at that moment. The cold side checks its form,
+  checksum and network, then: **known** shows its name and goes on; **new** says "NEW ADDRESS, proposed by the hot
+  machine. Compare all of it with the recipient's own wallet or the person who gave it, not with the hot screen" and
+  asks for a name to keep it (or `once`). The ends of an address are not enough: they are what an attacker matches.
+  The cold script's own summary before SEND is unchanged.
+
+**G6. Bridge and ADA** (phase L5, after `bridge` is merged): mint, burn, payout and mark-paid as goals,
+with the relay's output as the hot answer and the Cardano witness or payout as the cold reply; and `ada`, a plain
+Cardano transfer (`cardano-build` hot, `cardano-sign` cold with SIGN, `cardano-submit` hot). The wallet panel gains
+the rows these use: the cold Cardano address (`COLD_CARDANO_MNEMONIC`; `cardano-sign` needs an `--address` option),
+the operator's public values (`BRIDGE_OPERATOR_MNEMONIC`), and, from `bridge-config.json`, the 2-of-2 lock address
+and the fee wallet address (the fee wallet is the hot share: its key never comes to the cold side). Each public file
+the cold side makes (`bridge-operator.json`, like `cold-public.json`) is made, checked against its phrase and shared
+on SHARE the same way. One phrase for both chains is possible (set both variables) but means one leak loses both.
 
 ## 7. Software
 
@@ -206,9 +255,24 @@ with the relay's output as the hot answer and the Cardano witness or payout as t
 |---|---|---|
 | `tools/optical_link.py` | both | The link layer (section 4.1): framing, CRC, selective repeat, sessions. Python stdlib only, so it runs on Tails |
 | `tools/optical_file.py` | both | One file by command (phase L2): `get`/`put` (cold), `serve`/`take` (hot) |
-| `tools/optical_cold.py` | cold | `status` / `transfer <port> <recipient> <amount>`: starts the session, saves what arrives in `optical-sessions/<time>-<session>/`, runs the cold script there on the person's terminal (it asks for its word; Ctrl-C reaches it), sends only a fresh `tx.hex` from a run that ended well, shows the receipt. Checks the snapshot is this wallet's. Opens the port read-write (the link needs the return path) |
-| `tools/optical_hot.py` | hot | In a terminal: waits for sessions, one at a time; runs `hot-watch` and `sponsor-submit` in `optical/<time>-<session>/` with that session's files, echoes their output and sends its latest line to the cold side every 5 s; answers sponsor-submit's SUBMIT question itself unless `--confirm-submit`; sends a receipt (submitted with the id, failed with the reason, or cancelled). The hot page may get the same later |
+| `tools/optical_cold.py` | cold | `status` / `transfer <recipient> <amount>` / `shielded` / `wrap` / `redeem` (`--port` optional): the wallet panel and SHARE first (G4), then starts the session, saves what arrives in `optical-sessions/<time>-<session>/`, runs the cold script there on the person's terminal (it asks for its word; Ctrl-C reaches it), sends only a fresh `tx.hex` from a run that ended well, shows the receipt. Checks the snapshot is this wallet's. Opens the port read-write (the link needs the return path) |
+| `tools/optical_hot.py` | hot | In a terminal: waits for sessions, one at a time; runs `hot-watch` and `sponsor-submit` in `optical/<time>-<session>/` with that session's files, echoes their output and sends its latest line to the cold side every 5 s; answers sponsor-submit's SUBMIT question itself unless `--confirm-submit`; sends a receipt (submitted with the id, failed with the reason, or cancelled); runs `sponsor-sync` in the background from the session's start and sends its clock (G4). The hot page may get the same later |
 | the cold scripts | cold | **Unchanged.** Their existing prompts are the consent (decision of 2026-12-06), so the cold bundle and its tested pages stay as they are |
+
+**Lean cold bundle.** The QR route's parts are not used by the optical goals: `pylibs/` (OpenCV and NumPy for
+`qr_scan.py`, 272 MB with native libraries), the HTML pages in `dist/` (46 MB), `qr_scan.py` and `hot_server.py`.
+An `--optical` option of the bundle script leaves them out: about 320 MB less, no native OpenCV on the cold
+machine, and `dist/` down to about 1 MB. The full bundle stays the default until the light link has proven itself
+on Tails; by hand with a stick still works without QR.
+
+**Bundle updates (phase L6).** Possible over the link as a delta (`dist/` and `tools/`, about a minute or two at
+115200 baud in the lean bundle; the full bundle, 267 MB, would take hours). The risk is not the transport: a bundle
+built on a compromised hot machine is bad whether it travels by stick or by light, and it runs where the cold phrase
+is. What defends is an **independent build**: the same commit built reproducibly elsewhere (CI or a second machine)
+gives a manifest (SHA-256 of each file); its hash is read on a third device. Over the link the update lands in a
+staging folder, is never run, the cold side shows the manifest hash, and only a typed INSTALL after comparing puts it
+in place, keeping the previous one. An exception to rule 3, as a separate command, never part of a goal. The manifest
+comes first: it protects the stick route too.
 
 Tests: the link layer over a pair of pseudo-terminals with lost, damaged and repeated lines
 injected (as in `serial_test.py selftest`); each goal with stand-in scripts (as `tests-hot/fake-dist`
@@ -232,5 +296,6 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L1 | `optical_link.py`: link layer and sessions, tested over pseudo-terminals | built: recovers 200 KB with 10 % lost / 5 % damaged / 5 % repeated, and 100 KB at 40 % lost / 10 % damaged; H2 (`optical_link.py pair`) waits for parts |
 | L2 | File transfer by command, both directions: `optical_file.py` `get` / `put` on the cold side, `serve` / `take` on the hot side | built: content checked (hex, JSON object, feed kind), output named on the command line only, written whole, never over a file without `--force`; tested over pseudo-terminals; waits for parts |
 | L3 | Consent in the cold scripts | **folded into L4** (2026-12-06): every cold script already asks for its word before signing; nothing to add |
-| L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
-| L5 | Bridge goals (G4), after the `bridge` merge | one lock-to-mint round trip over light |
+| L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts; G0 run by wire (2026-12-06). G4 (time and wallet checks) built 2026-12-07, tested over pseudo-terminals with stand-ins; the wallet panel also run offline with the real scripts and a throwaway key (11.7 s on the hot laptop). Next: G5 (address book). Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
+| L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light |
+| L6 | Bundle: the lean `--optical` bundle; a reproducible build and its manifest; then updates over the link with staging and INSTALL | the manifest hash of a CI build matches a local build of the same commit |

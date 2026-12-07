@@ -5,16 +5,16 @@ Python standard library only, so it runs on Tails as it is. The cold side starts
 command says which side you are, and the kind says which way the file goes:
 
   on the COLD machine                                        on the HOT machine (start it first)
-  get <port> <kind> <out>    fetch a file the hot side offers   serve <port> <kind> <file>
-  put <port> <kind> <file>   send a file to the hot side        take  <port> <kind> <out>
+  get [--port <p>] <kind> <out>    fetch a file the hot side offers   serve [--port <p>] <kind> <file>
+  put [--port <p>] <kind> <file>   send a file to the hot side        take  [--port <p>] <kind> <out>
 
   hot to cold:  snapshot, zswapfeed, contractfeed, receipt
   cold to hot:  pubkey, tx
 
-    python3 tools/optical_file.py serve /dev/ttyUSB0 snapshot cold-unshielded.snapshot.json     (hot)
-    python3 tools/optical_file.py get   /dev/ttyUSB0 snapshot cold-unshielded.snapshot.json     (cold)
-    python3 tools/optical_file.py take  /dev/ttyUSB0 tx tx.hex                                  (hot)
-    python3 tools/optical_file.py put   /dev/ttyUSB0 tx tx.hex                                  (cold)
+    python3 tools/optical_file.py serve --port /dev/ttyUSB0 snapshot cold-unshielded.snapshot.json     (hot)
+    python3 tools/optical_file.py get   --port /dev/ttyUSB0 snapshot cold-unshielded.snapshot.json     (cold)
+    python3 tools/optical_file.py take  --port /dev/ttyUSB0 tx tx.hex                                  (hot)
+    python3 tools/optical_file.py put   --port /dev/ttyUSB0 tx tx.hex                                  (cold)
     options: --baud 9600 (both sides the same), --force (replace an existing output file)
     python3 tools/optical_file.py selftest       all four over pseudo-terminals, with lines lost and damaged
 
@@ -208,7 +208,7 @@ def run(a):
             check_output(a.file, a.force)
     except FileError as e:
         raise SystemExit("Refused: %s." % e)
-    fd = ol.open_port(a.port, a.baud, True)
+    fd = ol.open_port(ol.choose_port(a.port), a.baud, True)
     link = ol.Link(fd, a.baud, role, goals=goals, log=lambda t: print("  link: " + t),
                    on_event=lambda c, t: print("  %s: %s" % (c, t)))
     try:
@@ -326,7 +326,7 @@ def main(argv=None):
     for name, what in (("get", "cold: fetch a file the hot side serves"), ("put", "cold: send a file to the hot side"),
                        ("serve", "hot: offer a file to the cold side"), ("take", "hot: accept a file from the cold side")):
         p = sub.add_parser(name, help=what)
-        p.add_argument("port")
+        p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
         p.add_argument("kind")
         p.add_argument("file")
         p.add_argument("--baud", type=int, default=9600)

@@ -300,11 +300,13 @@ def run_link(tx_fd, rx_fd, baud, seconds, size, mangle=None, out=None, count=Non
     return stats.report(baud, sent, out)
 
 
-def cmd_list(_args):
-    ports = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"))
-    if not ports:
-        print("No USB serial adapters found (/dev/ttyUSB*, /dev/ttyACM*). Plug one in; `dmesg | tail` shows what the kernel saw.")
-    for p in ports:
+CHIPS = {"0403": "FTDI", "1a86": "WCH (CH340/CH341)", "10c4": "Silicon Labs (CP210x)", "067b": "Prolific (PL2303)"}
+
+
+def adapters():
+    """The USB serial adapters plugged in: [(port, description)], from /sys (nothing is opened)."""
+    found = []
+    for p in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")):
         dev = os.path.realpath("/sys/class/tty/%s/device" % os.path.basename(p))
         info = {}
         d = dev
@@ -316,9 +318,33 @@ def cmd_list(_args):
                     info[k] = f.read().strip()
             except OSError:
                 pass
-        chip = {"0403": "FTDI", "1a86": "WCH (CH340/CH341)", "10c4": "Silicon Labs (CP210x)", "067b": "Prolific (PL2303)"}.get(info.get("idVendor", ""), "unknown vendor")
-        print("%-14s %s:%s  %s  %s %s %s" % (p, info.get("idVendor", "?"), info.get("idProduct", "?"), chip,
-                                             info.get("manufacturer", ""), info.get("product", ""), ("serial " + info["serial"]) if "serial" in info else ""))
+        chip = CHIPS.get(info.get("idVendor", ""), "unknown vendor")
+        found.append((p, " ".join(x for x in ("%s:%s " % (info.get("idVendor", "?"), info.get("idProduct", "?")), chip, info.get("manufacturer", ""),
+                                                info.get("product", ""), ("serial " + info["serial"]) if "serial" in info else "") if x)))
+    return found
+
+
+def choose_port(port, found=None):
+    """The port named, or the only adapter plugged in. With none or several, stop and say which there are: guessing
+    among several could open the other side's adapter."""
+    if port:
+        return port
+    found = adapters() if found is None else found
+    if len(found) == 1:
+        print("Port: %s (%s)" % found[0])
+        return found[0][0]
+    if not found:
+        raise SystemExit("No USB serial adapter found (/dev/ttyUSB*, /dev/ttyACM*). Plug one in; `dmesg | tail` shows what the kernel saw.")
+    raise SystemExit("%d USB serial adapters are plugged in; say which with --port:\n%s"
+                     % (len(found), "\n".join("  %-14s %s" % f for f in found)))
+
+
+def cmd_list(_args):
+    found = adapters()
+    if not found:
+        print("No USB serial adapters found (/dev/ttyUSB*, /dev/ttyACM*). Plug one in; `dmesg | tail` shows what the kernel saw.")
+    for p, desc in found:
+        print("%-14s %s" % (p, desc))
     if modemmanager_running():
         print("\nModemManager is running: it may probe new serial adapters with AT commands. Stop it during tests "
               "(`sudo systemctl stop ModemManager`) or tell it to ignore the adapter with a udev rule (ENV{ID_MM_DEVICE_IGNORE}=\"1\").")
