@@ -295,7 +295,10 @@ export type CheckedTransfer = {
  * Everything the cold side checks before it signs `u` as `signer` (module header). Throws with the reason when anything is
  * off. `now` is this machine's clock, used only to warn about an expiry already past.
  */
-export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccount, now: Date = new Date()): CheckedTransfer => {
+/** What the person asked for, when the cold side started the transfer itself (the optical `ada` goal). */
+export type ExpectedPayment = { to: string; lovelace: bigint };
+
+export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccount, now: Date = new Date(), expect?: ExpectedPayment): CheckedTransfer => {
   const fail = (why: string): never => {
     throw new Error(`Not signing: ${why}`);
   };
@@ -343,6 +346,7 @@ export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccou
   lines.push(`Spends:   ${u.inputs.length} coin(s), ${amountText(spent)}  (as the hot machine read them; see the note below)`);
   const outs = body.outputs();
   const sent: Totals = new Map();
+  const paid: { to: string; t: Totals }[] = []; // the outputs that are not change
   for (let i = 0; i < outs.len(); i++) {
     const o = outs.get(i);
     const addr = o.address();
@@ -352,7 +356,23 @@ export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccou
     for (const [unit, q] of t) add(sent, unit, q);
     const bech = addr.to_bech32('addr_test');
     const own = paymentKeyHashOf(csl, bech) === signer.paymentKeyHashHex;
+    if (!own) paid.push({ to: bech, t });
     lines.push(`${own ? 'Change:  ' : 'To:      '} ${bech}  ${amountText(t)}${own ? '  (back to this wallet)' : ''}`);
+  }
+  if (expect) {
+    // Exactly one payment, to the address asked for, of the amount asked for, in ADA alone.
+    let want: string;
+    try {
+      want = csl.Address.from_bech32(expect.to).to_bech32('addr_test');
+    } catch {
+      return fail('the address asked for is not a Cardano address.');
+    }
+    if (paid.length !== 1) fail(`it pays ${paid.length} outputs other than change; one was asked for.`);
+    if (paid[0]!.to !== want) fail(`it pays ${paid[0]!.to}, not the address asked for, ${want}.`);
+    const got = paid[0]!.t;
+    if (got.size !== 1 || got.get('lovelace') !== expect.lovelace) {
+      fail(`it pays ${amountText(got)}, not the ${ada(expect.lovelace)} asked for.`);
+    }
   }
   const fee = BigInt(body.fee().to_str());
   if (fee > MAX_FEE_LOVELACE) fail(`its fee is ${ada(fee)}, over the ${ada(MAX_FEE_LOVELACE)} this signs.`);

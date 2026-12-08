@@ -133,3 +133,17 @@ test('token names: plain text, CIP-68 (tUSDM on Cardano preprod), and the rest a
   assert.equal(assetNameText('00ff10'), '00ff10');
   assert.equal(assetNameText('0014df10ff'), '0014df10ff', 'a CIP-68 label with an unprintable rest stays hex');
 });
+
+test('an expected payment (the optical ada goal): only that one, in ADA, is signed', () => {
+  const me = account();
+  const you = account();
+  const other = account();
+  const u = buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 30_000_000n, 500n)], from: me.address, to: you.address, lovelace: 5_000_000n, ttlSlot: ttl() });
+  checkTransfer(CSL, u, me, new Date(), { to: you.address, lovelace: 5_000_000n });
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: other.address, lovelace: 5_000_000n }), /not the address asked for/);
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: you.address, lovelace: 5_000_001n }), /not the 5\.000001 ADA asked for/);
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: 'addr_test1xyz', lovelace: 5_000_000n }), /not a Cardano address/);
+  // Paying only change back to itself is not the payment asked for.
+  const self = buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 30_000_000n)], from: me.address, to: me.address, lovelace: 5_000_000n, ttlSlot: ttl() });
+  assert.throws(() => checkTransfer(CSL, self, me, new Date(), { to: you.address, lovelace: 5_000_000n }), /0 outputs other than change/);
+});

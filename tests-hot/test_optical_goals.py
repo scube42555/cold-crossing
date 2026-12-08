@@ -28,6 +28,8 @@ OTHER = ad.encode("mn_addr_preprod", bytes(range(1, 33)))
 SHIELDED_TO = ad.encode("mn_shield-addr_preprod", bytes(range(64)))
 DUST_TO = ad.encode("mn_dust_preprod", bytes(range(9)))
 CARDANO_TO = ad.encode("addr_test", bytes([0x60]) + bytes(range(28)), ad.BECH32)
+CARDANO_ME = ad.encode("addr_test", bytes([0x60]) + bytes(range(5, 33)), ad.BECH32)
+CARDANO_OTHER = ad.encode("addr_test", bytes([0x60]) + bytes(range(9, 37)), ad.BECH32)
 
 
 def snapshot(address=ADDRESS, network="preprod"):
@@ -35,7 +37,9 @@ def snapshot(address=ADDRESS, network="preprod"):
     return {"networkId": network, "publicKey": {"address": address}, "state": {"availableUtxos": [coin], "pendingUtxos": []}}
 
 
-class GoalTest(unittest.TestCase):
+class GoalBase(unittest.TestCase):
+    """Two linked helpers over a relay; the goals' tests subclass it (each test class runs only its own tests)."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.hot_dir = os.path.join(self.tmp.name, "hot")
@@ -117,11 +121,17 @@ class GoalTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.cold_dir, "optical-sessions")))
         return str(c.exception)
 
+    def listed(self):
+        with open(os.path.join(self.hot_dir, "cold-shielded-txs.txt"), "w") as f:
+            f.write("# a payment to the cold shielded address\n" + "12" * 32 + "\n")
+
     def sessions(self, where):
         root = os.path.join(where, "optical" if where == self.hot_dir else "optical-sessions")
         (only,) = os.listdir(root)
         return os.path.join(root, only)
 
+
+class GoalTest(GoalBase):
     def test_status_brings_the_snapshot_and_shows_the_balance(self):
         folder = self.run_both(lambda: self.cold().status())
         self.assertEqual(json.loads(slurp(os.path.join(folder, oc.SNAPSHOT))), snapshot())
@@ -167,10 +177,6 @@ class GoalTest(unittest.TestCase):
         with self.assertRaises(ol.Aborted):
             self.run_both(lambda: self.cold().status())
         self.assertTrue(any("network" in s for s in self.hot_said), self.hot_said)
-
-    def listed(self):
-        with open(os.path.join(self.hot_dir, "cold-shielded-txs.txt"), "w") as f:
-            f.write("# a payment to the cold shielded address\n" + "12" * 32 + "\n")
 
     def test_a_shielded_transfer_goes_through(self):
         self.listed()
@@ -240,7 +246,7 @@ class GoalTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.hot_dir, "fake-submitted")))
 
 
-class G4Test(GoalTest):
+class G4Test(GoalBase):
     """Time and wallet checks (OPTICAL-DESIGN.md, G4). A clean relay: progress events are not resent, so on a lossy
     line one may be missed (the goals do not depend on them; these tests look at them)."""
 
@@ -320,7 +326,7 @@ class G4Test(GoalTest):
             self.assertIn("--port" if found else "Plug one in", str(c.exception))
 
 
-class G5Test(GoalTest):
+class G5Test(GoalBase):
     """The address book and the recipient from the hot side (OPTICAL-DESIGN.md, G5), with the stand-in
     cold-address-book (the real one's sealing is tested in tests/addressbook.test.ts). A clean relay, as G4's."""
 
@@ -501,6 +507,85 @@ class G5Test(GoalTest):
         self.assertIn("bad-recipient", heard.get("abort", ""))
 
 
+class G6AdaTest(GoalBase):
+    """The ada goal (OPTICAL-DESIGN.md, G6): a Cardano preprod transfer the cold side asks for, built hot, signed cold
+    with SIGN, submitted hot. Stand-ins for cardano-build, cardano-sign and cardano-submit. A clean relay."""
+
+    def setUp(self):
+        super().setUp()
+        self.relay.loss = self.relay.damage = self.relay.dup = 0.0
+        self.log = os.path.join(self.tmp.name, "sign.log")
+        os.environ.update(COLD_CARDANO_MNEMONIC="cardano-marker-77", FAKE_CARDANO_ADDRESS=CARDANO_ME,  # allow-secret
+                          FAKE_SIGN_LOG=self.log)
+
+    def submitted(self):
+        return os.path.exists(os.path.join(self.hot_dir, "optical")) and os.path.exists(
+            os.path.join(self.sessions(self.hot_dir), "fake-cardano-submitted"))
+
+    def test_an_ada_transfer_goes_through_with_share_and_sign(self):
+        receipt = self.run_both(lambda: self.cold("SHARE\nSIGN").ada(CARDANO_TO, "2.5"))
+        self.assertEqual(receipt["result"], "submitted", receipt)
+        self.assertEqual(receipt["tx"], "cd" * 32)
+        self.assertTrue(self.submitted())
+        self.assertEqual(json.loads(slurp("cold-cardano.json"))["address"], CARDANO_ME)
+        hot_session, cold_session = self.sessions(self.hot_dir), self.sessions(self.cold_dir)
+        self.assertEqual(slurp(os.path.join(hot_session, oh.WITNESS)), slurp(os.path.join(cold_session, oc.WITNESS)))
+        self.assertTrue(any('"--from", "%s", "--to", "%s", "--ada", "2.5"' % (CARDANO_ME, CARDANO_TO) in s.replace(",\"", ", \"")
+                            or ('"--ada","2.5"' in s and CARDANO_TO in s) for s in self.hot_said), self.hot_said)
+        self.assertTrue(any("cold side's SIGN is the consent" in s for s in self.hot_said), self.hot_said)
+        self.assertTrue(any(s.startswith("SUBMITTED: transaction " + "cd" * 32) for s in self.cold_said), self.cold_said)
+        # cardano-sign got the Cardano phrase and not the Midnight one; no sponsor was needed.
+        self.assertEqual(slurp(self.log).decode().split("\n")[:2], ["cardano=yes cold=no recipient=no"] * 2)
+        self.assertFalse(any("sponsor" in s.lower() for s in self.hot_said), self.hot_said)
+        for said in (self.hot_said, self.cold_said):
+            self.assertFalse(any("marker-77" in s for s in said), "a secret was printed")
+
+    def test_without_sign_nothing_is_submitted(self):
+        with self.assertRaises(oc.Stop):
+            self.run_both(lambda: self.cold("SHARE\nno").ada(CARDANO_TO, "2"))
+        self.assertFalse(self.submitted())
+        self.assertFalse(os.path.exists(os.path.join(self.sessions(self.hot_dir), oh.WITNESS)))
+
+    def test_a_hot_side_that_builds_another_payment_is_refused(self):
+        os.environ["FAKE_CARDANO_TO"] = CARDANO_OTHER
+        with self.assertRaises(oc.Stop):
+            self.run_both(lambda: self.cold("SHARE\nSIGN").ada(CARDANO_TO, "2"))
+        self.assertFalse(self.submitted())
+
+    def test_a_cardano_address_of_another_wallet_stops_before_the_hot_side(self):
+        with open("cold-cardano.json", "w") as f:
+            json.dump({"kind": "cardano-public", "network": "preprod", "address": CARDANO_OTHER}, f)
+        self.assertIn("is for %s" % CARDANO_OTHER, self.no_hot(lambda: self.cold("SIGN").ada(CARDANO_TO, "2")))
+
+    def test_without_share_nothing_is_saved_or_sent(self):
+        self.no_hot(lambda: self.cold("no").ada(CARDANO_TO, "2"))
+        self.assertFalse(os.path.exists("cold-cardano.json"))
+
+    def test_bad_requests_stop_before_the_hot_side(self):
+        del os.environ["COLD_CARDANO_MNEMONIC"]
+        self.assertIn("COLD_CARDANO_MNEMONIC is not set", self.no_hot(lambda: self.cold().ada(CARDANO_TO, "2")))
+        os.environ["COLD_CARDANO_MNEMONIC"] = "cardano-marker-77"  # allow-secret
+        for amount in ("0.5", "1.1234567", "abc", "-3"):
+            self.assertIn("in ADA", self.no_hot(lambda: self.cold().ada(CARDANO_TO, amount)))
+        self.assertIn("Midnight address", self.no_hot(lambda: self.cold("SHARE").ada(RECIPIENT, "2")))
+        mainnet = ad.encode("addr", bytes([0x61]) + bytes(range(28)), ad.BECH32)
+        self.assertIn("mainnet", self.no_hot(lambda: self.cold("SHARE").ada(mainnet, "2")))
+        self.assertIn("own address", self.no_hot(lambda: self.cold("SHARE").ada(CARDANO_ME, "2")))
+
+    def test_a_name_in_the_book_is_a_recipient(self):
+        oc.Cold(None, dist=FAKE, stdin=self.answer("ADD"), say=self.cold_said.append).address_add("carol", CARDANO_TO, "preprod")
+        receipt = self.run_both(lambda: self.cold("SHARE\nSIGN").ada("carol", "3"))
+        self.assertEqual(receipt["result"], "submitted")
+        self.assertIn("Recipient: carol, from the address book: %s" % CARDANO_TO, self.cold_said)
+
+    def test_the_midnight_scripts_never_get_the_cardano_phrase(self):
+        c = oc.Cold(None, dist=FAKE)
+        self.assertNotIn("COLD_CARDANO_MNEMONIC", c.cold_env())
+        self.assertIn("COLD_MNEMONIC", c.cold_env())
+        self.assertNotIn("COLD_MNEMONIC", c.cardano_env())
+        self.assertIn("COLD_CARDANO_MNEMONIC", c.cardano_env())
+
+
 class AddressTest(unittest.TestCase):
     def test_kinds_networks_and_checksums(self):
         self.assertEqual(ad.classify(RECIPIENT).place, "midnight-preprod")
@@ -549,7 +634,7 @@ class SourceTest(unittest.TestCase):
             code = "\n".join(line for line in src.split("\n") if not line.lstrip().startswith(("#", "read -rs")))
             uses = re.findall(r"[A-Z]+_(?:MNEMONIC|SEED|PASSPHRASE)", code.split('"""', 2)[2])
             allowed = {"COLD_MNEMONIC", "COLD_SEED", "COLD_PASSPHRASE", "SPONSOR_MNEMONIC", "SPONSOR_SEED",
-                       "RECIPIENT_MNEMONIC", "RECIPIENT_SEED", "RECIPIENT_PASSPHRASE"}
+                       "RECIPIENT_MNEMONIC", "RECIPIENT_SEED", "RECIPIENT_PASSPHRASE", "CARDANO_MNEMONIC"}
             self.assertTrue(set(uses) <= allowed, (name, uses))
             for line in code.split("\n"):
                 if re.search(r"_(MNEMONIC|SEED|PASSPHRASE)", line) and "SECRETS = (" not in line and '"""' not in line:

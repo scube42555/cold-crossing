@@ -38,7 +38,8 @@ import optical_link as ol  # noqa: E402
 
 HOT_TO_COLD = {"snapshot", "zswapfeed", "contractfeed", "receipt"}
 COLD_TO_HOT = {"pubkey", "tx"}
-FEED_KINDS = {"zswapfeed": "midnight-zswap-feed", "contractfeed": "wnight-contract-feed"}  # the files' own "kind"
+FEED_KINDS = {"zswapfeed": "midnight-zswap-feed", "contractfeed": "wnight-contract-feed",  # the files' own "kind"
+              "cardanoreq": "cardano-request", "cunsigned": "cardano-unsigned", "cwitness": "cardano-witness"}
 
 
 class FileError(Exception):
@@ -61,6 +62,11 @@ def check_content(kind, data):
         raise FileError('a %s file must have "kind": "%s"' % (kind, FEED_KINDS[kind]))
     if kind == "recipient" and not (isinstance(value.get("address"), str) and value.get("kind") in ("unshielded", "shielded")):
         raise FileError('a recipient must be {"kind": "unshielded" or "shielded", "address": "..."}')
+    if kind == "cardanoreq" and not (all(isinstance(value.get(k), str) for k in ("from", "to", "ada"))
+                                     and re.fullmatch(r"\d{1,12}(\.\d{1,6})?", value["ada"])):
+        raise FileError('a cardanoreq must be {"kind": "cardano-request", "from", "to", "ada": "<amount>"}')
+    if kind in ("cunsigned", "cwitness") and value.get("network") != "preprod":
+        raise FileError("a %s file must be for Cardano preprod" % kind)
 
 
 def slurp(path):

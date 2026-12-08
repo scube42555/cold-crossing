@@ -161,6 +161,9 @@ the cold side. Caps are starting values, to be set from real file sizes.
 | `tx` | cold → hot | `tx.hex` | 1 MiB |
 | `receipt` | hot → cold | the submitted transaction's id and block (new, small JSON) | 4 KiB |
 | `recipient` | hot → cold | G5: one proposed recipient address (new, small JSON), only when the cold side asks | 1 KiB |
+| `cardanoreq` | cold → hot | G6 `ada`: the payment asked for, `{"kind": "cardano-request", "from", "to", "ada"}` (new) | 2 KiB |
+| `cunsigned` | hot → cold | G6: `cardano-unsigned.json` (cardano-build) | 256 KiB |
+| `cwitness` | cold → hot | G6: `cardano-witness.json` (cardano-sign): one signature, public | 4 KiB |
 
 When the `bridge` branch is merged: `bpending`, `bpayin` (hot → cold), `cunsigned` (hot → cold),
 `cwitness`, `bpayout` (cold → hot), with the kinds and checks the bridge already has.
@@ -269,6 +272,17 @@ the operator's public values (`BRIDGE_OPERATOR_MNEMONIC`), and, from `bridge-con
 and the fee wallet address (the fee wallet is the hot share: its key never comes to the cold side). Each public file
 the cold side makes (`bridge-operator.json`, like `cold-public.json`) is made, checked against its phrase and shared
 on SHARE the same way. One phrase for both chains is possible (set both variables) but means one leak loses both.
+  **As built so far (2026-12-07): `ada`**, after `bridge` was merged into `optical`. `optical_cold.py ada <recipient>
+  <amount>`: `cardano-sign --address` gives the address of `COLD_CARDANO_MNEMONIC`, kept in `cold-cardano.json` (saved on
+  SHARE the first time, checked against the phrase after); the recipient is an `addr_test1…` address or a name with a
+  `cardano-preprod` address in the book. Unlike the Midnight goals the hot side has to be told the payment, since it
+  builds the transfer: `cardanoreq` carries from, to and amount. The cold side then runs `cardano-sign … --expect-to
+  <to> --expect-ada <amount>`, new options with which it refuses anything but exactly that one payment, in ADA, besides
+  change (on top of its existing checks), so a hot machine that builds another payment gets no signature. Only the
+  signature crosses back; `cardano-submit` answers its own SUBMIT as `sponsor-submit` does (`--confirm-submit` asks).
+  No sponsor and no Midnight network are involved. Each cold script now gets only its own phrase: `cardano-sign` gets
+  `COLD_CARDANO_MNEMONIC` without `COLD_MNEMONIC`, and the Midnight scripts get the reverse. **Next:** the bridge goals
+  (mint, burn, payout, mark-paid), the operator's panel row, and the Cardano address of a recipient phrase.
 
 ## 7. Software
 
@@ -318,5 +332,5 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L2 | File transfer by command, both directions: `optical_file.py` `get` / `put` on the cold side, `serve` / `take` on the hot side | built: content checked (hex, JSON object, feed kind), output named on the command line only, written whole, never over a file without `--force`; tested over pseudo-terminals; waits for parts |
 | L3 | Consent in the cold scripts | **folded into L4** (2026-12-06): every cold script already asks for its word before signing; nothing to add |
 | L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts; G0 run by wire (2026-12-06). G4 (time and wallet checks) built 2026-12-07, tested over pseudo-terminals with stand-ins; the wallet panel also run offline with the real scripts and a throwaway key (11.7 s on the hot laptop). G5 (address book, recipient from the hot side) built 2026-12-07, tested over pseudo-terminals with stand-ins; the sealing tested in Node, and `derive` checked offline against `cold-export-public` and `cold-shielded-transfer --address` with a throwaway phrase. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
-| L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light |
+| L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light. `bridge` merged and `ada` built 2026-12-07, tested over pseudo-terminals with stand-ins; `cardano-sign --address` and `--expect-*` checked offline with a throwaway phrase |
 | L6 | Bundle: the lean `--optical` bundle; a reproducible build and its manifest; then updates over the link with staging and INSTALL | the manifest hash of a CI build matches a local build of the same commit |

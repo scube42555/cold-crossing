@@ -8,6 +8,8 @@ session and answers it by running the hot scripts, the same ones the hot page ru
             adds the spend to that list, so the next feed has the change)
   wrap      as status, then hot-contract-feed (the pinned wnight contract) and send it; then as transfer
   redeem    as shielded for the feed, then hot-contract-feed; then as transfer
+  ada       G6, Cardano preprod: receive the payment asked for; cardano-build; send the unsigned transfer; receive
+            the signature; cardano-submit (its SUBMIT answered as sponsor-submit's); send a receipt. No sponsor
   with the cold side's --to-from-hot (transfer, shielded, redeem): first the recipient, from --recipient when it is
             of the kind asked for, or asked on this terminal; the cold side checks it and has the person compare a new
             one with the recipient's own wallet (OPTICAL-DESIGN.md, G5)
@@ -43,9 +45,13 @@ import optical_link as ol  # noqa: E402
 
 REPO = os.path.dirname(HERE)
 ASK = "-to-from-hot"  # the cold side asks this side for the recipient (G5)
-BASE_GOALS = {"status", "transfer", "shielded", "wrap", "redeem"}
+BASE_GOALS = {"status", "transfer", "shielded", "wrap", "redeem", "ada"}
+SPONSORED = {"transfer", "shielded", "wrap", "redeem"}  # the goals sponsor-submit ends
 GOALS = BASE_GOALS | {g + ASK for g in ("transfer", "shielded", "redeem")}
 PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question (as hot_server.py)
+CARDANO_PROMPT = "Type SUBMIT:"  # the end of cardano-submit's
+CARDANO_SUBMITTED = re.compile(r"Submitted ([0-9a-f]{64})\.")
+UNSIGNED, WITNESS = "cardano-unsigned.json", "cardano-witness.json"
 SUBMITTED = re.compile(r"Submitted transaction ([0-9a-f]{64})")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 PUBLIC, SNAPSHOT, TX, FEED = "cold-public.json", "cold-unshielded.snapshot.json", "tx.hex", "cold-zswap.feed.json"
@@ -94,9 +100,9 @@ class Runner:
         with self.lock:
             return self.text
 
-    def at_prompt(self):
+    def at_prompt(self, prompt=PROMPT):
         with self.lock:
-            return self.text[-300:].rstrip().endswith(PROMPT)
+            return self.text[-300:].rstrip().endswith(prompt)
 
     def answer(self, line):
         self.proc.stdin.write(line.encode())
@@ -281,17 +287,7 @@ class Hot:
         self.link.event("step", "sponsor-submit: sync, checks, fee, submit")
         r = self.run([self.script("sponsor-submit"), tx],
                      {"SNAPSHOT_FILE": os.path.join(folder, SNAPSHOT), "COLD_PUBLIC_FILE": os.path.join(folder, PUBLIC)})
-        answered = False
-        while r.proc.poll() is None:
-            if not answered and r.at_prompt():
-                answered = True
-                if self.confirm_submit:
-                    word = self.ask("Type SUBMIT to submit (anything else cancels): ").strip()
-                else:
-                    word = "SUBMIT"
-                    self.echo("  (answered SUBMIT: the cold side's SEND is the consent; --confirm-submit asks here)")
-                r.answer(("SUBMIT" if word == "SUBMIT" else "") + "\n")
-            time.sleep(0.2)
+        answered = self.answer_submit(r, PROMPT, "SEND")
         rc = r.wait()
         m = SUBMITTED.search(r.output())
         if rc == 0 and m:
@@ -299,6 +295,68 @@ class Hot:
         if answered and self.confirm_submit and "Cancelled" in r.output():
             return {"result": "cancelled", "reason": "not confirmed on the hot machine"}
         return {"result": "failed", "reason": last_line(r.output())}
+
+    def answer_submit(self, r, prompt, word):
+        """A submit script's SUBMIT question: answered here (the cold side's typed word is the consent), or asked on
+        this terminal with --confirm-submit. True once it was answered."""
+        answered = False
+        while r.proc.poll() is None:
+            if not answered and r.at_prompt(prompt):
+                answered = True
+                if self.confirm_submit:
+                    typed = self.ask("Type SUBMIT to submit (anything else cancels): ").strip()
+                else:
+                    typed = "SUBMIT"
+                    self.echo("  (answered SUBMIT: the cold side's %s is the consent; --confirm-submit asks here)" % word)
+                r.answer(("SUBMIT" if typed == "SUBMIT" else "") + "\n")
+            time.sleep(0.2)
+        return answered
+
+    def ada(self, folder):
+        """G6: the cold side asks for an ADA payment; cardano-build makes it, the cold side signs it, cardano-submit
+        puts the signature on and submits it."""
+        self.link.event("step", "waiting for the payment asked for")
+        _, data = self.link.receive({"cardanoreq"})
+        of.check_content("cardanoreq", data)
+        req = json.loads(data)
+        for which in ("from", "to"):
+            try:
+                addr = ad.classify(req[which])
+                if addr.chain != "cardano" or addr.network == "mainnet":
+                    raise ad.AddressError("not a Cardano test-network address")
+            except ad.AddressError as e:
+                self.link.event("refused", "the %s address: %s" % (which, e))
+                raise Step("the cold side's %s address: %s" % (which, e))
+        self.echo("Asked for: %s ADA from %s to %s" % (req["ada"], req["from"], req["to"]))
+        unsigned = os.path.join(folder, UNSIGNED)
+        self.link.event("step", "cardano-build: the sender's coins and the parameters, through Demeter")
+        self.echo("Running cardano-build...")
+        r = self.run([self.script("cardano-build"), "--from", req["from"], "--to", req["to"], "--ada", req["ada"], "--out", unsigned])
+        if r.wait() != 0 or not os.path.isfile(unsigned):
+            raise Step("cardano-build failed: %s" % last_line(r.output()))
+        data = of.read_for_sending("cunsigned", unsigned)
+        self.link.event("step", "sending the unsigned transfer")
+        self.link.send("cunsigned", data)
+        self.echo("Unsigned transfer sent (%d bytes, SHA-256 %s...). Waiting for the cold side to sign (it asks for SIGN there)..."
+                  % (len(data), of.short_sha(data)))
+        self.link.event("step", "waiting for the signature")
+        _, data = self.link.receive({"cwitness"})
+        of.check_content("cwitness", data)
+        witness = os.path.join(folder, WITNESS)
+        of.write_whole(witness, data, False)
+        self.echo("Received the signature: %d bytes, SHA-256 %s..." % (len(data), of.short_sha(data)))
+        self.link.event("step", "cardano-submit: check the signature, submit, wait for the chain")
+        r = self.run([self.script("cardano-submit"), unsigned, witness], cwd=folder)
+        answered = self.answer_submit(r, CARDANO_PROMPT, "SIGN")
+        rc = r.wait()
+        m = CARDANO_SUBMITTED.search(r.output())
+        if m:
+            on_chain = "On chain:" in r.output()
+            return {"result": "submitted", "tx": m.group(1), "chain": "cardano-preprod",
+                    **({} if on_chain else {"note": last_line(r.output())})}
+        if answered and self.confirm_submit and "Cancelled" in r.output():
+            return {"result": "cancelled", "reason": "not confirmed on the hot machine"}
+        return {"result": "failed", "reason": last_line(r.output()) if rc else "no transaction id in cardano-submit's output"}
 
     def session(self, goal):
         asked = goal.endswith(ASK)
@@ -308,9 +366,16 @@ class Hot:
         self.echo("Session %s: %s%s  (files in %s)" % (sid, goal, ", the cold side asks for the recipient" if asked else "", folder))
         try:
             self.clock()
-            if goal != "status" and not any(os.environ.get(n) for n in SPONSOR_SECRETS):
+            if goal == "ada":
+                receipt = self.ada(folder)
+                self.echo("Result: %s" % json.dumps(receipt))
+                self.link.send("receipt", json.dumps(receipt).encode())
+                self.link.end()
+                self.echo("Session %s done." % sid)
+                return
+            if goal in SPONSORED and not any(os.environ.get(n) for n in SPONSOR_SECRETS):
                 raise Step("SPONSOR_MNEMONIC is not set on the hot machine")
-            if goal != "status":
+            if goal in SPONSORED:
                 self.sponsor_ahead()
             if asked:
                 self.send_recipient("shielded" if goal == "shielded" else "unshielded")

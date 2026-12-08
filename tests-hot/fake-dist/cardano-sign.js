@@ -1,0 +1,41 @@
+// Stand-in for dist/cardano-sign.js in the optical link tests: no keys. --address prints FAKE_CARDANO_ADDRESS when
+// COLD_CARDANO_MNEMONIC is set (FAKE_SIGN_LOG, if set, gets a line per run saying which secrets reached it); otherwise it reads the stand-in unsigned file, refuses it unless its recipient and amount
+// are the --expect-to / --expect-ada ones (as the real one does), shows it, asks for SIGN and writes a witness.
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline/promises';
+
+const args = process.argv.slice(2);
+const flag = (name) => (args.indexOf(name) >= 0 ? args[args.indexOf(name) + 1] : undefined);
+if (process.env.FAKE_SIGN_LOG) {
+  // Which secrets reached it (never their values).
+  appendFileSync(process.env.FAKE_SIGN_LOG, `cardano=${process.env.COLD_CARDANO_MNEMONIC ? 'yes' : 'no'} cold=${process.env.COLD_MNEMONIC ? 'yes' : 'no'} recipient=${process.env.RECIPIENT_MNEMONIC ? 'yes' : 'no'}\n`);
+}
+if (!process.env.COLD_CARDANO_MNEMONIC) {
+  console.error('COLD_CARDANO_MNEMONIC is not set.');
+  process.exit(2);
+}
+if (args.includes('--address')) {
+  console.log(`Cardano address: ${process.env.FAKE_CARDANO_ADDRESS}`);
+  process.exit(0);
+}
+console.log(`ARGS ${JSON.stringify(args)}`);
+const u = JSON.parse(readFileSync(args[0], 'utf8'));
+if (u.fake.from !== process.env.FAKE_CARDANO_ADDRESS) {
+  console.error('Not signing: an input is not at this wallet\'s address.');
+  process.exit(1);
+}
+if (flag('--expect-to') && (u.fake.to !== flag('--expect-to') || u.fake.ada !== flag('--expect-ada'))) {
+  console.error('Not signing: it does not pay what was asked for.');
+  process.exit(1);
+}
+console.log(`To: ${u.fake.to}  ${u.fake.ada} ADA`);
+const rl = createInterface({ input: process.stdin, output: process.stdout });
+const answer = await rl.question('Check where it sends and how much. Type SIGN to sign: ');
+rl.close();
+if (answer.trim() !== 'SIGN') {
+  console.log('Cancelled. Nothing was signed.');
+  process.exit(1);
+}
+writeFileSync(flag('--out'), JSON.stringify({ kind: 'cardano-witness', version: 1, network: 'preprod', bodyHashHex: 'cd'.repeat(32), witnessHex: 'ef'.repeat(50) }) + '\n');
+console.log('Wrote the witness.');
+process.exit(0);

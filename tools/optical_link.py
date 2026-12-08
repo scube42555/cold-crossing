@@ -53,6 +53,9 @@ KINDS = {                # OPTICAL-DESIGN.md section 5: the kinds and their caps
     "tx": 1024 * 1024,
     "receipt": 4 * 1024,
     "recipient": 1024,   # G5: hot -> cold, one proposed address, only when the cold side asks (goal ...-to-from-hot)
+    "cardanoreq": 2 * 1024,     # G6: cold -> hot, the ADA payment asked for (from, to, amount)
+    "cunsigned": 256 * 1024,    # G6: hot -> cold, cardano-unsigned.json (cardano-build)
+    "cwitness": 4 * 1024,       # G6: cold -> hot, cardano-witness.json (cardano-sign): a signature, public
 }
 TYPES = {"HELLO", "READY", "OFFER", "DATA", "PING", "STATUS", "EVENT", "ABORT"}
 CONTROL = {"HELLO", "READY", "STATUS", "EVENT", "ABORT"}  # sent ahead of queued data

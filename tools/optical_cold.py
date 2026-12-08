@@ -17,6 +17,11 @@ and runs the cold scripts with fixed arguments; it never touches a key and never
         the zswap feed and the contract feed, then cold-redeem here (SEND; proves about 10 min); NIGHT goes to this
         wallet's own unshielded address unless --to
     wrap and redeem use prover-keys/ and wnight/ in this folder, as when run by hand
+    read -rs COLD_CARDANO_MNEMONIC; export COLD_CARDANO_MNEMONIC (the Cardano wallet's phrase; cardano-sign reads it)
+    python3 tools/optical_cold.py ada    [--port <p>] <recipient addr_test1... or name> <amount in ADA>
+        Cardano preprod (G6): this wallet's Cardano address (cold-cardano.json, saved on SHARE the first time) and the
+        payment go to the hot side, which builds the transfer (cardano-build); cardano-sign here refuses anything but
+        that payment, shows it and asks for SIGN; only the signature goes back; the hot side submits (cardano-submit)
     common options: --node node, --dist <folder with the built scripts>, --book address-book.enc
 
 The address book (G5), sealed with this wallet's key by cold-address-book (COLD_MNEMONIC set; kept on the stick):
@@ -39,7 +44,8 @@ with a `sudo date` command to type if you agree (it is never set from here: the 
 
 Run it in the cold working folder (where cold-public.json is, or is to be made). Every session gets a folder of its own,
 optical-sessions/<time>-<session>/, for what arrives and what the script writes. The recipient and the amount stay on
-this machine: the hot side learns only the goal, and the transaction once you have typed SEND.
+this machine: the hot side learns only the goal, and the transaction once you have typed SEND. (ada is the exception:
+the hot side builds that transfer, so it is told the payment, and the cold side checks it got exactly that.)
 """
 import argparse
 import calendar
@@ -66,6 +72,12 @@ COLD_SECRETS = ("COLD_MNEMONIC", "COLD_SEED")  # only whether one is set is look
 RECIPIENT_SECRETS = ("RECIPIENT_MNEMONIC", "RECIPIENT_SEED")  # address-add: another wallet's phrase, read by the script
 COLD_NAMES = COLD_SECRETS + ("COLD_PASSPHRASE",)  # removed from the environment cold-address-book derive gets
 RECIPIENT_NAMES = RECIPIENT_SECRETS + ("RECIPIENT_PASSPHRASE",)  # removed from the environment every other script gets
+CARDANO_SECRETS = ("COLD_CARDANO_MNEMONIC",)  # the cold Cardano wallet (G6): only cardano-sign gets it
+CARDANO_PUBLIC = "cold-cardano.json"  # its address, kept beside cold-public.json and checked against the phrase
+CARDANO_PLACE = "cardano-preprod"  # the bridge's Cardano network: the only one cardano-sign signs for
+ADA_AMOUNT = re.compile(r"^\d{1,12}(\.\d{1,6})?$")
+CARDANO_ADDRESS = re.compile(r"^Cardano address: (addr_test1[02-9ac-hj-np-z]+)$", re.M)
+UNSIGNED, WITNESS = "cardano-unsigned.json", "cardano-witness.json"
 BOOK = "address-book.enc"
 PHRASE_NETWORKS = ("preview", "preprod", "mainnet")  # address-add from a phrase without --network: all of these
 ASK = "-to-from-hot"  # a goal name ending in this asks the hot side for the recipient (G5)
@@ -185,8 +197,8 @@ class Cold:
         export, shielded = self.script("cold-export-public"), self.script("cold-shielded-transfer")
         tmp = tempfile.mkdtemp(prefix="cold-panel-")  # private (0700); holds only the public file it writes
         try:  # both at once: each loads the wallet SDK, which takes a while on a slow machine
-            jobs = [subprocess.Popen([self.node] + argv, cwd=tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, text=True) for argv in ([export], [shielded, "--address"])]
+            jobs = [subprocess.Popen([self.node] + argv, cwd=tmp, env=self.cold_env(), stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for argv in ([export], [shielded, "--address"])]
             (out1, out2), codes = [j.communicate(timeout=300)[0] for j in jobs], [j.returncode for j in jobs]
             made = os.path.join(tmp, "cold-public.json")
             if codes[0] != 0 or not os.path.isfile(made):
@@ -228,8 +240,16 @@ class Cold:
         return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
 
     def cold_env(self):
+        """The environment of the Midnight cold scripts: neither another wallet's phrase nor the Cardano one."""
         env = dict(os.environ)
-        for n in RECIPIENT_NAMES:
+        for n in RECIPIENT_NAMES + CARDANO_SECRETS:
+            env.pop(n, None)
+        return env
+
+    def cardano_env(self):
+        """cardano-sign's environment: the Cardano phrase, and no Midnight phrase."""
+        env = dict(os.environ)
+        for n in RECIPIENT_NAMES + COLD_NAMES:
             env.pop(n, None)
         return env
 
@@ -452,12 +472,12 @@ class Cold:
             self.say("  no coins")
         return path
 
-    def run_script(self, argv):
+    def run_script(self, argv, env=None):
         """The cold script on this terminal: its summary, its question, your answer. Ctrl-C reaches it, not this."""
         old = signal.signal(signal.SIGINT, signal.SIG_IGN)
         self.holding = []
         try:
-            return subprocess.call([self.node] + argv, stdin=self.stdin)
+            return subprocess.call([self.node] + argv, stdin=self.stdin, env=env or self.cold_env())
         finally:
             signal.signal(signal.SIGINT, old)
             held, self.holding = self.holding, None
@@ -556,6 +576,90 @@ class Cold:
         return self.sign_and_submit("cold-redeem", [script, amount] + ([to] if to else []) +
                                     ["--feed", contract, "--zswap-feed", feed, "--out", out], folder, out)
 
+    # -- G6: Cardano --
+
+    def need_cardano(self):
+        if not any(os.environ.get(n) for n in CARDANO_SECRETS):
+            raise Stop("COLD_CARDANO_MNEMONIC is not set in this terminal: read -rs COLD_CARDANO_MNEMONIC; export COLD_CARDANO_MNEMONIC")
+
+    def cardano_panel(self):
+        """The cold Cardano wallet's address, from its phrase (cardano-sign --address); cold-cardano.json saved on SHARE
+        the first time, and checked against the phrase after that."""
+        p = subprocess.run([self.node, self.script("cardano-sign"), "--address"], env=self.cardano_env(), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+        m = CARDANO_ADDRESS.search(p.stdout)
+        if p.returncode != 0 or not m:
+            raise Stop("cardano-sign --address failed: %s" % last_line(p.stdout))
+        address = m.group(1)
+        self.say("Cardano wallet (from COLD_CARDANO_MNEMONIC), preprod:")
+        self.say("  %s" % address)
+        if not os.path.isfile(CARDANO_PUBLIC):
+            self.say("No %s here: the first time for this Cardano wallet in this folder. Compare the address with the one "
+                     "your Cardano wallet shows BEFORE funding it." % CARDANO_PUBLIC)
+            if self.ask("Type SHARE to save %s and use this address (anything else stops): " % CARDANO_PUBLIC) != "SHARE":
+                raise Stop("%s not saved; nothing was sent" % CARDANO_PUBLIC)
+            data = json.dumps({"kind": "cardano-public", "network": "preprod", "address": address}).encode() + b"\n"
+            of.write_whole(CARDANO_PUBLIC, data, False)
+            self.say("Saved %s (the address only)." % CARDANO_PUBLIC)
+            return address
+        try:
+            have = json.loads(of.slurp(CARDANO_PUBLIC))["address"]
+        except (ValueError, KeyError, TypeError, OSError):
+            raise Stop("%s is not readable; move it aside to make it again" % CARDANO_PUBLIC)
+        if have != address:
+            raise Stop("%s is for %s, but the phrase in this terminal is %s. A mistyped phrase or the wrong folder? Move the "
+                       "file aside if you mean to switch wallets. Nothing was sent." % (CARDANO_PUBLIC, have, address))
+        self.say("%s matches this phrase." % CARDANO_PUBLIC)
+        return address
+
+    def cardano_recipient(self, given):
+        """A Cardano preprod address typed here, or a name in the book with one."""
+        if ad.NAME.match(given) and not given.startswith(("mn_", "addr")):
+            found = book_lookup(self.read_book(), given, CARDANO_PLACE, "address")
+            if not found:
+                raise Stop("no %r with a Cardano preprod address in the address book (address-list shows what is in it)" % given)
+            self.say("Recipient: %s, from the address book: %s" % (given, found))
+            return found
+        try:
+            addr = ad.for_network(ad.classify(given), "preprod")
+            if addr.chain != "cardano":
+                raise ad.AddressError("this is a Midnight address; ada pays a Cardano preprod one (addr_test1...)")
+        except ad.AddressError as e:
+            raise Stop("the recipient: %s" % e)
+        known = os.path.exists(self.book_path) and self.have_secret()  # the book opens with the Midnight phrase
+        name = book_find(self.read_book(), CARDANO_PLACE, "address", addr.text) if known else None
+        self.say("Recipient: %s (%s)" % (addr.text, "in the address book as %s" % name if name else "not in the address book"))
+        return addr.text
+
+    def ada(self, to, amount):
+        """G6: a plain ADA transfer on Cardano preprod. The hot side builds it (cardano-build); cardano-sign here checks it
+        pays exactly what was asked, shows it and asks for SIGN; only the signature crosses back; the hot side submits."""
+        self.need_cardano()
+        if not ADA_AMOUNT.match(amount) or float(amount) < 1:
+            raise Stop("the amount is in ADA, at least 1, with up to 6 decimals (e.g. 2.5)")
+        script = self.script("cardano-sign")
+        if os.path.exists(self.book_path) and not self.have_secret() and ad.NAME.match(to) and not to.startswith("addr"):
+            raise Stop("a name from the address book needs COLD_MNEMONIC too (the book is sealed with the Midnight wallet's key)")
+        me = self.cardano_panel()
+        to = self.cardano_recipient(to)
+        if to == me:
+            raise Stop("that is this wallet's own address")
+        folder = self.open("ada")
+        req = {"kind": "cardano-request", "version": 1, "from": me, "to": to, "ada": amount}
+        self.link.send("cardanoreq", json.dumps(req).encode())
+        unsigned = self.get_file(folder, "cunsigned", UNSIGNED, "the unsigned transfer (the hot side runs cardano-build)")
+        witness = os.path.join(folder, WITNESS)
+        self.say("\nRunning cardano-sign here. It refuses anything but %s ADA to %s; check its summary; it asks for SIGN.\n" % (amount, to))
+        rc = self.run_script([script, unsigned, "--out", witness, "--expect-to", to, "--expect-ada", amount], env=self.cardano_env())
+        if rc != 0 or not os.path.isfile(witness):
+            self.link.abort("cancelled")
+            raise Stop("cardano-sign did not write the signature (exit %s): nothing was sent" % rc)
+        data = of.read_for_sending("cwitness", witness)
+        self.say("\nSending the signature: %d bytes, SHA-256 %s..." % (len(data), of.short_sha(data)))
+        self.link.send("cwitness", data)
+        self.say("Delivered. The hot side adds it and submits (cardano-submit); its progress shows here.")
+        return self.take_receipt(folder)
+
     def get_file(self, folder, kind, name, what):
         """One file of `kind` from the hot side, checked and saved under this session's fixed name."""
         self.say("Waiting for %s; its progress shows here..." % what)
@@ -579,6 +683,9 @@ class Cold:
         self.say("\nSending tx.hex: %d bytes, SHA-256 %s..., about %.0f s or less." % (len(tx), of.short_sha(tx), of.eta(len(tx), self.link.baud)))
         self.link.send("tx", tx)
         self.say("Delivered. The hot side submits it (sync, checks, fee); its progress shows here.")
+        return self.take_receipt(folder)
+
+    def take_receipt(self, folder):
         _, receipt = self.link.receive({"receipt"})
         of.check_content("receipt", receipt)
         of.write_whole(os.path.join(folder, RECEIPT), receipt, False)
@@ -664,6 +771,13 @@ def main(argv=None):
                            help="the hot machine proposes the recipient; a new one is compared by you and named or used once")
         p.add_argument("--baud", type=int, default=9600)
         p.add_argument("--public", default="cold-public.json")
+    p = sub.add_parser("ada", usage="%(prog)s [options] <recipient> <amount>",
+                       help="an ADA transfer on Cardano preprod (COLD_CARDANO_MNEMONIC)")
+    p.add_argument("recipient", help="addr_test1... or a name in the address book with a Cardano preprod address")
+    p.add_argument("amount", help="in ADA, at least 1, up to 6 decimals")
+    p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
+    p.add_argument("--baud", type=int, default=9600)
+    p.add_argument("--public", default="cold-public.json")
     for name in ("address-add", "address-list", "address-remove"):
         p = sub.add_parser(name)
         if name != "address-list":
@@ -711,6 +825,8 @@ def main(argv=None):
             cold.guarded(cold.shielded, a.recipient, a.amount, a.token)
         elif a.goal == "wrap":
             cold.guarded(cold.wrap, a.amount)
+        elif a.goal == "ada":
+            cold.guarded(cold.ada, a.recipient, a.amount)
         else:
             cold.guarded(cold.redeem, a.amount, a.to, a.to_from_hot)
         print("Done. Files in %s" % cold.folder)
