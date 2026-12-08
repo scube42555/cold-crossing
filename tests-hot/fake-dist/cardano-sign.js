@@ -1,6 +1,8 @@
 // Stand-in for dist/cardano-sign.js in the optical link tests: no keys. --address prints FAKE_CARDANO_ADDRESS when
-// COLD_CARDANO_MNEMONIC is set (FAKE_SIGN_LOG, if set, gets a line per run saying which secrets reached it); otherwise it reads the stand-in unsigned file, refuses it unless its recipient and amount
-// are the --expect-to / --expect-ada ones (as the real one does), shows it, asks for SIGN and writes a witness.
+// COLD_CARDANO_MNEMONIC is set. Otherwise it reads the stand-in unsigned file and refuses it unless its recipient and
+// amount are the --expect-to / --expect-ada ones, or it is a lock of the --expect-size with the --expect-sealed seal (as
+// the real one does); then it shows it, asks for SIGN and writes a witness. FAKE_SIGN_LOG, if set, gets a line per run
+// saying which secrets reached it (never their values).
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 
@@ -24,11 +26,15 @@ if (u.fake.from !== process.env.FAKE_CARDANO_ADDRESS) {
   console.error('Not signing: an input is not at this wallet\'s address.');
   process.exit(1);
 }
+if (flag('--expect-lock') && (!u.fake.lock || u.fake.size !== flag('--expect-size') || u.fake.sealed !== flag('--expect-sealed'))) {
+  console.error('Not signing: its metadata is not the one asked for (label 8545).');
+  process.exit(1);
+}
 if (flag('--expect-to') && (u.fake.to !== flag('--expect-to') || u.fake.ada !== flag('--expect-ada'))) {
   console.error('Not signing: it does not pay what was asked for.');
   process.exit(1);
 }
-console.log(`To: ${u.fake.to}  ${u.fake.ada} ADA`);
+console.log(u.fake.lock ? `Lock: ${u.fake.size} tUSDM` : `To: ${u.fake.to}  ${u.fake.ada} ADA`);
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 const answer = await rl.question('Check where it sends and how much. Type SIGN to sign: ');
 rl.close();

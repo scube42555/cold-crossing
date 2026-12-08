@@ -2,7 +2,9 @@
 // preprod address to the bridge's lock address, with the Midnight Preview shielded address to mint to sealed to the
 // operator as metadata (label 8545). The cold machine signs it with cold:cardano-sign, then hot:cardano-submit.
 //   node dist/bridge-lock.js --from <addr_test1...> --size 1|10|100 --to-shielded <mn_shield-addr_preview1...>
-//                            [--config bridge-config.json] [--valid-min 120] [--out cardano-unsigned.json]
+//                            [--config bridge-config.json] [--valid-min 120] [--out cardano-unsigned.json] [--sealed <hex>]
+// --sealed: the destination already sealed by the cold machine (bridge-seal, the optical `lock` goal), used as it is, so
+// that the cold side can check the lock carries the destination it sealed (cardano-sign --expect-sealed).
 // The seal uses only the operator's public key, so the cold signer cannot read it back. The operator decrypts it when
 // minting, on the cold machine, and shows the address to mint to: check it there.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -24,6 +26,7 @@ const toShielded = flag('to-shielded');
 const configFile = flag('config') ?? 'bridge-config.json';
 const validMin = Number(flag('valid-min') ?? '120');
 const out = flag('out') ?? 'cardano-unsigned.json';
+const sealedHex = flag('sealed');
 if (!from || !/^addr_test1[0-9a-z]+$/.test(from) || !size || !toShielded || !(validMin >= 5 && validMin <= 1440)) {
   console.error(usage);
   process.exit(2);
@@ -47,7 +50,13 @@ try {
   console.error(`--to-shielded: not a Midnight preview shielded address (mn_shield-addr_preview1...): ${e instanceof Error ? e.message : String(e)}`);
   process.exit(2);
 }
-const sealed = sealToOperator(Uint8Array.from(Buffer.from(config.operator.encryptionPublicKeyHex, 'hex')), destination);
+if (sealedHex !== undefined && !/^(?:[0-9a-f]{2}){128}$/.test(sealedHex)) {
+  console.error('--sealed: 128 bytes of hex (from bridge-seal on the cold machine).');
+  process.exit(2);
+}
+const sealed = sealedHex
+  ? Uint8Array.from(Buffer.from(sealedHex, 'hex'))
+  : sealToOperator(Uint8Array.from(Buffer.from(config.operator.encryptionPublicKeyHex, 'hex')), destination);
 
 const d = demeter();
 const [params, t, utxos] = await Promise.all([d.get<CardanoParams>('/epochs/latest/parameters'), tip(d), utxosAt(d, from)]);
@@ -63,6 +72,6 @@ const u = buildTransfer(CSL, {
 const text = JSON.stringify(u, null, 2) + '\n';
 writeFileSync(out, text);
 console.log(`Bridge lock: ${size} tUSDM to the lock address ${config.cardano.lockAddress}`);
-console.log(`Mint to:     ${toShielded}  (sealed to the operator; shown again when the operator mints)`);
+console.log(`Mint to:     ${toShielded}  (sealed to the operator${sealedHex ? ' by the cold machine' : ''}; shown again when the operator mints)`);
 for (const l of describeUnsigned(CSL, u)) console.log(l);
 console.log(`Wrote ${out} (${text.length} bytes, SHA-256 ${sha256hex(Buffer.from(text)).slice(0, 16)}...). Sign it with cold:cardano-sign, submit with hot:cardano-submit.`);

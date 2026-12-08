@@ -147,3 +147,25 @@ test('an expected payment (the optical ada goal): only that one, in ADA, is sign
   const self = buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 30_000_000n)], from: me.address, to: me.address, lovelace: 5_000_000n, ttlSlot: ttl() });
   assert.throws(() => checkTransfer(CSL, self, me, new Date(), { to: you.address, lovelace: 5_000_000n }), /0 outputs other than change/);
 });
+
+test('an expected lock (the optical lock goal): the token, its size, the ADA beside it and the metadata', () => {
+  const me = account();
+  const lock = account();
+  const unit = POLICY + Buffer.from('tUSDM').toString('hex');
+  const md = (s: string) => ({ label: 8545, value: { v: 1, d: [s.repeat(64)] } });
+  const u = buildTransfer(CSL, {
+    params: PARAMS, utxos: [utxo(me.address, 30_000_000n, 500n)], from: me.address, to: lock.address,
+    assets: [{ unit, quantity: 10n }], metadata: md('a'), ttlSlot: ttl(),
+  });
+  const want = { to: lock.address, asset: { unit, quantity: 10n }, maxLovelace: 5_000_000n, metadata: md('a') };
+  checkTransfer(CSL, u, me, new Date(), want);
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { ...want, asset: { unit, quantity: 100n } }), /not 100 of/);
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { ...want, metadata: md('b') }), /metadata is not the one asked for/);
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { ...want, maxLovelace: 1_000_000n }), /over the 1\.000000 ADA allowed/);
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: lock.address, lovelace: 1_000_000n }), /not ADA alone/);
+  // A lock with no metadata at all is refused too.
+  const bare = buildTransfer(CSL, {
+    params: PARAMS, utxos: [utxo(me.address, 30_000_000n, 500n)], from: me.address, to: lock.address, assets: [{ unit, quantity: 10n }], ttlSlot: ttl(),
+  });
+  assert.throws(() => checkTransfer(CSL, bare, me, new Date(), want), /metadata is not the one asked for/);
+});

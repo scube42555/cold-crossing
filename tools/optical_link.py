@@ -56,6 +56,10 @@ KINDS = {                # OPTICAL-DESIGN.md section 5: the kinds and their caps
     "cardanoreq": 2 * 1024,     # G6: cold -> hot, the ADA payment asked for (from, to, amount)
     "cunsigned": 256 * 1024,    # G6: hot -> cold, cardano-unsigned.json (cardano-build)
     "cwitness": 4 * 1024,       # G6: cold -> hot, cardano-witness.json (cardano-sign): a signature, public
+    "lockreq": 2 * 1024,        # G6 lock: cold -> hot, the lock asked for (from, size, destination and its seal)
+    "bpending": 256 * 1024,     # G6 mint: hot -> cold, bridge-pending.json (bridge-scan)
+    "bpayin": 1024 * 1024,      # G6 payout, mark-paid: hot -> cold, bridge-payout-input.json (bridge-payout-prep)
+    "bpayout": 64 * 1024,       # G6 payout: cold -> hot, bridge-payout.json (the transaction and the cold share's signature)
 }
 TYPES = {"HELLO", "READY", "OFFER", "DATA", "PING", "STATUS", "EVENT", "ABORT"}
 CONTROL = {"HELLO", "READY", "STATUS", "EVENT", "ABORT"}  # sent ahead of queued data

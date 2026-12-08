@@ -10,6 +10,14 @@ session and answers it by running the hot scripts, the same ones the hot page ru
   redeem    as shielded for the feed, then hot-contract-feed; then as transfer
   ada       G6, Cardano preprod: receive the payment asked for; cardano-build; send the unsigned transfer; receive
             the signature; cardano-submit (its SUBMIT answered as sponsor-submit's); send a receipt. No sponsor
+  with --bridge (in the hot bridge folder, MIDNIGHT_NETWORK=preview; README section 16), the bridge goals:
+  lock      receive the lock asked for, with the destination the cold side sealed; bridge-lock --sealed; then as ada
+  mint      bridge-scan: send the locks not yet minted; hot-contract-feed (the bridge contract); then as transfer
+  burn      hot-zswap-feed (cold-shielded-txs.txt here); the contract feed; then as transfer
+  payout    bridge-payout-prep (BRIDGE_HOT_MNEMONIC); the contract feed; receive the payout signed with the cold share;
+            bridge-payout-submit adds the hot share and submits (SUBMIT answered as above); a receipt
+  mark-paid bridge-payout-prep; the contract feed; then as transfer
+  BRIDGE_HOT_MNEMONIC goes only to bridge-payout-prep and bridge-payout-submit; no other script gets it
   with the cold side's --to-from-hot (transfer, shielded, redeem): first the recipient, from --recipient when it is
             of the kind asked for, or asked on this terminal; the cold side checks it and has the person compare a new
             one with the recipient's own wallet (OPTICAL-DESIGN.md, G5)
@@ -45,12 +53,16 @@ import optical_link as ol  # noqa: E402
 
 REPO = os.path.dirname(HERE)
 ASK = "-to-from-hot"  # the cold side asks this side for the recipient (G5)
-BASE_GOALS = {"status", "transfer", "shielded", "wrap", "redeem", "ada"}
-SPONSORED = {"transfer", "shielded", "wrap", "redeem"}  # the goals sponsor-submit ends
+BRIDGE_GOALS = {"lock", "mint", "burn", "payout", "mark-paid"}  # only with --bridge, in the bridge folder, on preview
+BASE_GOALS = {"status", "transfer", "shielded", "wrap", "redeem", "ada"} | BRIDGE_GOALS
+SPONSORED = {"transfer", "shielded", "wrap", "redeem", "mint", "burn", "mark-paid"}  # the goals sponsor-submit ends
+HOT_SHARE_SECRETS = ("BRIDGE_HOT_MNEMONIC",)  # the bridge's hot share: only bridge-payout-prep and -submit get it
+BRIDGE_CONFIG = "bridge-config.json"
+PENDING, PAYIN, PAYOUT = "bridge-pending.json", "bridge-payout-input.json", "bridge-payout.json"
 GOALS = BASE_GOALS | {g + ASK for g in ("transfer", "shielded", "redeem")}
 PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question (as hot_server.py)
 CARDANO_PROMPT = "Type SUBMIT:"  # the end of cardano-submit's
-CARDANO_SUBMITTED = re.compile(r"Submitted ([0-9a-f]{64})\.")
+CARDANO_SUBMITTED = re.compile(r"Submitted ([0-9a-f]{64})\b")  # cardano-submit's and bridge-payout-submit's
 UNSIGNED, WITNESS = "cardano-unsigned.json", "cardano-witness.json"
 SUBMITTED = re.compile(r"Submitted transaction ([0-9a-f]{64})")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
@@ -122,7 +134,8 @@ class Runner:
 
 
 class Hot:
-    def __init__(self, link, directory, node="node", dist=None, confirm_submit=False, ask=input, echo=print, recipient=None):
+    def __init__(self, link, directory, node="node", dist=None, confirm_submit=False, ask=input, echo=print, recipient=None,
+                 bridge=False):
         self.link, self.dir, self.node = link, os.path.abspath(directory), node
         self.dist = dist or os.path.join(REPO, "dist")
         self.confirm_submit, self.ask, self.echo = confirm_submit, ask, echo
@@ -130,8 +143,9 @@ class Hot:
         # The scripts get this environment unchanged (the secrets they need are in it), apart from the settings that
         # would point them at other files than this session's.
         self.env = dict(os.environ)
-        for name in ("COLD_PUBLIC_FILE", "SNAPSHOT_FILE", "COLD_TX_LIST", "npm_config_dry_run"):
+        for name in ("COLD_PUBLIC_FILE", "SNAPSHOT_FILE", "COLD_TX_LIST", "npm_config_dry_run") + HOT_SHARE_SECRETS:
             self.env.pop(name, None)
+        self.bridge = bridge  # --bridge: the bridge goals, in the bridge folder (its bridge-config.json), on preview
         self.recipient = recipient  # --recipient: proposed to a cold side that asks, when its kind fits
         self.sync = None  # the background sponsor-sync, kept across sessions: one at a time
         self.sync_started = None
@@ -142,8 +156,10 @@ class Hot:
             raise Step("%s is missing on the hot machine (npm run build)" % name)
         return p
 
-    def run(self, argv, extra_env=None, cwd=None, **kw):
+    def run(self, argv, extra_env=None, cwd=None, hot_share=False, **kw):
         env = dict(self.env, **(extra_env or {}))
+        if hot_share:  # the scripts that sign or look up with the hot share
+            env.update({n: os.environ[n] for n in HOT_SHARE_SECRETS if n in os.environ})
         return Runner(self.link, [self.node] + argv, cwd or self.dir, env, self.echo, **kw)
 
     # -- the sponsor, ahead of the last step --
@@ -236,11 +252,12 @@ class Hot:
         self.link.send("zswapfeed", data)
         self.echo("Feed sent.")
 
-    def contract(self, folder):
-        """Last before the cold side builds: any wrap or redeem on chain makes a contract feed stale."""
-        self.link.event("step", "hot-contract-feed: the wnight contract's state")
+    def contract(self, folder, address=None):
+        """Last before the cold side builds: any wrap or redeem (or bridge step) on chain makes a contract feed stale.
+        address: the bridge contract's (from bridge-config.json); without it, the pinned wnight contract."""
+        self.link.event("step", "hot-contract-feed: the %s contract's state" % ("bridge" if address else "wnight"))
         self.echo("Running hot-contract-feed...")
-        r = self.run([self.script("hot-contract-feed")], cwd=folder)
+        r = self.run([self.script("hot-contract-feed")] + ([address] if address else []), cwd=folder)
         out = os.path.join(folder, CONTRACT)
         if r.wait() != 0 or not os.path.isfile(out):
             raise Step("hot-contract-feed failed: %s" % last_line(r.output()))
@@ -337,17 +354,20 @@ class Hot:
         data = of.read_for_sending("cunsigned", unsigned)
         self.link.event("step", "sending the unsigned transfer")
         self.link.send("cunsigned", data)
-        self.echo("Unsigned transfer sent (%d bytes, SHA-256 %s...). Waiting for the cold side to sign (it asks for SIGN there)..."
-                  % (len(data), of.short_sha(data)))
-        self.link.event("step", "waiting for the signature")
-        _, data = self.link.receive({"cwitness"})
-        of.check_content("cwitness", data)
-        witness = os.path.join(folder, WITNESS)
-        of.write_whole(witness, data, False)
-        self.echo("Received the signature: %d bytes, SHA-256 %s..." % (len(data), of.short_sha(data)))
-        self.link.event("step", "cardano-submit: check the signature, submit, wait for the chain")
-        r = self.run([self.script("cardano-submit"), unsigned, witness], cwd=folder)
-        answered = self.answer_submit(r, CARDANO_PROMPT, "SIGN")
+        self.echo("Unsigned transfer sent (%d bytes, SHA-256 %s...)." % (len(data), of.short_sha(data)))
+        return self.signed_submit(folder, [self.script("cardano-submit"), unsigned, os.path.join(folder, WITNESS)])
+
+    def signed_submit(self, folder, argv, what="signature", kind="cwitness", name=WITNESS, hot_share=False):
+        """The cold side's signature (or signed payout) back; the submit script, its SUBMIT answered; the receipt."""
+        self.echo("Waiting for the cold side to sign (it asks for its word there)...")
+        self.link.event("step", "waiting for the %s" % what)
+        _, data = self.link.receive({kind})
+        of.check_content(kind, data)
+        of.write_whole(os.path.join(folder, name), data, False)
+        self.echo("Received the %s: %d bytes, SHA-256 %s..." % (what, len(data), of.short_sha(data)))
+        self.link.event("step", "%s: check the signatures, submit, wait for the chain" % os.path.basename(argv[0])[:-3])
+        r = self.run(argv, cwd=folder, hot_share=hot_share)
+        answered = self.answer_submit(r, CARDANO_PROMPT, "SIGN" if kind == "cwitness" else "PAY")
         rc = r.wait()
         m = CARDANO_SUBMITTED.search(r.output())
         if m:
@@ -356,7 +376,79 @@ class Hot:
                     **({} if on_chain else {"note": last_line(r.output())})}
         if answered and self.confirm_submit and "Cancelled" in r.output():
             return {"result": "cancelled", "reason": "not confirmed on the hot machine"}
-        return {"result": "failed", "reason": last_line(r.output()) if rc else "no transaction id in cardano-submit's output"}
+        return {"result": "failed", "reason": last_line(r.output()) if rc else "no transaction id in the output"}
+
+    # -- G6: the bridge --
+
+    def bridge_config(self):
+        try:
+            with open(os.path.join(self.dir, BRIDGE_CONFIG)) as f:
+                c = json.load(f)
+            if c.get("kind") != "bridge-config" or not re.fullmatch(r"[0-9a-f]{64}", c["midnight"]["contractAddress"]):
+                raise ValueError
+            return c
+        except (OSError, ValueError, KeyError, TypeError):
+            raise Step("no usable %s in %s: the bridge folder starts with it (README section 16)" % (BRIDGE_CONFIG, self.dir))
+
+    def lock(self, folder):
+        """The lock the cold side asked for, with the seal it made (bridge-lock --sealed); then as ada."""
+        self.link.event("step", "waiting for the lock asked for")
+        _, data = self.link.receive({"lockreq"})
+        of.check_content("lockreq", data)
+        req = json.loads(data)
+        try:
+            frm, to = ad.classify(req["from"]), ad.classify(req["toShielded"])
+            if frm.chain != "cardano" or frm.network == "mainnet":
+                raise ad.AddressError("from: not a Cardano test-network address")
+            if to.place != "midnight-preview" or to.kind != "shielded":
+                raise ad.AddressError("mint to: not a Midnight preview shielded address")
+        except ad.AddressError as e:
+            self.link.event("refused", str(e))
+            raise Step("the cold side's lock: %s" % e)
+        self.echo("Asked for: a lock of %s tUSDM from %s, to be minted to %s" % (req["size"], req["from"], req["toShielded"]))
+        unsigned = os.path.join(folder, UNSIGNED)
+        self.link.event("step", "bridge-lock: the sender's coins and the parameters, through Demeter")
+        self.echo("Running bridge-lock...")
+        r = self.run([self.script("bridge-lock"), "--from", req["from"], "--size", req["size"], "--to-shielded", req["toShielded"],
+                      "--sealed", req["sealed"], "--config", BRIDGE_CONFIG, "--out", unsigned])
+        if r.wait() != 0 or not os.path.isfile(unsigned):
+            raise Step("bridge-lock failed: %s" % last_line(r.output()))
+        data = of.read_for_sending("cunsigned", unsigned)
+        self.link.event("step", "sending the unsigned lock")
+        self.link.send("cunsigned", data)
+        self.echo("Unsigned lock sent (%d bytes, SHA-256 %s...)." % (len(data), of.short_sha(data)))
+        return self.signed_submit(folder, [self.script("cardano-submit"), unsigned, os.path.join(folder, WITNESS)])
+
+    def send_made(self, folder, script, out, kind, what, hot_share=False):
+        """A hot bridge script that writes one file for the cold side: run, checked, sent."""
+        self.link.event("step", "%s: %s" % (script, what))
+        self.echo("Running %s..." % script)
+        path = os.path.join(folder, out)
+        r = self.run([self.script(script), "--config", BRIDGE_CONFIG, "--out", path], hot_share=hot_share)
+        if r.wait() != 0 or not os.path.isfile(path):
+            raise Step("%s failed: %s" % (script, last_line(r.output())))
+        data = of.read_for_sending(kind, path)
+        self.link.send(kind, data)
+        self.echo("%s sent (%d bytes)." % (out, len(data)))
+
+    def bridge_goal(self, goal, folder):
+        config = self.bridge_config()
+        if goal == "lock":
+            return self.lock(folder)
+        if goal == "mint":
+            self.send_made(folder, "bridge-scan", PENDING, "bpending", "the locks on Cardano not yet minted")
+        elif goal == "burn":
+            self.feed(folder)
+        else:
+            if not any(os.environ.get(n) for n in HOT_SHARE_SECRETS):
+                raise Step("BRIDGE_HOT_MNEMONIC is not set on the hot machine (the payout input needs the fee wallet's address)")
+            self.send_made(folder, "bridge-payout-prep", PAYIN, "bpayin", "the lock and fee coins and earlier payouts", hot_share=True)
+        self.contract(folder, config["midnight"]["contractAddress"])
+        if goal == "payout":
+            payout = os.path.join(folder, PAYOUT)
+            return self.signed_submit(folder, [self.script("bridge-payout-submit"), payout, "--config", os.path.join(self.dir, BRIDGE_CONFIG)],
+                                      "signed payout", "bpayout", PAYOUT, hot_share=True)
+        return self.submit(folder)
 
     def session(self, goal):
         asked = goal.endswith(ASK)
@@ -366,8 +458,10 @@ class Hot:
         self.echo("Session %s: %s%s  (files in %s)" % (sid, goal, ", the cold side asks for the recipient" if asked else "", folder))
         try:
             self.clock()
-            if goal == "ada":
-                receipt = self.ada(folder)
+            if goal in BRIDGE_GOALS and not self.bridge:
+                raise Step("the bridge goals need optical_hot.py --bridge, run in the hot bridge folder")
+            if goal in ("ada", "lock"):
+                receipt = self.ada(folder) if goal == "ada" else self.bridge_goal(goal, folder)
                 self.echo("Result: %s" % json.dumps(receipt))
                 self.link.send("receipt", json.dumps(receipt).encode())
                 self.link.end()
@@ -377,6 +471,13 @@ class Hot:
                 raise Step("SPONSOR_MNEMONIC is not set on the hot machine")
             if goal in SPONSORED:
                 self.sponsor_ahead()
+            if goal in BRIDGE_GOALS:
+                receipt = self.bridge_goal(goal, folder)
+                self.echo("Result: %s" % json.dumps(receipt))
+                self.link.send("receipt", json.dumps(receipt).encode())
+                self.link.end()
+                self.echo("Session %s done." % sid)
+                return
             if asked:
                 self.send_recipient("shielded" if goal == "shielded" else "unshielded")
             if goal in ("status", "transfer", "wrap"):
@@ -424,11 +525,16 @@ def main(argv=None):
     ap.add_argument("--node", default="node", help="path to Node 22")
     ap.add_argument("--dist", default=None, help="folder with the built scripts (default: dist/ of this repository)")
     ap.add_argument("--recipient", help="an address to propose when the cold side asks (--to-from-hot); asked here otherwise")
+    ap.add_argument("--bridge", action="store_true", help="also answer the bridge goals: run in the hot bridge folder (--dir), on preview")
     a = ap.parse_args(argv)
     if a.baud not in ol.BAUDS:
         raise SystemExit("--baud must be one of %s." % ", ".join(map(str, sorted(ol.BAUDS))))
     if not os.path.isdir(a.dir):
         raise SystemExit("No folder %s." % a.dir)
+    if a.bridge and os.environ.get("MIDNIGHT_NETWORK") != "preview":
+        raise SystemExit("--bridge: the bridge is on Midnight preview; set MIDNIGHT_NETWORK=preview.")
+    if a.bridge and not os.path.isfile(os.path.join(a.dir, BRIDGE_CONFIG)):
+        raise SystemExit("--bridge: %s is not in %s. Run it in the bridge's own folder (README section 16)." % (BRIDGE_CONFIG, a.dir))
     a.port = ol.choose_port(a.port)
     fd = ol.open_port(a.port, a.baud, True)
     link = ol.Link(fd, a.baud, "hot", goals=GOALS, log=lambda t: print("  link: " + t))
@@ -437,9 +543,9 @@ def main(argv=None):
             ad.classify(a.recipient)
         except ad.AddressError as e:
             raise SystemExit("--recipient: %s" % e)
-    hot = Hot(link, a.dir, a.node, a.dist, a.confirm_submit, recipient=a.recipient)
+    hot = Hot(link, a.dir, a.node, a.dist, a.confirm_submit, recipient=a.recipient, bridge=a.bridge)
     print("Hot side on %s at %d baud, network %s, goals: %s. SUBMIT: %s. Waiting for the cold machine (Ctrl-C stops)."
-          % (a.port, a.baud, hot.network, ", ".join(sorted(BASE_GOALS)), "asked here" if a.confirm_submit else "answered by the cold side's SEND"))
+          % (a.port, a.baud, hot.network, ", ".join(sorted(BASE_GOALS if a.bridge else BASE_GOALS - BRIDGE_GOALS)), "asked here" if a.confirm_submit else "answered by the cold side's SEND"))
     try:
         while True:
             goal = link.wait_hello()

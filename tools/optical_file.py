@@ -39,7 +39,9 @@ import optical_link as ol  # noqa: E402
 HOT_TO_COLD = {"snapshot", "zswapfeed", "contractfeed", "receipt"}
 COLD_TO_HOT = {"pubkey", "tx"}
 FEED_KINDS = {"zswapfeed": "midnight-zswap-feed", "contractfeed": "wnight-contract-feed",  # the files' own "kind"
-              "cardanoreq": "cardano-request", "cunsigned": "cardano-unsigned", "cwitness": "cardano-witness"}
+              "cardanoreq": "cardano-request", "cunsigned": "cardano-unsigned", "cwitness": "cardano-witness",
+              "lockreq": "bridge-lock-request", "bpending": "bridge-pending", "bpayin": "bridge-payout-input",
+              "bpayout": "bridge-payout"}
 
 
 class FileError(Exception):
@@ -65,6 +67,9 @@ def check_content(kind, data):
     if kind == "cardanoreq" and not (all(isinstance(value.get(k), str) for k in ("from", "to", "ada"))
                                      and re.fullmatch(r"\d{1,12}(\.\d{1,6})?", value["ada"])):
         raise FileError('a cardanoreq must be {"kind": "cardano-request", "from", "to", "ada": "<amount>"}')
+    if kind == "lockreq" and not (all(isinstance(value.get(k), str) for k in ("from", "toShielded", "sealed"))
+                                  and value.get("size") in ("1", "10", "100") and re.fullmatch(r"(?:[0-9a-f]{2}){128}", value["sealed"])):
+        raise FileError('a lockreq must be {"kind": "bridge-lock-request", "from", "size": "1"|"10"|"100", "toShielded", "sealed"}')
     if kind in ("cunsigned", "cwitness") and value.get("network") != "preprod":
         raise FileError("a %s file must be for Cardano preprod" % kind)
 

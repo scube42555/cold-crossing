@@ -586,6 +586,144 @@ class G6AdaTest(GoalBase):
         self.assertIn("COLD_CARDANO_MNEMONIC", c.cardano_env())
 
 
+class G6BridgeTest(GoalBase):
+    """The bridge goals (OPTICAL-DESIGN.md, G6) over a clean relay, with stand-ins for the bridge's scripts: each gets
+    only its own phrase, the hot side refuses them without --bridge, and a lock carries only the seal made cold."""
+
+    CONFIG = {"kind": "bridge-config", "version": 1,
+              "cardano": {"network": "preprod", "asset": "ee" * 30, "lockAddress": CARDANO_OTHER, "hotShareKeyHashHex": "44" * 28,
+                          "coldShareKeyHashHex": "33" * 28},
+              "midnight": {"network": "preview", "contractAddress": "f6" * 32},
+              "operator": {"commitmentHex": "11" * 32, "encryptionPublicKeyHex": "22" * 32}, "sizes": ["1000000", "10000000", "100000000"]}
+    MINE = ad.encode("mn_shield-addr_preview", bytes(range(64)))
+
+    def setUp(self):
+        super().setUp()
+        self.relay.loss = self.relay.damage = self.relay.dup = 0.0
+        self.log = os.path.join(self.tmp.name, "sign.log")
+        os.environ.update(MIDNIGHT_NETWORK="preview", BRIDGE_OPERATOR_MNEMONIC="operator-marker-77",  # allow-secret
+                          BRIDGE_HOT_MNEMONIC="hotshare-marker-77", COLD_CARDANO_MNEMONIC="cardano-marker-77",  # allow-secret
+                          FAKE_CARDANO_ADDRESS=CARDANO_ME, FAKE_SHIELDED=self.MINE, FAKE_SIGN_LOG=self.log)
+        for d in (self.cold_dir, self.hot_dir):
+            with open(os.path.join(d, "bridge-config.json"), "w") as f:
+                json.dump(self.CONFIG, f)
+        self.write_public("preview")
+        with open("cold-cardano.json", "w") as f:
+            json.dump({"kind": "cardano-public", "network": "preprod", "address": CARDANO_ME}, f)
+
+    def run_bridge(self, cold_fn, bridge=True):
+        hot = oh.Hot(self.hot_link, self.hot_dir, dist=FAKE, ask=lambda q: "SUBMIT", echo=self.hot_said.append, bridge=bridge)
+        t = threading.Thread(target=lambda: hot.session(self.hot_link.wait_hello(20)), daemon=True)
+        t.start()
+        try:
+            return cold_fn()
+        finally:
+            t.join(30)
+            if hot.sync is not None:
+                hot.sync.wait()
+            self.assertFalse(t.is_alive(), "the hot side did not finish its session")
+
+    def logged(self):
+        return slurp(self.log).decode().strip().split("\n") if os.path.exists(self.log) else []
+
+    def hot_file(self, name):
+        return os.path.exists(os.path.join(self.sessions(self.hot_dir), name))
+
+    def test_a_lock_carries_the_seal_made_cold_and_is_submitted(self):
+        receipt = self.run_bridge(lambda: self.cold("SIGN").lock("10"))
+        self.assertEqual(receipt["result"], "submitted", receipt)
+        self.assertTrue(self.hot_file("fake-cardano-submitted"))
+        self.assertIn("Mint to: this wallet's own shielded address, %s" % self.MINE, self.cold_said)
+        self.assertTrue(any('"--sealed"' in s and '"--size","10"' in s for s in self.hot_said), self.hot_said)
+        self.assertTrue(any(s.startswith("  lock address (2-of-2): " + CARDANO_OTHER) for s in self.cold_said), self.cold_said)
+        # cardano-sign (--address, then the lock) got the Cardano phrase only.
+        self.assertEqual(self.logged(), ["cardano=yes cold=no recipient=no"] * 2)
+
+    def test_a_lock_with_another_seal_is_refused(self):
+        os.environ["FAKE_SEALED"] = "00" * 128
+        with self.assertRaises(oc.Stop):
+            self.run_bridge(lambda: self.cold("SIGN").lock("10"))
+        self.assertFalse(self.hot_file("fake-cardano-submitted"))
+
+    def test_a_lock_to_another_address(self):
+        other = ad.encode("mn_shield-addr_preview", bytes(range(1, 65)))
+        receipt = self.run_bridge(lambda: self.cold("SIGN").lock("1", other))
+        self.assertEqual(receipt["result"], "submitted")
+        self.assertTrue(any(other in s and "--to-shielded" in s for s in self.hot_said), self.hot_said)
+
+    def test_a_lock_to_a_wrong_kind_or_network_stops_before_the_hot_side(self):
+        for bad in (ad.encode("mn_shield-addr_preprod", bytes(range(64))), RECIPIENT):
+            self.no_hot(lambda: self.cold("SIGN").lock("1", bad))
+
+    def test_mint_with_the_operator_phrase_only(self):
+        receipt = self.run_bridge(lambda: self.cold("SHARE\nMINT").mint())
+        self.assertEqual(receipt, {"result": "submitted", "tx": "ab" * 32})
+        self.assertEqual(self.logged(), ["bridge-mint operator=yes cold=no cardano=no network=preview"])
+        self.assertTrue(os.path.exists("bridge-operator.json"))
+        self.assertTrue(self.hot_file("bridge-pending.json"))
+        self.assertTrue(any('ARGS ["%s"]' % ("f6" * 32) in s for s in self.hot_said), "the feed is the bridge contract's")
+        for said in (self.hot_said, self.cold_said):
+            self.assertFalse(any("marker-77" in s for s in said), "a secret was printed")
+
+    def test_without_mint_nothing_is_submitted(self):
+        with self.assertRaises(oc.Stop):
+            self.run_bridge(lambda: self.cold("SHARE\nno").mint())
+        self.assertFalse(os.path.exists(os.path.join(self.hot_dir, "fake-submitted")))
+
+    def test_another_operator_phrase_stops_before_the_hot_side(self):
+        os.environ["FAKE_OPERATOR_OTHER"] = "1"
+        self.assertIn("not this bridge's operator", self.no_hot(lambda: self.cold("SHARE\nMINT").mint()))
+
+    def test_burn_with_the_wallet_phrase_only(self):
+        self.listed()
+        receipt = self.run_bridge(lambda: self.cold("BURN").burn("10", CARDANO_TO))
+        self.assertEqual(receipt["result"], "submitted")
+        self.assertEqual(self.logged(), ["bridge-burn operator=no cold=yes cardano=no network=preview"])
+
+    def test_payout_gets_the_hot_share_on_the_hot_side_only(self):
+        with open("bridge-operator.json", "w") as f:
+            json.dump({"kind": "bridge-operator", "version": 1, "operatorCommitmentHex": "11" * 32,
+                       "encryptionPublicKeyHex": "22" * 32, "coldShareKeyHashHex": "33" * 28}, f)
+        receipt = self.run_bridge(lambda: self.cold("PAY").payout())
+        self.assertEqual(receipt["result"], "submitted", receipt)
+        self.assertEqual(self.logged(), ["bridge-payout operator=yes cold=no cardano=no network=preview"])
+        self.assertTrue(any("Hot share in the environment: yes" in s for s in self.hot_said), self.hot_said)
+        self.assertTrue(self.hot_file("bridge-payout.json"))
+
+    def test_mark_paid(self):
+        receipt = self.run_bridge(lambda: self.cold("SHARE\nMARK").mark_paid())
+        self.assertEqual(receipt["result"], "submitted")
+        self.assertEqual(self.logged(), ["bridge-mark-paid operator=yes cold=no cardano=no network=preview"])
+
+    def test_without_the_hot_share_the_payout_stops_on_the_hot_side(self):
+        del os.environ["BRIDGE_HOT_MNEMONIC"]
+        with self.assertRaises(ol.Aborted):
+            self.run_bridge(lambda: self.cold("SHARE\nPAY").payout())
+        self.assertTrue(any("BRIDGE_HOT_MNEMONIC is not set" in s for s in self.hot_said), self.hot_said)
+
+    def test_no_bridge_goal_without_hot_bridge(self):
+        with self.assertRaises(ol.Aborted):
+            self.run_bridge(lambda: self.cold("SHARE\nMINT").mint(), bridge=False)
+        self.assertTrue(any("--bridge" in s for s in self.hot_said), self.hot_said)
+
+    def test_bad_requests_stop_before_the_hot_side(self):
+        self.assertIn("1, 10 or 100", self.no_hot(lambda: self.cold().lock("5")))
+        self.assertIn("1, 10 or 100", self.no_hot(lambda: self.cold().burn("7", CARDANO_TO)))
+        os.remove("bridge-config.json")
+        self.assertIn("bridge-config.json", self.no_hot(lambda: self.cold().mint()))
+        del os.environ["BRIDGE_OPERATOR_MNEMONIC"]
+        self.assertIn("BRIDGE_OPERATOR_MNEMONIC is not set", self.no_hot(lambda: self.cold().payout()))
+
+    def test_no_script_gets_a_phrase_that_is_not_its_own(self):
+        os.environ.update(RECIPIENT_MNEMONIC="r-marker-77")  # allow-secret
+        c = oc.Cold(None, dist=FAKE)
+        for env, own in ((c.cold_env(), "COLD_MNEMONIC"), (c.cardano_env(), "COLD_CARDANO_MNEMONIC"), (c.operator_env(), "BRIDGE_OPERATOR_MNEMONIC")):
+            present = {n for n in ("COLD_MNEMONIC", "COLD_CARDANO_MNEMONIC", "BRIDGE_OPERATOR_MNEMONIC", "BRIDGE_HOT_MNEMONIC", "RECIPIENT_MNEMONIC") if n in env}
+            self.assertEqual(present, {own})
+        hot = oh.Hot(None, self.hot_dir, dist=FAKE)
+        self.assertNotIn("BRIDGE_HOT_MNEMONIC", hot.env)
+
+
 class AddressTest(unittest.TestCase):
     def test_kinds_networks_and_checksums(self):
         self.assertEqual(ad.classify(RECIPIENT).place, "midnight-preprod")
@@ -634,7 +772,8 @@ class SourceTest(unittest.TestCase):
             code = "\n".join(line for line in src.split("\n") if not line.lstrip().startswith(("#", "read -rs")))
             uses = re.findall(r"[A-Z]+_(?:MNEMONIC|SEED|PASSPHRASE)", code.split('"""', 2)[2])
             allowed = {"COLD_MNEMONIC", "COLD_SEED", "COLD_PASSPHRASE", "SPONSOR_MNEMONIC", "SPONSOR_SEED",
-                       "RECIPIENT_MNEMONIC", "RECIPIENT_SEED", "RECIPIENT_PASSPHRASE", "CARDANO_MNEMONIC"}
+                       "RECIPIENT_MNEMONIC", "RECIPIENT_SEED", "RECIPIENT_PASSPHRASE", "CARDANO_MNEMONIC",
+                       "OPERATOR_MNEMONIC", "HOT_MNEMONIC"}
             self.assertTrue(set(uses) <= allowed, (name, uses))
             for line in code.split("\n"):
                 if re.search(r"_(MNEMONIC|SEED|PASSPHRASE)", line) and "SECRETS = (" not in line and '"""' not in line:

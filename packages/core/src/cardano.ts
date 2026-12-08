@@ -292,11 +292,22 @@ export type CheckedTransfer = {
 };
 
 /**
+ * What the person asked for, when the cold side started the transfer itself (the optical goals): exactly one payment
+ * besides change, to `to`; `lovelace` exact, or at most `maxLovelace` (the minimum ADA beside a token); `asset` the
+ * only token, in exactly that quantity; `metadata` the transaction's only metadata, exactly this value.
+ */
+export type ExpectedPayment = {
+  to: string;
+  lovelace?: bigint;
+  maxLovelace?: bigint;
+  asset?: { unit: string; quantity: bigint };
+  metadata?: { label: number; value: MetadataValue };
+};
+
+/**
  * Everything the cold side checks before it signs `u` as `signer` (module header). Throws with the reason when anything is
  * off. `now` is this machine's clock, used only to warn about an expiry already past.
  */
-/** What the person asked for, when the cold side started the transfer itself (the optical `ada` goal). */
-export type ExpectedPayment = { to: string; lovelace: bigint };
 
 export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccount, now: Date = new Date(), expect?: ExpectedPayment): CheckedTransfer => {
   const fail = (why: string): never => {
@@ -370,8 +381,19 @@ export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccou
     if (paid.length !== 1) fail(`it pays ${paid.length} outputs other than change; one was asked for.`);
     if (paid[0]!.to !== want) fail(`it pays ${paid[0]!.to}, not the address asked for, ${want}.`);
     const got = paid[0]!.t;
-    if (got.size !== 1 || got.get('lovelace') !== expect.lovelace) {
-      fail(`it pays ${amountText(got)}, not the ${ada(expect.lovelace)} asked for.`);
+    const asked = expect.asset ? `${expect.asset.quantity} of ${expect.asset.unit.slice(0, 12)}…` : 'ADA alone';
+    const lovelace = got.get('lovelace') ?? 0n;
+    if (got.size !== (expect.asset ? 2 : 1) || (expect.asset && got.get(expect.asset.unit) !== expect.asset.quantity)) {
+      fail(`it pays ${amountText(got)}, not ${asked} as asked.`);
+    }
+    if (expect.lovelace !== undefined && lovelace !== expect.lovelace) fail(`it pays ${amountText(got)}, not the ${ada(expect.lovelace)} asked for.`);
+    if (expect.maxLovelace !== undefined && lovelace > expect.maxLovelace) fail(`it pays ${ada(lovelace)} beside the token, over the ${ada(expect.maxLovelace)} allowed.`);
+    if (expect.metadata) {
+      const md = tx.auxiliary_data()?.metadata();
+      const want = metadatum(csl, expect.metadata.value).to_hex();
+      if (md?.len() !== 1 || md.get(csl.BigNum.from_str(String(expect.metadata.label)))?.to_hex() !== want) {
+        fail(`its metadata is not the one asked for (label ${expect.metadata.label}).`);
+      }
     }
   }
   const fee = BigInt(body.fee().to_str());

@@ -22,6 +22,17 @@ and runs the cold scripts with fixed arguments; it never touches a key and never
         Cardano preprod (G6): this wallet's Cardano address (cold-cardano.json, saved on SHARE the first time) and the
         payment go to the hot side, which builds the transfer (cardano-build); cardano-sign here refuses anything but
         that payment, shows it and asks for SIGN; only the signature goes back; the hot side submits (cardano-submit)
+
+The bridge (G6), run in the cold bridge folder (bridge-config.json, prover-keys/, bridge/), always on Midnight preview;
+the hot side runs optical_hot.py --bridge in its bridge folder. Each script gets only its own phrase:
+    python3 tools/optical_cold.py lock <1|10|100> [--to <mn_shield-addr_preview... or name>]   (COLD_CARDANO_MNEMONIC;
+        COLD_MNEMONIC too without --to) tUSDM from the Cardano wallet to the 2-of-2 lock address; the destination is
+        sealed here (bridge-seal) and cardano-sign refuses a lock that is not that size, that address and that seal (SIGN)
+    read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC   (the operator; checked against bridge-config.json)
+    python3 tools/optical_cold.py mint        the first lock not yet minted (bridge-mint: MINT); the sponsor submits
+    python3 tools/optical_cold.py burn <1|10|100> <addr_test1... or name>   (COLD_MNEMONIC) bridge-burn (BURN)
+    python3 tools/optical_cold.py payout      the first burn not yet paid (bridge-payout: PAY); the hot share signs too
+    python3 tools/optical_cold.py mark-paid   (bridge-mark-paid: MARK); the sponsor submits
     common options: --node node, --dist <folder with the built scripts>, --book address-book.enc
 
 The address book (G5), sealed with this wallet's key by cold-address-book (COLD_MNEMONIC set; kept on the stick):
@@ -73,6 +84,12 @@ RECIPIENT_SECRETS = ("RECIPIENT_MNEMONIC", "RECIPIENT_SEED")  # address-add: ano
 COLD_NAMES = COLD_SECRETS + ("COLD_PASSPHRASE",)  # removed from the environment cold-address-book derive gets
 RECIPIENT_NAMES = RECIPIENT_SECRETS + ("RECIPIENT_PASSPHRASE",)  # removed from the environment every other script gets
 CARDANO_SECRETS = ("COLD_CARDANO_MNEMONIC",)  # the cold Cardano wallet (G6): only cardano-sign gets it
+OPERATOR_SECRETS = ("BRIDGE_OPERATOR_MNEMONIC",)  # the bridge operator (G6): only its scripts get it
+HOT_SHARE_SECRETS = ("BRIDGE_HOT_MNEMONIC",)  # the hot share: never on this machine, never passed on if it is
+BRIDGE_CONFIG, OPERATOR_PUBLIC = "bridge-config.json", "bridge-operator.json"  # in the cold bridge folder
+BRIDGE_SIZES = ("1", "10", "100")
+SEALED = re.compile(r"^SEALED ((?:[0-9a-f]{2}){128})$", re.M)
+PENDING, PAYIN, PAYOUT = "bridge-pending.json", "bridge-payout-input.json", "bridge-payout.json"
 CARDANO_PUBLIC = "cold-cardano.json"  # its address, kept beside cold-public.json and checked against the phrase
 CARDANO_PLACE = "cardano-preprod"  # the bridge's Cardano network: the only one cardano-sign signs for
 ADA_AMOUNT = re.compile(r"^\d{1,12}(\.\d{1,6})?$")
@@ -240,18 +257,17 @@ class Cold:
         return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
 
     def cold_env(self):
-        """The environment of the Midnight cold scripts: neither another wallet's phrase nor the Cardano one."""
-        env = dict(os.environ)
-        for n in RECIPIENT_NAMES + CARDANO_SECRETS:
-            env.pop(n, None)
-        return env
+        """The environment of the Midnight cold scripts: this wallet's phrase only (not another wallet's, the Cardano
+        wallet's or the operator's)."""
+        return only_env(COLD_NAMES)
 
     def cardano_env(self):
-        """cardano-sign's environment: the Cardano phrase, and no Midnight phrase."""
-        env = dict(os.environ)
-        for n in RECIPIENT_NAMES + COLD_NAMES:
-            env.pop(n, None)
-        return env
+        """cardano-sign's environment: the Cardano phrase only."""
+        return only_env(CARDANO_SECRETS)
+
+    def operator_env(self):
+        """The operator's scripts' environment: the operator's phrase only."""
+        return only_env(OPERATOR_SECRETS)
 
     def read_book(self):
         """The book, opened with this wallet's key (an empty one if there is no file yet)."""
@@ -279,10 +295,10 @@ class Cold:
             return self.wallet["network"]
         return self.read_public()[1]["network"]
 
-    def recipient(self, given, kind):
+    def recipient(self, given, kind, network=None):
         """A recipient typed on this terminal: an address, or a name in the book. Its form, checksum, kind and network are
         checked here; the cold script decodes it again and shows it in its summary before SEND."""
-        place = "midnight-%s" % self.network()
+        place = "midnight-%s" % (network or self.network())
         if ad.NAME.match(given) and not given.startswith(("mn_", "addr")):
             book = self.read_book()
             found = book_lookup(book, given, place, kind)
@@ -648,17 +664,182 @@ class Cold:
         req = {"kind": "cardano-request", "version": 1, "from": me, "to": to, "ada": amount}
         self.link.send("cardanoreq", json.dumps(req).encode())
         unsigned = self.get_file(folder, "cunsigned", UNSIGNED, "the unsigned transfer (the hot side runs cardano-build)")
-        witness = os.path.join(folder, WITNESS)
         self.say("\nRunning cardano-sign here. It refuses anything but %s ADA to %s; check its summary; it asks for SIGN.\n" % (amount, to))
-        rc = self.run_script([script, unsigned, "--out", witness, "--expect-to", to, "--expect-ada", amount], env=self.cardano_env())
+        return self.cardano_sign(folder, [script, unsigned, "--expect-to", to, "--expect-ada", amount])
+
+    # -- G6: the bridge (Cardano preprod <-> Midnight preview), run in the cold bridge folder --
+
+    def bridge(self):
+        """Midnight preview for every script, and this machine's own bridge-config.json: its values are what the cold
+        scripts check against (the hot side never sends a config)."""
+        if os.environ.get("MIDNIGHT_NETWORK", "preview") != "preview":
+            self.say("The bridge is on Midnight preview: MIDNIGHT_NETWORK=preview for this goal (it was %s)."
+                     % ol.printable(os.environ["MIDNIGHT_NETWORK"])[:20])
+        os.environ["MIDNIGHT_NETWORK"] = "preview"
+        try:
+            c = json.loads(of.slurp(BRIDGE_CONFIG))
+            lock, asset, contract = c["cardano"]["lockAddress"], c["cardano"]["asset"], c["midnight"]["contractAddress"]
+            hot_share = c["cardano"]["hotShareKeyHashHex"]
+            if c.get("kind") != "bridge-config" or len(c["sizes"]) != 3:
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError):
+            raise Stop("no usable %s here: run the bridge goals in the cold bridge folder, which holds it (README section 16)" % BRIDGE_CONFIG)
+        self.say("Bridge (%s here): Cardano preprod <-> Midnight preview" % BRIDGE_CONFIG)
+        self.say("  lock address (2-of-2): %s" % lock)
+        self.say("  token:                 %s..." % asset[:24])
+        self.say("  fee wallet:            the hot share's address, key hash %s..." % hot_share[:16])
+        self.say("  Midnight contract:     %s..." % contract[:24])
+        return c
+
+    def need_operator(self):
+        if not any(os.environ.get(n) for n in OPERATOR_SECRETS):
+            raise Stop("BRIDGE_OPERATOR_MNEMONIC is not set in this terminal: read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC")
+
+    def operator_panel(self, config):
+        """The operator's public values from its phrase (bridge-operator), checked against this bridge's config, so a
+        wrong phrase stops here; bridge-operator.json saved on SHARE the first time, checked after."""
+        tmp = tempfile.mkdtemp(prefix="cold-operator-")
+        try:
+            p = subprocess.run([self.node, self.script("bridge-operator"), "--out", os.path.join(tmp, OPERATOR_PUBLIC)], cwd=tmp,
+                               env=self.operator_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, timeout=120)
+            made = os.path.join(tmp, OPERATOR_PUBLIC)
+            if p.returncode != 0 or not os.path.isfile(made):
+                raise Stop("bridge-operator failed: %s" % last_line(p.stdout))
+            data = of.slurp(made)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        pub = json.loads(data)
+        mine = (pub.get("operatorCommitmentHex"), pub.get("encryptionPublicKeyHex"), pub.get("coldShareKeyHashHex"))
+        theirs = (config["operator"].get("commitmentHex"), config["operator"].get("encryptionPublicKeyHex"), config["cardano"].get("coldShareKeyHashHex"))
+        if mine != theirs:
+            raise Stop("the phrase in BRIDGE_OPERATOR_MNEMONIC is not this bridge's operator (its commitment or keys differ from "
+                       "%s). A mistyped phrase? Nothing was sent." % BRIDGE_CONFIG)
+        self.say("Operator (from BRIDGE_OPERATOR_MNEMONIC): commitment %s..., matches %s." % (mine[0][:16], BRIDGE_CONFIG))
+        if not os.path.isfile(OPERATOR_PUBLIC):
+            if self.ask("Type SHARE to save %s (the operator's public values; anything else stops): " % OPERATOR_PUBLIC) != "SHARE":
+                raise Stop("%s not saved; nothing was sent" % OPERATOR_PUBLIC)
+            of.write_whole(OPERATOR_PUBLIC, data, False)
+            self.say("Saved %s." % OPERATOR_PUBLIC)
+        elif json.loads(of.slurp(OPERATOR_PUBLIC)) != pub:
+            raise Stop("%s here is another operator's. Move it aside if this bridge has a new operator. Nothing was sent." % OPERATOR_PUBLIC)
+
+    def lock(self, size, to=None):
+        """G6 lock: `size` of the bridged token from the cold Cardano wallet to the lock address, to be minted shielded to
+        this wallet's preview address (or `to`). The destination is sealed here (bridge-seal) and cardano-sign checks the
+        lock carries exactly that seal, that size, and that lock address."""
+        self.need_cardano()
+        if size not in BRIDGE_SIZES:
+            raise Stop("the size is 1, 10 or 100 (tUSDM): the bridge takes only its fixed sizes")
+        config = self.bridge()
+        script, seal = self.script("cardano-sign"), self.script("bridge-seal")
+        if to is None:
+            self.need_secret()
+            self.panel("lock")
+            to = self.wallet["shielded"]
+            self.say("Mint to: this wallet's own shielded address, %s" % to)
+        else:
+            to = self.recipient(to, "shielded", "preview")
+        me = self.cardano_panel()
+        p = subprocess.run([self.node, seal, to, "--config", BRIDGE_CONFIG], env=only_env(()), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+        m = SEALED.search(p.stdout)
+        if p.returncode != 0 or not m:
+            raise Stop("bridge-seal failed: %s" % last_line(p.stdout))
+        folder = self.open("lock")
+        req = {"kind": "bridge-lock-request", "version": 1, "from": me, "size": size, "toShielded": to, "sealed": m.group(1)}
+        self.link.send("lockreq", json.dumps(req).encode())
+        unsigned = self.get_file(folder, "cunsigned", UNSIGNED, "the unsigned lock (the hot side runs bridge-lock)")
+        self.say("\nRunning cardano-sign here. It refuses anything but a lock of %s tUSDM to %s carrying the destination "
+                 "sealed here; check its summary; it asks for SIGN.\n" % (size, config["cardano"]["lockAddress"]))
+        r = self.cardano_sign(folder, [script, unsigned, "--expect-lock", BRIDGE_CONFIG, "--expect-size", size,
+                                       "--expect-sealed", m.group(1)])
+        if r.get("result") == "submitted":
+            self.say("Once it has 10 confirmations on Cardano, the operator mints it: optical_cold.py mint")
+        return r
+
+    def cardano_sign(self, folder, argv):
+        """cardano-sign on this terminal; only the signature crosses; the receipt."""
+        witness = os.path.join(folder, WITNESS)
+        rc = self.run_script(argv + ["--out", witness], env=self.cardano_env())
         if rc != 0 or not os.path.isfile(witness):
             self.link.abort("cancelled")
             raise Stop("cardano-sign did not write the signature (exit %s): nothing was sent" % rc)
         data = of.read_for_sending("cwitness", witness)
         self.say("\nSending the signature: %d bytes, SHA-256 %s..." % (len(data), of.short_sha(data)))
         self.link.send("cwitness", data)
-        self.say("Delivered. The hot side adds it and submits (cardano-submit); its progress shows here.")
+        self.say("Delivered. The hot side adds it and submits; its progress shows here.")
         return self.take_receipt(folder)
+
+    def mint(self):
+        """G6 mint: the operator mints the first lock not yet minted (bridge-mint, MINT); the sponsor submits."""
+        self.need_operator()
+        config = self.bridge()
+        script = self.script("bridge-mint")
+        self.operator_panel(config)
+        folder = self.open("mint")
+        pending = self.get_file(folder, "bpending", PENDING, "the locks not yet minted (the hot side runs bridge-scan)")
+        feed = self.get_file(folder, "contractfeed", CONTRACT, "the bridge contract's state (hot-contract-feed)")
+        out = os.path.join(folder, TX)
+        return self.sign_and_submit("bridge-mint", [script, "--config", BRIDGE_CONFIG, "--pending", pending, "--feed", feed, "--out", out],
+                                    folder, out, "MINT", self.operator_env())
+
+    def burn(self, size, to):
+        """G6 burn: this wallet gives `size` of bridged tUSDM back, to be paid out on Cardano to `to` (bridge-burn, BURN)."""
+        self.need_secret()
+        if size not in BRIDGE_SIZES:
+            raise Stop("the size is 1, 10 or 100 (tUSDM): the bridge takes only its fixed sizes")
+        self.bridge()
+        script = self.script("bridge-burn")
+        self.panel("burn")
+        to = self.cardano_recipient(to)
+        folder = self.open("burn")
+        zswap = self.get_file(folder, "zswapfeed", FEED, "this wallet's shielded coins (hot-zswap-feed)")
+        feed = self.get_file(folder, "contractfeed", CONTRACT, "the bridge contract's state (hot-contract-feed)")
+        out = os.path.join(folder, TX)
+        r = self.sign_and_submit("bridge-burn", [script, size, to, "--config", BRIDGE_CONFIG, "--feed", feed, "--zswap-feed", zswap,
+                                                 "--out", out], folder, out, "BURN")
+        if r.get("result") == "submitted":
+            self.say("The operator pays it out on Cardano: optical_cold.py payout, then optical_cold.py mark-paid")
+        return r
+
+    def payout(self):
+        """G6 payout: the operator builds and signs the payout of the first burn not yet paid, with the cold share (PAY);
+        the hot side adds the hot share's signature and submits it on Cardano."""
+        self.need_operator()
+        config = self.bridge()
+        script = self.script("bridge-payout")
+        self.operator_panel(config)
+        folder = self.open("payout")
+        payin = self.get_file(folder, "bpayin", PAYIN, "what a payout needs (the hot side runs bridge-payout-prep)")
+        feed = self.get_file(folder, "contractfeed", CONTRACT, "the bridge contract's state (hot-contract-feed)")
+        out = os.path.join(folder, PAYOUT)
+        self.say("\nRunning bridge-payout here. Check its summary; it asks for its word (PAY).\n")
+        rc = self.run_script([script, "--config", BRIDGE_CONFIG, "--input", payin, "--feed", feed, "--out", out], self.operator_env())
+        if rc != 0 or not os.path.isfile(out):
+            self.link.abort("cancelled")
+            raise Stop("bridge-payout did not write %s (exit %s): nothing was sent" % (PAYOUT, rc))
+        data = of.read_for_sending("bpayout", out)
+        self.say("\nSending %s: %d bytes, SHA-256 %s..." % (PAYOUT, len(data), of.short_sha(data)))
+        self.link.send("bpayout", data)
+        self.say("Delivered. The hot side adds the hot share's signature and submits; its progress shows here.")
+        r = self.take_receipt(folder)
+        if r.get("result") == "submitted":
+            self.say("Once it is on Cardano, mark the burn paid: optical_cold.py mark-paid")
+        return r
+
+    def mark_paid(self):
+        """G6 mark-paid: the operator marks a paid burn in the contract (bridge-mark-paid, MARK); the sponsor submits."""
+        self.need_operator()
+        config = self.bridge()
+        script = self.script("bridge-mark-paid")
+        self.operator_panel(config)
+        folder = self.open("mark-paid")
+        payin = self.get_file(folder, "bpayin", PAYIN, "the payouts on Cardano (the hot side runs bridge-payout-prep)")
+        feed = self.get_file(folder, "contractfeed", CONTRACT, "the bridge contract's state (hot-contract-feed)")
+        out = os.path.join(folder, TX)
+        return self.sign_and_submit("bridge-mark-paid", [script, "--config", BRIDGE_CONFIG, "--input", payin, "--feed", feed, "--out", out],
+                                    folder, out, "MARK", self.operator_env())
 
     def get_file(self, folder, kind, name, what):
         """One file of `kind` from the hot side, checked and saved under this session's fixed name."""
@@ -670,12 +851,12 @@ class Cold:
         self.say("%s: %d bytes, SHA-256 %s..." % (name, len(data), of.short_sha(data)))
         return path
 
-    def sign_and_submit(self, name, argv, folder, out):
+    def sign_and_submit(self, name, argv, folder, out, word="SEND", env=None):
         """The cold script on this terminal (its summary, its word); then only its fresh tx.hex crosses; the receipt."""
         if not self.clocks:
             self.say("Clock: no clock from the hot side this time; not compared.")
-        self.say("\nRunning %s here. Check its summary; it asks for its word (SEND).\n" % name)
-        rc = self.run_script(argv)
+        self.say("\nRunning %s here. Check its summary; it asks for its word (%s).\n" % (name, word))
+        rc = self.run_script(argv, env)
         if rc != 0 or not os.path.isfile(out):
             self.link.abort("cancelled")
             raise Stop("%s did not write tx.hex (exit %s): nothing was sent" % (name, rc))
@@ -697,6 +878,15 @@ class Cold:
             self.say("NOT SUBMITTED (%s): %s" % (result, ol.printable(str(r.get("reason", "")))[:300]))
         self.link.end()
         return r
+
+
+def only_env(keep):
+    """This environment without any phrase but the ones in `keep`: each cold script gets only its own."""
+    env = dict(os.environ)
+    for n in COLD_NAMES + RECIPIENT_NAMES + CARDANO_SECRETS + OPERATOR_SECRETS + HOT_SHARE_SECRETS:
+        if n not in keep:
+            env.pop(n, None)
+    return env
 
 
 def book_lookup(book, name, place, kind):
@@ -778,6 +968,19 @@ def main(argv=None):
     p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
     p.add_argument("--baud", type=int, default=9600)
     p.add_argument("--public", default="cold-public.json")
+    bridge_usage = {"lock": "<size 1|10|100> [--to <mn_shield-addr_preview... or name>]", "mint": "", "burn": "<size 1|10|100> <addr_test1... or name>",
+                    "payout": "", "mark-paid": ""}
+    for name, usage in bridge_usage.items():
+        p = sub.add_parser(name, usage="%%(prog)s [options] %s" % usage, help="the bridge (run in the cold bridge folder)")
+        if name in ("lock", "burn"):
+            p.add_argument("size", help="1, 10 or 100 tUSDM: the bridge's fixed sizes")
+        if name == "lock":
+            p.add_argument("--to", help="the Midnight preview shielded address to mint to (default: this wallet's own, from COLD_MNEMONIC)")
+        if name == "burn":
+            p.add_argument("recipient", help="the Cardano preprod address to be paid (addr_test1...) or a name in the address book")
+        p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
+        p.add_argument("--baud", type=int, default=9600)
+        p.add_argument("--public", default="cold-public.json")
     for name in ("address-add", "address-list", "address-remove"):
         p = sub.add_parser(name)
         if name != "address-list":
@@ -827,6 +1030,16 @@ def main(argv=None):
             cold.guarded(cold.wrap, a.amount)
         elif a.goal == "ada":
             cold.guarded(cold.ada, a.recipient, a.amount)
+        elif a.goal == "lock":
+            cold.guarded(cold.lock, a.size, a.to)
+        elif a.goal == "mint":
+            cold.guarded(cold.mint)
+        elif a.goal == "burn":
+            cold.guarded(cold.burn, a.size, a.recipient)
+        elif a.goal == "payout":
+            cold.guarded(cold.payout)
+        elif a.goal == "mark-paid":
+            cold.guarded(cold.mark_paid)
         else:
             cold.guarded(cold.redeem, a.amount, a.to, a.to_from_hot)
         print("Done. Files in %s" % cold.folder)
