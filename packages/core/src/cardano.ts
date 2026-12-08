@@ -40,20 +40,24 @@ export type CardanoAccount = {
   address: string;
 };
 
-/** CIP-1852 keys and base address from BIP-39 entropy (an empty BIP-39 passphrase, as wallets use). */
-export const deriveCardanoAccount = (csl: CSL, entropy: Uint8Array): CardanoAccount => {
+/**
+ * CIP-1852 keys and base address from BIP-39 entropy (an empty BIP-39 passphrase, as wallets use). The address is a
+ * test-network one unless `mainnet` is asked for: that is only for writing another wallet's address in the address book
+ * (cold-address-book derive); nothing here signs for mainnet, and checkTransfer refuses any mainnet output.
+ */
+export const deriveCardanoAccount = (csl: CSL, entropy: Uint8Array, mainnet = false): CardanoAccount => {
   const root = csl.Bip32PrivateKey.from_bip39_entropy(entropy, new Uint8Array());
   const account = root.derive(harden(1852)).derive(harden(1815)).derive(harden(0));
   const payment = account.derive(0).derive(0);
   const stake = account.derive(2).derive(0);
   const paymentHash = payment.to_public().to_raw_key().hash();
   const address = csl.BaseAddress.new(
-    CARDANO_NETWORK_ID,
+    mainnet ? 1 : CARDANO_NETWORK_ID,
     csl.Credential.from_keyhash(paymentHash),
     csl.Credential.from_keyhash(stake.to_public().to_raw_key().hash()),
   )
     .to_address()
-    .to_bech32('addr_test');
+    .to_bech32(mainnet ? 'addr' : 'addr_test');
   return { paymentKey: payment.to_raw_key(), paymentKeyHashHex: paymentHash.to_hex(), address };
 };
 

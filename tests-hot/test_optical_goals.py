@@ -392,11 +392,15 @@ class G5Test(GoalBase):
             self.add("bob", typo)
         self.assertIn("checksum", str(c.exception))
 
-    def derived(self):
+    def derived(self, skipped=None):
         os.environ["RECIPIENT_MNEMONIC"] = "recipient-marker-77"  # allow-secret
         hrp = lambda kind, net: "mn_%s%s" % (kind, "" if net == "mainnet" else "_" + net)
         nets = {net: {"unshielded": ad.encode(hrp("addr", net), bytes(32)), "shielded": ad.encode(hrp("shield-addr", net), bytes(64)),
                       "dust": ad.encode(hrp("dust", net), bytes(9))} for net in ("preview", "preprod", "mainnet", "undeployed")}
+        nets["preprod"]["cardano"] = ad.encode("addr_test", bytes([0x00]) + bytes(56), ad.BECH32)
+        nets["mainnet"]["cardano"] = ad.encode("addr", bytes([0x01]) + bytes(56), ad.BECH32)
+        if skipped:
+            nets["cardanoSkipped"] = skipped
         os.environ["FAKE_DERIVED"] = json.dumps(nets)
         return nets
 
@@ -404,9 +408,14 @@ class G5Test(GoalBase):
         nets = self.derived()
         self.add("bob", None, None)
         entry = self.book()["entries"]["bob"]
-        self.assertEqual(sorted(entry), ["midnight-mainnet", "midnight-preprod", "midnight-preview"])  # not undeployed
+        # not undeployed; Cardano on preprod and mainnet
+        self.assertEqual(sorted(entry), ["cardano-mainnet", "cardano-preprod", "midnight-mainnet", "midnight-preprod", "midnight-preview"])
         for net in ("preview", "preprod", "mainnet"):
-            self.assertEqual({k: v["address"] for k, v in entry["midnight-" + net].items()}, nets[net])
+            midnight = {k: v for k, v in nets[net].items() if k != "cardano"}
+            self.assertEqual({k: v["address"] for k, v in entry["midnight-" + net].items()}, midnight)
+        for net in ("preprod", "mainnet"):
+            self.assertEqual(entry["cardano-" + net]["address"]["address"], nets[net]["cardano"])
+        self.assertIn("account 0 address 0", "\n".join(self.cold_said))
         self.assertEqual({v["from"] for p in entry.values() for v in p.values()}, {"phrase"})
         with open(self.log) as f:
             runs = f.read().split("\n")
@@ -419,6 +428,25 @@ class G5Test(GoalBase):
         self.derived()
         self.add("bob", None, "undeployed")
         self.assertEqual(sorted(self.book()["entries"]["bob"]), ["midnight-undeployed"])
+        self.add("carol", None, "preprod")
+        self.assertEqual(sorted(self.book()["entries"]["carol"]), ["cardano-preprod", "midnight-preprod"])
+
+    def test_a_phrase_with_a_passphrase_gets_no_cardano_address(self):
+        self.derived(skipped="RECIPIENT_PASSPHRASE is set: Cardano wallets do not use a passphrase")
+        self.add("bob", None, None)
+        self.assertEqual(sorted(self.book()["entries"]["bob"]), ["midnight-mainnet", "midnight-preprod", "midnight-preview"])
+        said = "\n".join(self.cold_said)
+        self.assertIn("No Cardano address from this phrase: RECIPIENT_PASSPHRASE is set", said)
+        self.assertIn("address-add bob addr_test1", said)
+
+    def test_a_wrong_cardano_address_from_derive_stops(self):
+        nets = self.derived()
+        nets["preprod"]["cardano"] = nets["mainnet"]["cardano"]  # a mainnet address given for preprod
+        os.environ["FAKE_DERIVED"] = json.dumps(nets)
+        with self.assertRaises(oc.Stop) as c:
+            self.add("bob", None, None)
+        self.assertIn("no Cardano preprod address", str(c.exception))
+        self.assertNotIn("bob", self.book()["entries"])
 
     def test_a_book_of_another_wallet_is_not_used(self):
         self.add("bob", RECIPIENT)

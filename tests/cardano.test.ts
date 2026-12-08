@@ -45,6 +45,10 @@ const ttl = () => preprodSlotOf(new Date(Date.now() + 2 * 3600_000));
 test('derives the published CIP-1852 test vector address', () => {
   const a = deriveCardanoAccount(CSL, mnemonicToEntropy('test walk nut penalty hip pave soap entry language right filter choice', wordlist));
   assert.equal(a.address, 'addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3jcu5d8ps7zex2k2xt3uqxgjqnnj83ws8lhrn648jjxtwq2ytjqp');
+  // and its mainnet address, only for the address book (cold-address-book derive): CIP-19's mainnet base address
+  const m = deriveCardanoAccount(CSL, mnemonicToEntropy('test walk nut penalty hip pave soap entry language right filter choice', wordlist), true);
+  assert.equal(m.address, 'addr1qx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3jcu5d8ps7zex2k2xt3uqxgjqnnj83ws8lhrn648jjxtwqfjkjv7');
+  assert.equal(m.paymentKeyHashHex, a.paymentKeyHashHex);
 });
 
 test('a transfer: built, checked, signed and put together; the witness covers the input', () => {

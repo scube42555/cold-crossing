@@ -1,7 +1,8 @@
 // Stand-in for dist/cold-address-book.js in the optical link tests: no crypto, no SDK. The "sealed" book is plain JSON
 // with a hash of the cold marker, so another marker is refused as the real script refuses another wallet's book.
 // FAKE_BOOK_LOG, if set, gets a line per run saying which secrets reached it (never their values).
-// derive prints FAKE_DERIVED (per network, the three addresses), for the networks asked for.
+// derive prints FAKE_DERIVED (per network, the three addresses and for preprod and mainnet a Cardano one), for the
+// networks asked for, and its cardanoSkipped if there is one.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
@@ -33,7 +34,9 @@ if (command === 'read') {
 } else if (command === 'derive') {
   if (!process.env.RECIPIENT_MNEMONIC) process.exit(2);
   const all = JSON.parse(process.env.FAKE_DERIVED);
-  console.log(`DERIVED ${JSON.stringify(Object.fromEntries(flag('--networks').split(',').map((n) => [n, all[n]])))}`);
+  const out = Object.fromEntries(flag('--networks').split(',').map((n) => [n, all[n]]));
+  if (all.cardanoSkipped) out.cardanoSkipped = all.cardanoSkipped;
+  console.log(`DERIVED ${JSON.stringify(out)}`);
 } else {
   process.exit(2);
 }

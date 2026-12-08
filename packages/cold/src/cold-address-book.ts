@@ -8,7 +8,10 @@
 //       checks every entry (Midnight addresses are decoded for their network), seals it and replaces the file whole;
 //       an existing file must open with this phrase first, so another wallet's book is never written over
 //   node dist/cold-address-book.js derive --networks preview,preprod,mainnet   (RECIPIENT_MNEMONIC, not COLD_MNEMONIC)
-//       prints DERIVED {"<net>": {"unshielded","shielded","dust"}, ...}: the Midnight addresses of that phrase
+//       prints DERIVED {"<net>": {"unshielded","shielded","dust"[,"cardano"]}, ...}: the Midnight addresses of that phrase,
+//       and for preprod and mainnet its Cardano base address (CIP-1852 account 0, address 0, as Lace and Eternl show).
+//       A phrase with RECIPIENT_PASSPHRASE, or a RECIPIENT_SEED, has no Cardano address here: Cardano wallets do not use a
+//       BIP-39 passphrase and need the phrase itself, so "cardanoSkipped" says why instead of giving another wallet's address.
 // read and write load only the address codecs and the seed reader (well under a second); derive loads the wallet SDK.
 import './redact.js';
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
@@ -140,12 +143,19 @@ try {
     delete process.env.COLD_MNEMONIC; // not this wallet's: only RECIPIENT_* is used here
     delete process.env.COLD_SEED;
     delete process.env.COLD_PASSPHRASE;
+    // The Cardano address comes from the phrase's entropy, not the seed: kept aside before readSeed wipes the names.
+    const phrase = process.env.RECIPIENT_MNEMONIC?.trim().toLowerCase().split(/\s+/).join(' ');
+    const cardanoSkipped = !phrase
+      ? 'RECIPIENT_SEED is a seed, not a phrase: a Cardano address needs the phrase'
+      : process.env.RECIPIENT_PASSPHRASE
+        ? 'RECIPIENT_PASSPHRASE is set: Cardano wallets do not use a passphrase, so its Cardano address would not be this wallet\'s'
+        : undefined;
     const master = readSeed('RECIPIENT');
     const seeds = WalletSeeds.fromMasterSeed(master);
     master.fill(0);
     const zswap = ledgerV9.ZswapSecretKeys.fromSeed(seeds.shielded);
     const dustKey = ledgerV9.DustSecretKey.fromSeed(seeds.dust);
-    const out: Record<string, { unshielded: string; shielded: string; dust: string }> = {};
+    const out: Record<string, { unshielded: string; shielded: string; dust: string; cardano?: string }> = {};
     for (const network of networks) {
       const keystore = createKeystore({ kind: 'schnorr', secret: seeds.unshielded }, network as Parameters<typeof createKeystore>[1]);
       out[network] = {
@@ -157,12 +167,26 @@ try {
         dust: String(DustAddress.encodePublicKey(network, dustKey.publicKey)),
       };
     }
+    const cardanoNets = networks.filter((n) => n === 'preprod' || n === 'mainnet');
+    if (!cardanoSkipped && phrase && cardanoNets.length) {
+      const { default: CSL } = await import('@emurgo/cardano-serialization-lib-nodejs');
+      const { mnemonicToEntropy } = await import('@scure/bip39');
+      const { wordlist } = await import('@scure/bip39/wordlists/english.js');
+      const { deriveCardanoAccount } = await import('./cardano.js');
+      const entropy = mnemonicToEntropy(phrase, wordlist); // the phrase was checked by readSeed above
+      for (const network of cardanoNets) {
+        const account = deriveCardanoAccount(CSL, entropy, network === 'mainnet');
+        out[network].cardano = account.address;
+        account.paymentKey.free();
+      }
+      entropy.fill(0);
+    }
     zswap.clear();
     dustKey.clear();
     seeds.shielded.fill(0);
     seeds.unshielded.fill(0);
     seeds.dust.fill(0);
-    console.log(`DERIVED ${JSON.stringify(out)}`);
+    console.log(`DERIVED ${JSON.stringify(cardanoSkipped && cardanoNets.length ? { ...out, cardanoSkipped } : out)}`);
   } else {
     fail('Usage: cold-address-book read|write [--book address-book.enc] | derive --networks preview,preprod,mainnet');
   }

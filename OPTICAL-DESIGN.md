@@ -264,8 +264,12 @@ redeem on chain makes it stale. `prover-keys/` and `wnight/` are the cold folder
   ABORT `bad-recipient`; a known address shows its name; a new one is shown whole and in groups, then a name keeps
   it (`from: hot`), `once` uses it, nothing stops the session. `derive` works out every network asked for in one run
   (about 6 s: it loads the wallet SDK), gets `RECIPIENT_MNEMONIC` and not the cold phrase; the book's runs get the cold phrase and not the recipient's.
-  **Not yet:** the Cardano address of a recipient phrase (G6, with the bridge's Cardano library; typed Cardano
-  addresses are kept now). **Not stopped:** an older copy of the same wallet's book put back in place of the current
+  The Cardano address of a phrase (built 2026-12-07) comes from the same `derive` run, with the bridge's Cardano
+  library: the CIP-1852 base address (account 0, address 0, as Lace and Eternl show it) on `cardano-preprod` and
+  `cardano-mainnet`, never `cardano-preview`. It comes from the phrase's entropy without a passphrase, as Cardano
+  wallets make it, so with `RECIPIENT_PASSPHRASE` set (or `RECIPIENT_SEED`, which has no phrase) no Cardano address is
+  given: the cold side says so and the address must be typed. Checked against cardano-sign `--address` for the same
+  phrase and against CIP-19's test vectors (preprod and mainnet). **Not stopped:** an older copy of the same wallet's book put back in place of the current
   one opens (it is missing the newest entries; nothing can be added or changed that way).
 
 **G6. Bridge and ADA** (phase L5, after `bridge` is merged): mint, burn, payout and mark-paid as goals,
@@ -312,7 +316,7 @@ on SHARE the same way. One phrase for both chains is possible (set both variable
   - **One phrase per script:** `cold-*` and `bridge-burn` get `COLD_MNEMONIC` only, `cardano-sign` `COLD_CARDANO_MNEMONIC`
     only, the operator's scripts `BRIDGE_OPERATOR_MNEMONIC` only. On the hot side `BRIDGE_HOT_MNEMONIC` goes only to
     `bridge-payout-prep` and `bridge-payout-submit`.
-  **Not yet:** the Cardano address of a recipient phrase (`address-add` from `RECIPIENT_MNEMONIC`).
+  The Cardano address of a recipient phrase: `address-add <name>` with `RECIPIENT_MNEMONIC` (G5, above).
 
 ## 7. Software
 
@@ -362,5 +366,5 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L2 | File transfer by command, both directions: `optical_file.py` `get` / `put` on the cold side, `serve` / `take` on the hot side | built: content checked (hex, JSON object, feed kind), output named on the command line only, written whole, never over a file without `--force`; tested over pseudo-terminals; waits for parts |
 | L3 | Consent in the cold scripts | **folded into L4** (2026-12-06): every cold script already asks for its word before signing; nothing to add |
 | L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts; G0 run by wire (2026-12-06). G4 (time and wallet checks) built 2026-12-07, tested over pseudo-terminals with stand-ins; the wallet panel also run offline with the real scripts and a throwaway key (11.7 s on the hot laptop). G5 (address book, recipient from the hot side) built 2026-12-07, tested over pseudo-terminals with stand-ins; the sealing tested in Node, and `derive` checked offline against `cold-export-public` and `cold-shielded-transfer --address` with a throwaway phrase. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
-| L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light. `bridge` merged, `ada` and the bridge goals (lock, mint, burn, payout, mark-paid) built 2026-12-07, tested over pseudo-terminals with stand-ins; `cardano-sign --address`, `--expect-*` and `--expect-lock` with a real `bridge-seal` checked offline with throwaway keys |
+| L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light. `bridge` merged, `ada` and the bridge goals (lock, mint, burn, payout, mark-paid) built 2026-12-07, tested over pseudo-terminals with stand-ins; `cardano-sign --address`, `--expect-*` and `--expect-lock` with a real `bridge-seal` checked offline with throwaway keys; a recipient phrase's Cardano address (`address-add`) built and checked offline the same day |
 | L6 | Bundle: the lean `--optical` bundle; a reproducible build and its manifest; then updates over the link with staging and INSTALL | the manifest hash of a CI build matches a local build of the same commit |

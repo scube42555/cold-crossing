@@ -39,7 +39,9 @@ The address book (G5), sealed with this wallet's key by cold-address-book (COLD_
     python3 tools/optical_cold.py address-add <name> <address> --network preprod
     read -rs RECIPIENT_MNEMONIC; export RECIPIENT_MNEMONIC       (another wallet's phrase; the script reads it)
     python3 tools/optical_cold.py address-add <name> [--network preprod]  that phrase's Midnight addresses, on preview,
-                                                                          preprod and mainnet (or only --network)
+                                                                          preprod and mainnet (or only --network), and
+                                                                          its Cardano address on preprod and mainnet
+                                                                          (none with RECIPIENT_PASSPHRASE: type it then)
     python3 tools/optical_cold.py address-list [--network preprod]        (default: every network)
     python3 tools/optical_cold.py address-remove <name> [--network preprod]   (default: the name and all its addresses)
 --network is required to add a typed address: nothing is assumed, and it must agree with the address. A recipient can then be a
@@ -97,6 +99,7 @@ CARDANO_ADDRESS = re.compile(r"^Cardano address: (addr_test1[02-9ac-hj-np-z]+)$"
 UNSIGNED, WITNESS = "cardano-unsigned.json", "cardano-witness.json"
 BOOK = "address-book.enc"
 PHRASE_NETWORKS = ("preview", "preprod", "mainnet")  # address-add from a phrase without --network: all of these
+CARDANO_PHRASE_NETWORKS = ("preprod", "mainnet")  # ... and its Cardano address on these (G6 and the bridge use preprod, never Cardano preview)
 ASK = "-to-from-hot"  # a goal name ending in this asks the hot side for the recipient (G5)
 NEW_ADDRESS = ("Compare ALL of it with the recipient's own wallet, or with the person who gave it to you, not with the hot "
                "machine's screen: a hot machine that lies shows the same wrong address there. The first and last few "
@@ -383,7 +386,8 @@ class Cold:
             if not any(os.environ.get(n) for n in RECIPIENT_SECRETS):
                 raise Stop("give the address, or set RECIPIENT_MNEMONIC to the recipient's phrase for all its addresses: "
                            "read -rs RECIPIENT_MNEMONIC; export RECIPIENT_MNEMONIC")
-            items, source = self.derive([network] if network else list(PHRASE_NETWORKS)), "phrase"
+            items, skipped = self.derive([network] if network else list(PHRASE_NETWORKS))
+            source = "phrase"
         book = self.read_book()
         new = book
         for place, kind, text in items:
@@ -399,15 +403,20 @@ class Cold:
             self.say(NEW_ADDRESS.replace("hot machine's screen: a hot machine that lies shows the same wrong address there",
                                          "screen you copied it from: what was copied can have been changed"))
         else:
-            self.say("(From the phrase in RECIPIENT_MNEMONIC, for %s. Its Cardano address is not worked out here yet (G6): "
-                     "add it with address-add %s addr_test1... --network preprod.)"
-                     % (network or "every network (%s)" % ", ".join(PHRASE_NETWORKS), name))
+            self.say("(From the phrase in RECIPIENT_MNEMONIC, for %s. The Cardano address is the wallet's first one, "
+                     "account 0 address 0, as Lace and Eternl show it: compare it with the recipient's wallet.)"
+                     % (network or "every network (%s)" % ", ".join(PHRASE_NETWORKS)))
+            if skipped:
+                self.say("No Cardano address from this phrase: %s. Add it typed if they need one: "
+                         "address-add %s addr_test1... --network preprod" % (skipped, name))
         if self.ask("Type ADD to keep it (anything else stops): ") != "ADD":
             raise Stop("nothing added")
         self.write_book(new)
 
     def derive(self, networks):
-        """Every Midnight address of the phrase in RECIPIENT_MNEMONIC on each of `networks` (read by the script, never here)."""
+        """Every Midnight address of the phrase in RECIPIENT_MNEMONIC on each of `networks`, and its Cardano address on
+        preprod and mainnet (read by the script, never here). Returns the items and, when the script gave no Cardano
+        address (a passphrase, or a seed and not a phrase), why."""
         env = dict(os.environ)
         for n in COLD_NAMES:
             env.pop(n, None)
@@ -424,7 +433,14 @@ class Cold:
                 if addr.kind != kind or addr.network != network:
                     raise Stop("cold-address-book derive gave a %s %s address for %s %s" % (addr.place, addr.kind, network, kind))
                 items.append((addr.place, kind, addr.text))
-        return items
+            if network in CARDANO_PHRASE_NETWORKS and not got.get("cardanoSkipped"):
+                try:
+                    addr = ad.for_network(ad.classify(str(got.get(network, {}).get("cardano", ""))), network)
+                except ad.AddressError as e:
+                    raise Stop("cold-address-book derive gave no Cardano %s address: %s" % (network, e))
+                items.append((addr.place, addr.kind, addr.text))
+        skipped = got.get("cardanoSkipped") if any(n in CARDANO_PHRASE_NETWORKS for n in networks) else None
+        return items, (str(skipped)[:200] if skipped else None)
 
     def address_list(self, network=None):
         self.need_secret()
