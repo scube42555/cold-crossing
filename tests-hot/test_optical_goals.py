@@ -702,6 +702,26 @@ class G6BridgeTest(GoalBase):
         os.environ["FAKE_OPERATOR_OTHER"] = "1"
         self.assertIn("not this bridge's operator", self.no_hot(lambda: self.cold("SHARE\nMINT").mint()))
 
+    def test_a_numbered_bridge_checks_the_operator_keys_of_its_number(self):
+        config = dict(self.CONFIG, bridgeIndex=5, operator={"commitmentHex": "05" * 32, "encryptionPublicKeyHex": "22" * 32})
+        with open("bridge-config.json", "w") as f:
+            json.dump(config, f)
+        receipt = self.run_bridge(lambda: self.cold("SHARE\nMINT").mint())
+        self.assertEqual(receipt["result"], "submitted")
+        with open("bridge-operator.json") as f:
+            self.assertEqual(json.load(f)["bridgeIndex"], 5)
+
+    def test_an_operator_file_saved_before_bridge_numbers_is_still_this_bridges(self):
+        with open("bridge-operator.json", "w") as f:  # no bridgeIndex: bridge 0
+            json.dump({"kind": "bridge-operator", "version": 1, "operatorCommitmentHex": "11" * 32,
+                       "encryptionPublicKeyHex": "22" * 32, "coldShareKeyHashHex": "33" * 28}, f)
+        self.assertEqual(self.run_bridge(lambda: self.cold("MINT").mint())["result"], "submitted")
+
+    def test_a_bad_bridge_number_stops_before_the_hot_side(self):
+        with open("bridge-config.json", "w") as f:
+            json.dump(dict(self.CONFIG, bridgeIndex="1"), f)
+        self.assertIn("no valid bridge number", self.no_hot(lambda: self.cold("SHARE\nMINT").mint()))
+
     def test_burn_with_the_wallet_phrase_only(self):
         self.listed()
         receipt = self.run_bridge(lambda: self.cold("BURN").burn("10", CARDANO_TO))

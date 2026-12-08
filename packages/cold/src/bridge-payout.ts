@@ -12,8 +12,8 @@ import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import * as R from '@midnight-ntwrk/compact-runtime';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { BRIDGE_PINS } from './bridgepins.js';
-import { deriveOperatorKeys, openAsOperator, operatorCommitmentOf, sealToOperator } from './bridgeops.js';
+import { bridgePinsFor } from './bridgecontracts.js';
+import { bridgeIndexOf, deriveOperatorKeys, openAsOperator, operatorCommitmentOf, sealToOperator } from './bridgeops.js';
 import { type PayoutInput, type PayoutSigned, buildPayout, signPayout } from './bridgepayout.js';
 import { toHex } from './hex.js';
 import { sha256hex } from './mqr.js';
@@ -31,25 +31,34 @@ const config = JSON.parse(readFileSync(flag('config', 'bridge-config.json'), 'ut
 const input = JSON.parse(readFileSync(flag('input', 'bridge-payout-input.json'), 'utf8')) as PayoutInput;
 const validMin = Number(flag('valid-min', '120'));
 const out = flag('out', 'bridge-payout.json');
-const pinned = BRIDGE_PINS.contracts.preview!;
-if (config.kind !== 'bridge-config' || config.midnight?.contractAddress !== pinned) stop('The config is not for the pinned bridge contract.');
+if (config?.kind !== 'bridge-config') stop('The config is not a bridge-config file.');
+let index = 0;
+let pins: ReturnType<typeof bridgePinsFor>;
+try {
+  index = bridgeIndexOf(config);
+  pins = bridgePinsFor('preview', index);
+} catch (e) {
+  stop(`The config: ${e instanceof Error ? e.message : String(e)}`);
+}
+const pinned = pins!.contracts.preview!;
+if (config.midnight?.contractAddress !== pinned) stop(`The config is not for bridge ${index}'s pinned contract.`);
 if (input.kind !== 'bridge-payout-input' || input.version !== 1 || input.contractAddress !== pinned || input.lockAddress !== config.cardano.lockAddress || input.lockScriptHex !== config.cardano.lockScriptHex || input.asset !== config.cardano.asset) {
   stop('The payout input is not for this bridge (its contract, lock address, lock script or token differ from the config).');
 }
 if (!(validMin >= 10 && validMin <= 1440)) stop('--valid-min is from 10 to 1440 minutes.');
-const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), 'preview', new Date(), BRIDGE_PINS);
+const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), 'preview', new Date(), pins!);
 // The contract's state, read with its own compiled code (accepted by hash; nothing is proved here).
 type Burn = { amount: bigint; dest: Uint8Array };
 const { ledger } = await importPinnedContract<{ ledger: (s: unknown) => { operator: Uint8Array; burns: { [Symbol.iterator](): Iterator<[Uint8Array, Burn]> } } }>(
   flag('bridge', 'bridge'),
-  BRIDGE_PINS,
+  pins!,
 );
 const onChain = ledger(R.ContractState.deserialize(states.contractState.serialize()).data);
 
 const phrase = process.env.BRIDGE_OPERATOR_MNEMONIC?.trim().split(/\s+/).join(' ');
 delete process.env.BRIDGE_OPERATOR_MNEMONIC;
 if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_OPERATOR_MNEMONIC is not set or not a valid phrase.');
-const op = deriveOperatorKeys(CSL, phrase!);
+const op = deriveOperatorKeys(CSL, phrase!, index);
 if (toHex(operatorCommitmentOf(op.mintSecret)) !== toHex(onChain.operator)) stop("This phrase is not the bridge's operator.");
 if (op.coldShare.paymentKeyHashHex !== config.cardano.coldShareKeyHashHex) stop("This phrase's cold share is not the lock address's.");
 
@@ -64,7 +73,7 @@ for (const p of input.payouts) {
 const waiting = [...onChain.burns].map(([id, b]) => ({ id: toHex(id), amount: b.amount, dest: b.dest }));
 const awaitingMark = waiting.filter((b) => paidOnCardano.has(b.id));
 const toPay = waiting.filter((b) => !paidOnCardano.has(b.id));
-console.log(`Contract:  bridge ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago): ${waiting.length} burn(s) waiting`);
+console.log(`Contract:  bridge ${index}, ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago): ${waiting.length} burn(s) waiting`);
 for (const b of awaitingMark) console.log(`  burn ${b.id.slice(0, 16)}…: paid on Cardano in ${paidOnCardano.get(b.id)!.slice(0, 16)}…, not marked yet: run cold:bridge-mark-paid`);
 const burn = toPay[0];
 if (!burn) {

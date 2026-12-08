@@ -14,8 +14,8 @@ import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
 import * as R from '@midnight-ntwrk/compact-runtime';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { BRIDGE_PINS } from './bridgepins.js';
-import { deriveOperatorKeys, openAsOperator, operatorCommitmentOf } from './bridgeops.js';
+import { bridgePinsFor } from './bridgecontracts.js';
+import { bridgeIndexOf, deriveOperatorKeys, openAsOperator, operatorCommitmentOf } from './bridgeops.js';
 import type { PayoutInput } from './bridgepayout.js';
 import { buildContractCall } from './coldcontract.js';
 import { NETWORK } from './config.js';
@@ -34,14 +34,23 @@ const stop = (why: string): never => {
 if (NETWORK !== 'preview') stop('The bridge is on Midnight Preview: set MIDNIGHT_NETWORK=preview.');
 const startedAt = Date.now();
 const now = new Date();
-const pinned = BRIDGE_PINS.contracts.preview!;
 const config = JSON.parse(readFileSync(flag('config', 'bridge-config.json'), 'utf8'));
+if (config?.kind !== 'bridge-config') stop('The config is not a bridge-config file.');
+let index = 0;
+let pins: ReturnType<typeof bridgePinsFor>;
+try {
+  index = bridgeIndexOf(config);
+  pins = bridgePinsFor('preview', index);
+} catch (e) {
+  stop(`The config: ${e instanceof Error ? e.message : String(e)}`);
+}
+const pinned = pins!.contracts.preview!;
 const input = JSON.parse(readFileSync(flag('input', 'bridge-payout-input.json'), 'utf8')) as PayoutInput;
 if (config.midnight?.contractAddress !== pinned || input.kind !== 'bridge-payout-input' || input.contractAddress !== pinned || input.lockAddress !== config.cardano.lockAddress) {
   stop('The config or the payout input is not for the pinned bridge contract.');
 }
-const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), NETWORK, now, BRIDGE_PINS);
-const files = await loadKeyFiles(flag('keys', 'prover-keys'), flag('bridge', 'bridge'), BRIDGE_PINS);
+const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), NETWORK, now, pins!);
+const files = await loadKeyFiles(flag('keys', 'prover-keys'), flag('bridge', 'bridge'), pins!);
 type Burn = { amount: bigint; dest: Uint8Array };
 const mod = await importCheckedContract<{
   Contract: new (w: object) => never;
@@ -52,7 +61,7 @@ const onChain = mod.ledger(R.ContractState.deserialize(states.contractState.seri
 const phrase = process.env.BRIDGE_OPERATOR_MNEMONIC?.trim().split(/\s+/).join(' ');
 delete process.env.BRIDGE_OPERATOR_MNEMONIC;
 if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_OPERATOR_MNEMONIC is not set or not a valid phrase.');
-const op = deriveOperatorKeys(CSL, phrase!);
+const op = deriveOperatorKeys(CSL, phrase!, index);
 if (toHex(operatorCommitmentOf(op.mintSecret)) !== toHex(onChain.operator)) stop("This phrase is not the bridge's operator.");
 
 const paidOnCardano = new Map<string, string>();
@@ -70,7 +79,7 @@ if (!burn) {
   process.exit(0);
 }
 const ttl = new Date(now.getTime() + 60 * 60_000);
-console.log(`Contract:  bridge ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago)`);
+console.log(`Contract:  bridge ${index}, ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago)`);
 console.log(`Burn:      ${burn.id}  (${burn.amount} units), paid on Cardano preprod in ${paidOnCardano.get(burn.id)}`);
 console.log(`Expires:   ${localStamp(ttl)}`);
 const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -93,7 +102,7 @@ try {
   }, sha256hex);
   const p0 = Date.now();
   console.log(`Proving (started ${localStamp(new Date())})...`);
-  const proven = await proveCall(built.tx as never, files, states.address, [], BRIDGE_PINS);
+  const proven = await proveCall(built.tx as never, files, states.address, [], pins!);
   console.log(`Proved in ${elapsed(Date.now() - p0)}.`);
   bytes = proven.bind().serialize();
   checkFinal(ledgerV9.Transaction.deserialize('signature', 'proof', 'binding', bytes), NETWORK);

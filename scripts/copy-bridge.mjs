@@ -28,4 +28,5 @@ for (const [name, rel] of Object.entries(BRIDGE_FILES)) {
   console.log(`  ${name.padEnd(17)} ${String(bytes.length).padStart(10)} bytes  ok`);
 }
 writeFileSync(join(out, 'SHA256SUMS'), sums.join('\n') + '\n');
-console.log(`Wrote ${out}/ (${sums.length} files and SHA256SUMS) for the ${Object.keys(BRIDGE_PINS.contracts).join(', ')} bridge contract.`);
+const pinned = Object.entries(BRIDGE_PINS.bridges).map(([net, b]) => `${net} bridge(s) ${Object.keys(b).join(', ')}`).join('; ');
+console.log(`Wrote ${out}/ (${sums.length} files and SHA256SUMS), shared by every bridge contract pinned (${pinned}).`);

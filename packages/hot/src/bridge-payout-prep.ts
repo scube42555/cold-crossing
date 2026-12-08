@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { deriveHotShare } from './bridgeops.js';
+import { bridgeIndexOf, deriveHotShare } from './bridgeops.js';
 import { type PayoutInput, PAYOUT_METADATA_LABEL, sealedFromPayoutMetadata } from './bridgepayout.js';
 import { type CardanoParams, amountText } from './cardano.js';
 import { demeter, tip, utxosAt } from './demeter.js';
@@ -30,7 +30,7 @@ if (!phrase || !validateMnemonic(phrase, wordlist)) {
   console.error('BRIDGE_HOT_MNEMONIC is not set or not a valid phrase (it names the fee wallet).');
   process.exit(2);
 }
-const hot = deriveHotShare(CSL, phrase);
+const hot = deriveHotShare(CSL, phrase, bridgeIndexOf(config));
 if (hot.paymentKeyHashHex !== config.cardano.hotShareKeyHashHex) {
   console.error(`This phrase is not the bridge's hot share (its key hash is not the one in ${configFile}).`);
   process.exit(1);

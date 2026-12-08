@@ -15,8 +15,8 @@ import { createInterface } from 'node:readline/promises';
 import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
 import * as R from '@midnight-ntwrk/compact-runtime';
-import { BRIDGE_PINS } from './bridgepins.js';
-import { MAX_SEALED_PAYLOAD, sealToOperator } from './bridgeops.js';
+import { bridgePinsFor } from './bridgecontracts.js';
+import { MAX_SEALED_PAYLOAD, bridgeIndexOf, sealToOperator } from './bridgeops.js';
 import { CARDANO_NETWORK_ID } from './cardano.js';
 import { buildContractCall } from './coldcontract.js';
 import { balancesOf, planSpend, rebuildFromFeed, spendTtl } from './coldshielded.js';
@@ -53,9 +53,18 @@ if (!sizeText || !cardanoAddress) stop('Usage: node dist/bridge-burn.js <size: 1
 
 // ---- Untrusted inputs first, before any key is touched. ----
 const now = new Date();
-const pinned = BRIDGE_PINS.contracts[NETWORK]!;
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
-if (config.kind !== 'bridge-config' || config.midnight?.contractAddress !== pinned) stop(`${configPath} is not the config of the pinned bridge contract ${pinned}.`);
+if (config?.kind !== 'bridge-config') stop(`${configPath} is not a bridge-config file.`);
+let index = 0;
+let pins: ReturnType<typeof bridgePinsFor>;
+try {
+  index = bridgeIndexOf(config);
+  pins = bridgePinsFor(NETWORK, index);
+} catch (e) {
+  stop(`${configPath}: ${e instanceof Error ? e.message : String(e)}`);
+}
+const pinned = pins!.contracts[NETWORK]!;
+if (config.midnight?.contractAddress !== pinned) stop(`${configPath} is not the config of bridge ${index}'s pinned contract ${pinned}.`);
 const sizeIndex = ['1', '10', '100'].indexOf(sizeText!);
 if (sizeIndex < 0) stop('The size must be 1, 10 or 100 (tUSDM): the bridge only takes its fixed sizes.');
 const amount = BigInt(config.sizes[sizeIndex]);
@@ -72,11 +81,11 @@ try {
 if (destBytes!.length > MAX_SEALED_PAYLOAD) stop('That Cardano address is too long to seal.');
 const sealed = sealToOperator(Uint8Array.from(Buffer.from(config.operator.encryptionPublicKeyHex, 'hex')), destBytes!);
 
-const { feed, states, ageMinutes } = readContractFeed(feedPath, NETWORK, now, BRIDGE_PINS);
+const { feed, states, ageMinutes } = readContractFeed(feedPath, NETWORK, now, pins!);
 const zfeed = inspectFeed(readFileSync(zswapFeedPath, 'utf8'));
 assertFeedFor(zfeed, NETWORK);
 const ttl = spendTtl(zfeed, now);
-const files = await loadKeyFiles(keysDir, bridgeDir, BRIDGE_PINS);
+const files = await loadKeyFiles(keysDir, bridgeDir, pins!);
 type BridgeModule = {
   Contract: new (w: object) => never;
   ledger: (s: unknown) => { size1: bigint; size2: bigint; size3: bigint; totalMinted: bigint };
@@ -118,7 +127,7 @@ try {
 
 console.log(`Started:   ${localStamp(new Date(startedAt))}`);
 console.log(`Network:   Midnight ${NETWORK}`);
-console.log(`Contract:  bridge ${feed.contractAddress} (pinned; feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.totalMinted} units out)`);
+console.log(`Contract:  bridge ${index}, ${feed.contractAddress} (pinned; feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.totalMinted} units out)`);
 console.log(`Holds:     ${have?.total ?? 0n} units of the bridged token in ${have?.count ?? 0} coin(s), found in the zswap feed`);
 console.log(`Burn:      ${amount} units (${sizeText} tUSDM); spends ${plan.inputs.length} coin(s) (${plan.inputs.map((c) => c.value).join(' + ')}), change ${plan.change} back to this wallet`);
 console.log(`Pay to:    ${cardanoAddress}  on Cardano preprod (sealed to the operator: only the operator reads it)`);
@@ -164,7 +173,7 @@ try {
   const unproven = (built.tx as unknown as ledgerV9.UnprovenTransaction).merge(ledgerV9.Transaction.fromParts(NETWORK, offer));
   const p0 = Date.now();
   console.log(`Proving (started ${localStamp(new Date())}); the machine is busy until it finishes...`);
-  const bound = (await proveCall(unproven, files, states.address, [], BRIDGE_PINS)).bind();
+  const bound = (await proveCall(unproven, files, states.address, [], pins!)).bind();
   console.log(`Proved in ${elapsed(Date.now() - p0)}.`);
   checkFinal(bound, NETWORK);
   bytes = bound.serialize();

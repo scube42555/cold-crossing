@@ -113,6 +113,11 @@ class Stop(Exception):
     """The session cannot go on; the message says why."""
 
 
+def operator_identity(pub):
+    """What makes a bridge-operator file one bridge's: its number (absent before there were several: 0) and its keys."""
+    return (pub.get("bridgeIndex", 0), pub.get("operatorCommitmentHex"), pub.get("encryptionPublicKeyHex"), pub.get("coldShareKeyHashHex"))
+
+
 def span(seconds):
     s = int(round(abs(seconds)))
     return "%d s" % s if s < 60 else "%d min %d s" % divmod(s, 60) if s < 3600 else "%d h %d min" % (s // 3600, s % 3600 // 60)
@@ -714,9 +719,12 @@ class Cold:
     def operator_panel(self, config):
         """The operator's public values from its phrase (bridge-operator), checked against this bridge's config, so a
         wrong phrase stops here; bridge-operator.json saved on SHARE the first time, checked after."""
+        index = config.get("bridgeIndex", 0)  # a config from before bridge numbers is bridge 0
+        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index <= 999:
+            raise Stop("%s names no valid bridge number (0 to 999). Nothing was sent." % BRIDGE_CONFIG)
         tmp = tempfile.mkdtemp(prefix="cold-operator-")
         try:
-            p = subprocess.run([self.node, self.script("bridge-operator"), "--out", os.path.join(tmp, OPERATOR_PUBLIC)], cwd=tmp,
+            p = subprocess.run([self.node, self.script("bridge-operator"), "--index", str(index), "--out", os.path.join(tmp, OPERATOR_PUBLIC)], cwd=tmp,
                                env=self.operator_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, timeout=120)
             made = os.path.join(tmp, OPERATOR_PUBLIC)
@@ -731,13 +739,13 @@ class Cold:
         if mine != theirs:
             raise Stop("the phrase in BRIDGE_OPERATOR_MNEMONIC is not this bridge's operator (its commitment or keys differ from "
                        "%s). A mistyped phrase? Nothing was sent." % BRIDGE_CONFIG)
-        self.say("Operator (from BRIDGE_OPERATOR_MNEMONIC): commitment %s..., matches %s." % (mine[0][:16], BRIDGE_CONFIG))
+        self.say("Operator (from BRIDGE_OPERATOR_MNEMONIC, bridge %d): commitment %s..., matches %s." % (index, mine[0][:16], BRIDGE_CONFIG))
         if not os.path.isfile(OPERATOR_PUBLIC):
             if self.ask("Type SHARE to save %s (the operator's public values; anything else stops): " % OPERATOR_PUBLIC) != "SHARE":
                 raise Stop("%s not saved; nothing was sent" % OPERATOR_PUBLIC)
             of.write_whole(OPERATOR_PUBLIC, data, False)
             self.say("Saved %s." % OPERATOR_PUBLIC)
-        elif json.loads(of.slurp(OPERATOR_PUBLIC)) != pub:
+        elif operator_identity(json.loads(of.slurp(OPERATOR_PUBLIC))) != operator_identity(pub):
             raise Stop("%s here is another operator's. Move it aside if this bridge has a new operator. Nothing was sent." % OPERATOR_PUBLIC)
 
     def lock(self, size, to=None):

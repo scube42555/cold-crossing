@@ -80,3 +80,22 @@ export const utxosAt = async (d: Demeter, address: string) => {
 };
 
 export const tip = (d: Demeter) => d.get<{ slot: number; height: number; time: number; hash: string }>('/blocks/latest');
+
+/** The transactions touching `address`, oldest first, at most `max` (an address never used has none). */
+export const addressHistory = async (d: Demeter, address: string, max = 10_000) => {
+  type AddrTx = { tx_hash: string; block_height: number; block_time: number };
+  const all: AddrTx[] = [];
+  for (let page = 1; all.length < max; page++) {
+    const batch = await d.get<AddrTx[]>(`/addresses/${address}/transactions?order=asc&page=${page}`, { notFound: [] });
+    all.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return all.slice(0, max);
+};
+
+/** A transaction's inputs and outputs (addresses and amounts). */
+export const txUtxos = (d: Demeter, txHash: string) =>
+  d.get<{ inputs: { address: string }[]; outputs: { address: string; output_index: number; amount: { unit: string; quantity: string }[] }[] }>(`/txs/${txHash}/utxos`);
+
+/** A transaction's metadata, one entry per label. */
+export const txMetadata = (d: Demeter, txHash: string) => d.get<{ label: string; json_metadata: unknown }[]>(`/txs/${txHash}/metadata`, { notFound: [] });

@@ -16,11 +16,12 @@ import { fromHex } from './hex.js';
 import { indexerQuery } from './indexer.js';
 import { WNIGHT_PINS } from './wnightpins.js';
 import { BRIDGE_PINS } from './bridgepins.js';
+import { pinnedBridgeIndex } from './bridgecontracts.js';
 
 const [addressArg, out = 'cold-contract.feed.json'] = process.argv.slice(2);
 const address = (addressArg ?? WNIGHT_PINS.contracts[NETWORK] ?? '').toLowerCase();
 if (!/^[0-9a-f]{64}$/.test(address)) throw new Error(`No wnight contract is pinned for ${NETWORK}; give the contract address (64 hex).`);
-const pinnedName = address === WNIGHT_PINS.contracts[NETWORK] ? 'wnight' : address === BRIDGE_PINS.contracts[NETWORK] ? 'bridge' : undefined;
+const pinnedName = address === WNIGHT_PINS.contracts[NETWORK] ? 'wnight' : pinnedBridgeIndex(NETWORK, address) !== undefined ? 'bridge' : undefined;
 if (addressArg && !pinnedName) {
   console.warn(`WARNING: ${address} is neither the pinned wnight nor the pinned bridge contract; the cold scripts will refuse this feed.`);
 }

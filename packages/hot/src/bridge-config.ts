@@ -1,19 +1,17 @@
 // Hot: the bridge's configuration for Cardano preprod ↔ Midnight preview (BRIDGE-DESIGN.md phase B3, step b).
 //   read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC
 //   node dist/bridge-config.js --asset <Cardano unit: policy id + asset name hex> [--operator bridge-operator.json] [--out bridge-config.json]
-// Combines the operator's public file (from the cold machine) with the hot share (from the second phrase, kept here)
-// into the 2-of-2 lock address, and fixes the token and the sizes (1, 10 and 100 tUSDM). Writes bridge-config.json:
-// public values only. The Midnight contract's address is added when it is deployed (step c).
+// Combines the operator's public file (from the cold machine, for one bridge number) with the hot share of the same
+// number (from the second phrase, kept here) into the 2-of-2 lock address, and fixes the token and the sizes (1, 10 and
+// 100 tUSDM). Writes bridge-config.json: public values only. The Midnight contract's address is added when it is
+// deployed (step c); then hot:bridge-register records the bridge on Cardano, so bridge-discover can rebuild this file.
 import { readFileSync, writeFileSync } from 'node:fs';
 import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { type OperatorPublic, cardanoAssetId, deriveHotShare, lockScript } from './bridgeops.js';
+import { BRIDGE_SIZES, bridgeConfigOf, cardanoAssetId, checkOperatorPublic, deriveHotShare, lockScript } from './bridgeops.js';
 import { assetNameText } from './cardano.js';
 import { sha256hex } from './mqr.js';
-
-/** The bridge's sizes, in the token's smallest units (tUSDM: 6 decimals assumed): 1, 10 and 100 tUSDM. */
-export const BRIDGE_SIZES = ['1000000', '10000000', '100000000'] as const;
 
 const flag = (name: string): string | undefined => {
   const i = process.argv.indexOf(`--${name}`);
@@ -27,9 +25,8 @@ if (!asset) {
   console.error('       (cardano-balance lists the full units of the tokens an address holds)');
   process.exit(2);
 }
-let assetId: Uint8Array;
 try {
-  assetId = cardanoAssetId(asset);
+  cardanoAssetId(asset);
 } catch (e) {
   console.error(`--asset ${asset}: ${e instanceof Error ? e.message : String(e)}`);
   console.error('Give the token\'s full unit, as cardano-balance lists it under "Tokens (full units ...)".');
@@ -41,24 +38,19 @@ if (!phrase || !validateMnemonic(phrase, wordlist)) {
   console.error('BRIDGE_HOT_MNEMONIC is not set or not a valid phrase. Set it with: read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC');
   process.exit(2);
 }
-const op = JSON.parse(readFileSync(operatorFile, 'utf8')) as OperatorPublic;
-if (op.kind !== 'bridge-operator' || op.version !== 1 || !/^[0-9a-f]{64}$/.test(op.operatorCommitmentHex) || !/^[0-9a-f]{64}$/.test(op.encryptionPublicKeyHex) || !/^[0-9a-f]{56}$/.test(op.coldShareKeyHashHex)) {
-  console.error(`${operatorFile} is not a bridge-operator file (version 1) from cold:bridge-operator.`);
+let op: ReturnType<typeof checkOperatorPublic>;
+try {
+  op = checkOperatorPublic(JSON.parse(readFileSync(operatorFile, 'utf8')), operatorFile);
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
   process.exit(2);
 }
-const hot = deriveHotShare(CSL, phrase);
+const hot = deriveHotShare(CSL, phrase, op.bridgeIndex);
 const lock = lockScript(CSL, hot.paymentKeyHashHex, op.coldShareKeyHashHex);
-const config = {
-  kind: 'bridge-config',
-  version: 1,
-  cardano: { network: 'preprod', asset, lockAddress: lock.address, lockScriptHex: lock.scriptHex, hotShareKeyHashHex: hot.paymentKeyHashHex, coldShareKeyHashHex: op.coldShareKeyHashHex },
-  midnight: { network: 'preview', contractAddress: null as string | null },
-  operator: { commitmentHex: op.operatorCommitmentHex, encryptionPublicKeyHex: op.encryptionPublicKeyHex },
-  cardanoAssetIdHex: Buffer.from(assetId).toString('hex'),
-  sizes: [...BRIDGE_SIZES],
-};
+const config = bridgeConfigOf(op, hot.paymentKeyHashHex, lock, asset, BRIDGE_SIZES, null);
 const text = JSON.stringify(config, null, 2) + '\n';
 writeFileSync(out, text);
+console.log(`Bridge:        ${op.bridgeIndex}`);
 console.log(`Token:         ${asset.slice(0, 16)}….${assetNameText(asset.slice(56))}`);
 console.log(`Sizes:         ${BRIDGE_SIZES.join(', ')} units`);
 console.log(`Lock address:  ${lock.address}  (needs the hot share ${hot.paymentKeyHashHex.slice(0, 12)}… and the cold share ${op.coldShareKeyHashHex.slice(0, 12)}…)`);

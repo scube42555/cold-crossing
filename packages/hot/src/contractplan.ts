@@ -5,6 +5,7 @@
 import { type SnapshotLike, type TxDetails, NIGHT, amountText } from './txinfo.js';
 import { localStamp } from './timefmt.js';
 import { BRIDGE_PINS } from './bridgepins.js';
+import { pinnedBridgeIndex } from './bridgecontracts.js';
 import { NETWORK } from './config.js';
 
 export type CallInfo = { address: string; entryPoint: string };
@@ -42,11 +43,11 @@ export const describeContractPlan = (
   now: Date = new Date(),
 ): string[] => {
   const lines: string[] = [];
-  const bridge = BRIDGE_PINS.contracts[NETWORK];
   for (const c of calls) {
     const known = wnight !== undefined && c.address === wnight;
-    const isBridge = bridge !== undefined && c.address === bridge;
-    lines.push(`Call:     ${known ? 'wnight' : isBridge ? 'bridge' : 'contract'} ${c.entryPoint}, at ${c.address}${known ? '  (the pinned wnight contract)' : isBridge ? '  (the pinned bridge contract)' : ''}`);
+    const bridgeIndex = pinnedBridgeIndex(NETWORK, c.address);
+    const isBridge = bridgeIndex !== undefined;
+    lines.push(`Call:     ${known ? 'wnight' : isBridge ? 'bridge' : 'contract'} ${c.entryPoint}, at ${c.address}${known ? '  (the pinned wnight contract)' : isBridge ? `  (pinned bridge ${bridgeIndex})` : ''}`);
     if (isBridge) {
       if (!(BRIDGE_PINS.circuits as readonly string[]).includes(String(c.entryPoint))) lines.push(`WARNING:  the bridge has no entry point ${c.entryPoint}.`);
       if (c.entryPoint === 'mint') lines.push('Mints:    the bridged token as a shielded coin to the destination sealed in its Cardano lock (the cold machine showed it)');

@@ -22,8 +22,8 @@ import * as R from '@midnight-ntwrk/compact-runtime';
 import { MidnightBech32m, ShieldedAddress, ShieldedCoinPublicKey, ShieldedEncryptionPublicKey } from '@midnightntwrk/wallet-sdk';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { BRIDGE_PINS } from './bridgepins.js';
-import { type BridgePending, deriveOperatorKeys, destinationFromPayload, lockKey, openAsOperator, operatorCommitmentOf } from './bridgeops.js';
+import { bridgePinsFor } from './bridgecontracts.js';
+import { type BridgePending, bridgeIndexOf, deriveOperatorKeys, destinationFromPayload, lockKey, openAsOperator, operatorCommitmentOf } from './bridgeops.js';
 import { buildContractCall } from './coldcontract.js';
 import { NETWORK, NETWORK_ID } from './config.js';
 import { toHex } from './hex.js';
@@ -51,15 +51,24 @@ if (!Number.isFinite(ttlMinutes) || ttlMinutes <= 0 || ttlMinutes > 120) stop('T
 
 // ---- Untrusted inputs first, before the phrase is read. ----
 const now = new Date();
-const pinned = BRIDGE_PINS.contracts[NETWORK]!;
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
-if (config.kind !== 'bridge-config' || config.midnight?.contractAddress !== pinned) stop(`${configPath} is not the config of the pinned bridge contract ${pinned}.`);
+if (config?.kind !== 'bridge-config') stop(`${configPath} is not a bridge-config file.`);
+let index = 0;
+let pins: ReturnType<typeof bridgePinsFor>;
+try {
+  index = bridgeIndexOf(config);
+  pins = bridgePinsFor(NETWORK, index);
+} catch (e) {
+  stop(`${configPath}: ${e instanceof Error ? e.message : String(e)}`);
+}
+const pinned = pins!.contracts[NETWORK]!;
+if (config.midnight?.contractAddress !== pinned) stop(`${configPath} is not the config of bridge ${index}'s pinned contract ${pinned}.`);
 const pending = JSON.parse(readFileSync(pendingPath, 'utf8')) as BridgePending;
 if (pending.kind !== 'bridge-pending' || pending.version !== 1 || pending.contractAddress !== pinned || pending.lockAddress !== config.cardano.lockAddress) {
   stop(`${pendingPath} is not a bridge-scan file for this bridge.`);
 }
-const { feed, states, ageMinutes } = readContractFeed(feedPath, NETWORK, now, BRIDGE_PINS);
-const files = await loadKeyFiles(keysDir, bridgeDir, BRIDGE_PINS);
+const { feed, states, ageMinutes } = readContractFeed(feedPath, NETWORK, now, pins!);
+const files = await loadKeyFiles(keysDir, bridgeDir, pins!);
 type BridgeModule = {
   Contract: new (w: object) => never;
   ledger: (s: unknown) => { operator: Uint8Array; minted: { member(k: Uint8Array): boolean }; size1: bigint; size2: bigint; size3: bigint; totalMinted: bigint; mints: bigint };
@@ -74,7 +83,7 @@ const color = R.rawTokenType(mod.pureCircuits.bridgeDomain(), states.address);
 const phrase = process.env.BRIDGE_OPERATOR_MNEMONIC?.trim().split(/\s+/).join(' ');
 delete process.env.BRIDGE_OPERATOR_MNEMONIC;
 if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_OPERATOR_MNEMONIC is not set or not a valid phrase. Set it with: read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC');
-const op = deriveOperatorKeys(CSL, phrase!);
+const op = deriveOperatorKeys(CSL, phrase!, index);
 if (toHex(operatorCommitmentOf(op.mintSecret)) !== toHex(onChain.operator)) stop("This phrase is not the bridge's operator: its commitment is not the contract's.");
 
 // The first lock not minted yet.
@@ -100,7 +109,7 @@ const destAddress = MidnightBech32m.encode(
 const ttl = new Date(now.getTime() + ttlMinutes * 60_000);
 console.log(`Started:   ${localStamp(new Date(startedAt))}`);
 console.log(`Network:   Midnight ${NETWORK}`);
-console.log(`Contract:  bridge ${states.address} (pinned; feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.mints} mint(s) so far, ${onChain.totalMinted} units out)`);
+console.log(`Contract:  bridge ${index}, ${states.address} (pinned; feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.mints} mint(s) so far, ${onChain.totalMinted} units out)`);
 console.log(`Lock:      ${lock.txHash}#${lock.index} on Cardano preprod, block ${lock.blockHeight}, ${localStamp(new Date(lock.blockTime * 1000))}`);
 console.log(`           ${notMinted.length} lock(s) not minted yet in the scan; this is the first.`);
 console.log(`Mint:      ${amount} units (${Number(amount) / 1e6} tUSDM) as a shielded coin of token ${color.slice(0, 8)}…${color.slice(-8)}`);
@@ -143,7 +152,7 @@ try {
   if (built.newCoins.length !== 0) throw new Error('The call makes a coin for the caller; a mint makes one only for the destination.');
   const p0 = Date.now();
   console.log(`Proving (started ${localStamp(new Date())}); the machine is busy until it finishes...`);
-  const proven = await proveCall(built.tx as never, files, states.address, [], BRIDGE_PINS);
+  const proven = await proveCall(built.tx as never, files, states.address, [], pins!);
   console.log(`Proved in ${elapsed(Date.now() - p0)}.`);
   bytes = proven.bind().serialize();
   // Well formed, proofs verify, and the shielded part nets to minus the minted amount (the contract's mint pays for it).

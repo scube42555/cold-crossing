@@ -9,6 +9,14 @@
 // The lock address's hot share is the CIP-1852 key of a SECOND phrase, kept on the hot machine: the address is a native
 // script needing both signatures, so neither machine can release locked tokens alone.
 //
+// Several bridges from the same two phrases. Each bridge has a number N (0, 1, 2, ...). Both shares are the CIP-1852 key
+// of account N' (m/1852'/1815'/N'/0/0), and the operator's other secrets add ", bridge N" to their labels, so every bridge
+// has its own lock address, fee wallet, mint secret, salt and encryption key, and nothing links two bridges on chain.
+// Bridge 0 keeps the labels and account 0' it had before there were several: the bridge deployed on 2026-12-05 is
+// bridge 0. N is not secret. If every file is lost, bridge-discover finds the bridges again from the two phrases alone:
+// it walks N = 0, 1, 2, ... and reads each lock address's and fee wallet's history, and each bridge's registration (a
+// transaction from its own fee wallet, label 8547, naming its token, contract and sizes).
+//
 // Encryption to the operator (`sealToOperator`): a fresh X25519 key per message, HKDF-SHA256 over the shared secret,
 // ChaCha20-Poly1305. Every ciphertext is exactly 128 bytes (version, ephemeral key, 79 padded bytes, tag), so its length
 // says nothing about what is inside, and it fits bridge.compact's `dest: Bytes<128>` as it is.
@@ -28,6 +36,24 @@ const label = (purpose: string): Uint8Array => te.encode(`cold-crossing bridge v
 /** 32 bytes for `purpose` from the phrase's BIP-39 seed. */
 const derive = (seed: Uint8Array, purpose: string): Uint8Array => hkdf(sha256, seed, te.encode('cold-crossing bridge operator'), label(purpose), 32);
 
+/** A bridge's sizes, in the token's smallest units (tUSDM: 6 decimals assumed): 1, 10 and 100 tUSDM. */
+export const BRIDGE_SIZES = ['1000000', '10000000', '100000000'] as const;
+
+/** The highest bridge number the scripts accept: far more bridges than anyone runs, and a bounded scan. */
+export const MAX_BRIDGE_INDEX = 999;
+
+/** `n` if it is a bridge number (a whole number from 0 to MAX_BRIDGE_INDEX), else an error saying so. */
+export const checkBridgeIndex = (n: unknown): number => {
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > MAX_BRIDGE_INDEX) throw new Error(`A bridge number is a whole number from 0 to ${MAX_BRIDGE_INDEX}.`);
+  return n;
+};
+
+/** The bridge number a bridge-operator or bridge-config file names. A file without one is bridge 0 (written before there were several). */
+export const bridgeIndexOf = (file: { bridgeIndex?: unknown } | null | undefined): number => (file?.bridgeIndex === undefined ? 0 : checkBridgeIndex(file.bridgeIndex));
+
+/** Bridge 0's labels are the original ones; every other bridge's add its number. */
+const forBridge = (purpose: string, index: number): string => (index === 0 ? purpose : `${purpose}, bridge ${index}`);
+
 export type OperatorKeys = {
   /** bridge.compact's operatorSecret witness. */
   mintSecret: Uint8Array;
@@ -40,21 +66,22 @@ export type OperatorKeys = {
   coldShare: ReturnType<typeof deriveCardanoAccount>;
 };
 
-/** The operator's keys from the operator recovery phrase (cold machine only). */
-export const deriveOperatorKeys = (csl: CSL, phrase: string): OperatorKeys => {
+/** Bridge `index`'s operator keys from the operator recovery phrase (cold machine only). */
+export const deriveOperatorKeys = (csl: CSL, phrase: string, index = 0): OperatorKeys => {
+  checkBridgeIndex(index);
   const seed = mnemonicToSeedSync(phrase, '');
-  const encryptionSecret = derive(seed, 'x25519 encryption key');
+  const encryptionSecret = derive(seed, forBridge('x25519 encryption key', index));
   return {
-    mintSecret: derive(seed, 'mint secret'),
-    lockSalt: derive(seed, 'lock key salt'),
+    mintSecret: derive(seed, forBridge('mint secret', index)),
+    lockSalt: derive(seed, forBridge('lock key salt', index)),
     encryptionSecret,
     encryptionPublicKey: x25519.getPublicKey(encryptionSecret),
-    coldShare: deriveCardanoAccount(csl, mnemonicToEntropy(phrase, wordlist)),
+    coldShare: deriveCardanoAccount(csl, mnemonicToEntropy(phrase, wordlist), false, index),
   };
 };
 
-/** The hot share of the lock address, from the second (hot) phrase. */
-export const deriveHotShare = (csl: CSL, phrase: string) => deriveCardanoAccount(csl, mnemonicToEntropy(phrase, wordlist));
+/** Bridge `index`'s hot share of the lock address, from the second (hot) phrase. Its own address is the bridge's fee wallet. */
+export const deriveHotShare = (csl: CSL, phrase: string, index = 0) => deriveCardanoAccount(csl, mnemonicToEntropy(phrase, wordlist), false, checkBridgeIndex(index));
 
 // ---------------------------------------------------------------- the Cardano lock address
 
@@ -146,6 +173,8 @@ export const cardanoAssetId = (unitHex: string): Uint8Array => {
 export type OperatorPublic = {
   kind: 'bridge-operator';
   version: 1;
+  /** Which bridge of this operator phrase (absent in files written before there were several: bridge 0). */
+  bridgeIndex?: number;
   /** bridge.compact's constructor argument: the commitment to the mint secret. */
   operatorCommitmentHex: string;
   /** Destinations are sealed to this X25519 key. */
@@ -154,13 +183,39 @@ export type OperatorPublic = {
   coldShareKeyHashHex: string;
 };
 
-export const operatorPublic = (keys: OperatorKeys): OperatorPublic => ({
+export const operatorPublic = (keys: OperatorKeys, index = 0): OperatorPublic => ({
   kind: 'bridge-operator',
   version: 1,
+  bridgeIndex: checkBridgeIndex(index),
   operatorCommitmentHex: Buffer.from(operatorCommitmentOf(keys.mintSecret)).toString('hex'),
   encryptionPublicKeyHex: Buffer.from(keys.encryptionPublicKey).toString('hex'),
   coldShareKeyHashHex: keys.coldShare.paymentKeyHashHex,
 });
+
+/** `v` if it is a bridge-operator file (version 1), else an error naming `what`. Untrusted input: it crossed from the cold machine. */
+export const checkOperatorPublic = (v: unknown, what: string): OperatorPublic & { bridgeIndex: number } => {
+  const op = v as OperatorPublic;
+  if (op?.kind !== 'bridge-operator' || op.version !== 1 || !/^[0-9a-f]{64}$/.test(String(op.operatorCommitmentHex)) || !/^[0-9a-f]{64}$/.test(String(op.encryptionPublicKeyHex)) || !/^[0-9a-f]{56}$/.test(String(op.coldShareKeyHashHex))) {
+    throw new Error(`${what} is not a bridge-operator entry (version 1) from cold:bridge-operator.`);
+  }
+  return { ...op, bridgeIndex: bridgeIndexOf(op) };
+};
+
+/** bridge-operators.json: cold → hot, public. One bridge-operator entry per bridge number, for bridge-discover. */
+export type OperatorPublicList = { kind: 'bridge-operators'; version: 1; operators: OperatorPublic[] };
+
+/** The entries of a bridge-operators file, checked: consecutive bridge numbers from the first, at most MAX_BRIDGE_INDEX + 1. */
+export const checkOperatorPublicList = (v: unknown): (OperatorPublic & { bridgeIndex: number })[] => {
+  const l = v as OperatorPublicList;
+  if (l?.kind !== 'bridge-operators' || l.version !== 1 || !Array.isArray(l.operators) || l.operators.length === 0 || l.operators.length > MAX_BRIDGE_INDEX + 1) {
+    throw new Error('Not a bridge-operators file (version 1) from cold:bridge-operator --count.');
+  }
+  const ops = l.operators.map((o, i) => checkOperatorPublic(o, `Entry ${i}`));
+  ops.forEach((o, i) => {
+    if (o.bridgeIndex !== ops[0]!.bridgeIndex + i) throw new Error('A bridge-operators file whose bridge numbers are not consecutive.');
+  });
+  return ops;
+};
 
 // ---------------------------------------------------------------- a lock's metadata
 
@@ -251,3 +306,86 @@ export const locksInTransaction = (
   else locks.push({ txHash: tx.txHash, index: o.output_index, quantity: q!, size, sealedHex: sealedHex!, blockHeight: tx.blockHeight, blockTime: tx.blockTime });
   return { locks, rejected };
 };
+
+// ---------------------------------------------------------------- a bridge's registration
+
+/**
+ * The metadata label of a bridge's registration: a transaction from the bridge's own fee wallet (the hot share's key
+ * address, so only the hot phrase can make one) back to itself, naming what bridge-config.json holds that the phrases
+ * cannot give: the Cardano token, the Midnight contract and its token color, and the sizes. bridge-discover rebuilds the
+ * config from it. It links nothing new: the fee wallet already pays every payout of the same lock address.
+ */
+export const REGISTRATION_METADATA_LABEL = 8547;
+
+export type BridgeRegistration = {
+  bridgeIndex: number;
+  /** The lock script's hash (the lock address's payment credential): which lock address this is for. */
+  lockScriptHashHex: string;
+  /** The Cardano token, policy id and asset name hex. */
+  asset: string;
+  sizes: string[];
+  midnightNetwork: 'preview';
+  contractAddress: string;
+  tokenColorHex: string;
+};
+
+const chunks = (h: string): string[] => Array.from({ length: Math.ceil(h.length / 64) }, (_, i) => h.slice(i * 64, i * 64 + 64));
+
+/** A registration's metadata, every string within Cardano's 64 bytes: { v: 1, n, l, a: [asset hex parts], z: sizes, m, c, t }. */
+export const registrationMetadata = (r: BridgeRegistration): { v: number; n: number; l: string; a: string[]; z: string[]; m: string; c: string; t: string } => {
+  checkRegistration(r);
+  return { v: 1, n: r.bridgeIndex, l: r.lockScriptHashHex, a: chunks(r.asset), z: [...r.sizes], m: r.midnightNetwork, c: r.contractAddress, t: r.tokenColorHex };
+};
+
+const checkRegistration = (r: BridgeRegistration): BridgeRegistration => {
+  checkBridgeIndex(r.bridgeIndex);
+  cardanoAssetId(r.asset);
+  if (!/^[0-9a-f]{56}$/.test(r.lockScriptHashHex)) throw new Error('A registration names its lock script by a 28-byte hash.');
+  if (r.sizes.length !== 3 || !r.sizes.every((x) => /^[1-9][0-9]{0,18}$/.test(x))) throw new Error('A registration names three sizes, each a whole number of units.');
+  if (r.midnightNetwork !== 'preview') throw new Error('A registration is for a contract on Midnight Preview.');
+  if (!/^[0-9a-f]{64}$/.test(r.contractAddress) || !/^[0-9a-f]{64}$/.test(r.tokenColorHex)) throw new Error('A registration names a 32-byte contract address and token color.');
+  return r;
+};
+
+/** The registration in a transaction's label-8547 metadata as the chain API returns it, or an error saying what is wrong. */
+export const registrationFromMetadata = (json: unknown): BridgeRegistration => {
+  const m = json as { v?: unknown; n?: unknown; l?: unknown; a?: unknown; z?: unknown; m?: unknown; c?: unknown; t?: unknown };
+  const strings = (x: unknown): x is string[] => Array.isArray(x) && x.every((y) => typeof y === 'string');
+  if (m?.v !== 1 || typeof m.n !== 'number' || typeof m.l !== 'string' || !strings(m.a) || !strings(m.z) || typeof m.c !== 'string' || typeof m.t !== 'string') {
+    throw new Error('Not a bridge registration (label 8547, version 1).');
+  }
+  return checkRegistration({ bridgeIndex: m.n, lockScriptHashHex: m.l, asset: m.a.join(''), sizes: m.z, midnightNetwork: m.m as 'preview', contractAddress: m.c, tokenColorHex: m.t });
+};
+
+/**
+ * Why `r` cannot be bridge `index`'s registration, or undefined if it can. Only a transaction spending from the bridge's
+ * own fee wallet counts (`fromFeeWallet`): anyone can send a transaction to an address with any metadata, so one that
+ * merely arrives there proves nothing.
+ */
+export const registrationProblem = (r: BridgeRegistration, index: number, lockScriptHashHex: string, fromFeeWallet: boolean): string | undefined =>
+  !fromFeeWallet
+    ? 'not sent from the fee wallet (anyone can send to it)'
+    : r.bridgeIndex !== index
+      ? `it names bridge ${r.bridgeIndex}, not ${index}`
+      : r.lockScriptHashHex !== lockScriptHashHex
+        ? 'it names another lock address'
+        : undefined;
+
+/** bridge-config.json, as hot:bridge-config and wnight-cli bridge-deploy write it together; bridge-discover rebuilds it. */
+export const bridgeConfigOf = (
+  op: OperatorPublic & { bridgeIndex: number },
+  hotShareKeyHashHex: string,
+  lock: { address: string; scriptHex: string },
+  asset: string,
+  sizes: readonly string[],
+  midnight: { contractAddress: string; tokenColorHex: string; deployedAt?: string } | null,
+) => ({
+  kind: 'bridge-config' as const,
+  version: 1 as const,
+  bridgeIndex: op.bridgeIndex,
+  cardano: { network: 'preprod', asset, lockAddress: lock.address, lockScriptHex: lock.scriptHex, hotShareKeyHashHex, coldShareKeyHashHex: op.coldShareKeyHashHex },
+  midnight: midnight ? { network: 'preview', ...midnight } : { network: 'preview', contractAddress: null as string | null },
+  operator: { commitmentHex: op.operatorCommitmentHex, encryptionPublicKeyHex: op.encryptionPublicKeyHex },
+  cardanoAssetIdHex: Buffer.from(cardanoAssetId(asset)).toString('hex'),
+  sizes: [...sizes],
+});

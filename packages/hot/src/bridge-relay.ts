@@ -14,7 +14,8 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { BRIDGE_PINS } from './bridgepins.js';
+import { pinnedBridgeIndex } from './bridgecontracts.js';
+import { bridgeIndexOf } from './bridgeops.js';
 
 const dist = import.meta.dirname;
 const ci = process.argv.indexOf('--config');
@@ -23,11 +24,14 @@ if (!existsSync(config)) {
   console.error(`${config} is not in this folder: run the relay in the bridge's working folder.`);
   process.exit(2);
 }
-const address = JSON.parse(readFileSync(config, 'utf8'))?.midnight?.contractAddress;
-if (address !== BRIDGE_PINS.contracts.preview) {
-  console.error(`${config} does not name the pinned bridge contract.`);
+const parsed = JSON.parse(readFileSync(config, 'utf8'));
+const address = parsed?.midnight?.contractAddress;
+const index = bridgeIndexOf(parsed);
+if (pinnedBridgeIndex('preview', address) !== index) {
+  console.error(`${config} does not name bridge ${index}'s pinned contract (npm run pin:bridge with this config, then rebuild).`);
   process.exit(2);
 }
+console.log(`Bridge ${index}: contract ${address}`);
 const hotPhrase = process.env.BRIDGE_HOT_MNEMONIC;
 delete process.env.BRIDGE_HOT_MNEMONIC;
 

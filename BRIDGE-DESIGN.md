@@ -140,7 +140,7 @@ recompute is how the recipient finds the coin. A spike on the local chain settle
 | Key | Where | Used for | If stolen |
 |---|---|---|---|
 | Sponsor (Midnight) | hot, as today | DUST fees, submitting | Only its tNIGHT and DUST, as today |
-| Operator Cardano share **H** | hot | second signature on payouts | Nothing on its own (2-of-2) |
+| Operator Cardano share **H** | hot | second signature on payouts; its own address is the fee wallet and signs the registration | Nothing on its own (2-of-2); its fee wallet's tADA |
 | Operator Cardano share **C** | cold | first signature on payouts | Nothing on its own |
 | Operator mint secret | cold | proves `mint`, `markPaid` | Unbacked wUSDM could be minted. Never on the hot machine. |
 | `opSalt` | cold, derived from the operator secret | keyed hashes in `minted` | Would reveal which lock was which mint |
@@ -151,6 +151,13 @@ recompute is how the recipient finds the coin. A spike on the local chain settle
 
 All operator secrets come from one operator recovery phrase on the cold machine, by separate derivation paths. The hot
 share **H** is derived from a different phrase, kept on the hot machine.
+
+**Several bridges (one per token) from the same two phrases** (added 2026-12-08, not yet run on a network). Bridge N's
+shares are the CIP-1852 keys of account N' (`m/1852'/1815'/N'/0/0`) and its other operator secrets add ", bridge N" to
+their HKDF labels; bridge 0 keeps the original labels and account 0', so the bridge deployed on 2026-12-05 is bridge 0. N
+is not secret. Each bridge records itself once on Cardano (label 8547, a transaction from its fee wallet to itself: token,
+sizes, Midnight contract, token color), so `hot:bridge-discover` can rebuild every bridge's files from the two phrases
+alone by walking N = 0, 1, 2, ... until several numbers in a row are unused (README section 16).
 
 ## 6. Relay
 

@@ -284,6 +284,7 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T60 *new* | `sponsor-sync` on Midnight Preview (relaunched 7 Nov 2026), from scratch: the shielded and DUST wallets, which start on the ledger 8 decoder, read the chain and settle on ledger 9; the DUST fork search finds Preview's boundary | **Passed** (2026-12-05, a throwaway wallet, Midnight's own Preview endpoints, no token): first sync in 25 min 46 s (shielded and unshielded done within 10 min, the rest DUST); no deserialize error; `Settled 2001100`. Preview is not ledger 9 from its first block: the fork search found the boundary after dust event 2875 in 14 s and cached it. The wallet had no tNIGHT, so nothing was registered or submitted |
 | T61 *new* | Bridge B2: a Cardano Preprod transfer built hot (`hot:cardano-build`, Demeter), checked and signed cold (`cold:cardano-sign` under `unshare -rn`), submitted (`hot:cardano-submit`) | **Passed** (2026-12-05): 5 tADA, fee 0.168757 ADA, `df8c6f18…a71f2d`, block 5494046 |
 | T62 *new* | Bridge B3: lock tUSDM on Cardano Preprod, mint it shielded on Midnight Preview, the cold wallet finds it | **Passed** (2026-12-05): lock `d43959fb…` (1 tUSDM, block 5494289); scan at 12 blocks deep; mint `0046f547…` proved cold in 3 min 47 s, sponsor fee 0.774 DUST; the cold wallet's `cold-shielded-transfer` found 1,000,000 units in 1 coin. Operator commitment and destination checked by the cold side |
+| T64 *new* | Several bridges from one pair of phrases: bridge numbers (`--index N`, `bridgeIndex` in the files, Cardano account N', pins by number), `hot:bridge-register` (label 8547 from the fee wallet) and `hot:bridge-discover` (finds the bridges again from the phrases alone) | Unit tests (`tests/bridgeindex.test.ts`): bridge 0's keys equal the derivation from before bridge numbers, so the bridge deployed on 2026-12-05 is unchanged; every number gives its own keys, lock address and fee wallet; the registration round-trips through metadata within Cardano's limits and only one sent from the fee wallet counts. Offline with throwaway phrases: `bridge-operator --count/--index`, `bridge-config` writes the number, `bridge-mint` accepts the existing bridge 0 config and refuses an unpinned bridge 1. `pin-bridge` regenerates the same pins for bridge 0, adds bridge 1 next to it, refuses to move a pinned number without `--replace`. **On Preprod (2026-12-08), bridge 0:** `bridge-discover` with throwaway phrases found nothing (bridges 0–2 unused, stopped at the gap); with the real phrases, before registering, it found bridge 0 used (lock address as in its config, the tUSDM it received) and reported it unregistered; `bridge-operator --count 20` gave bridge 0 the same public keys as the original `bridge-operator.json`; `bridge-register` submitted `5a1e825e6eee6d78b56226b67e44d5c9fed9845645ed2c3ced42e4e090c47d05`; `bridge-discover --write` then rebuilt `bridge-config.json` identical to the original apart from `bridgeIndex` (added) and `deployedAt` (not on chain). **Not yet run:** a second bridge (N ≥ 1), and a mint, burn or payout with a rebuilt config |
 | T63 *new* | Bridge B4: burn on Midnight Preview, payout from the 2-of-2 on Cardano Preprod, markPaid | **Passed** (2026-12-05): burn `00177b67…` (proved cold in 14 min 24 s, 1.19 DUST); payout `af05910c…` (1 tUSDM and 1.18 ADA back to the burner, fee 0.193 ADA from the fee wallet, both shares signed, block 5494519); markPaid `00cdbcc9…` (58 s, 0.42 DUST). Contract: 1 mint, 0 out, 0 waiting, 1 paid. Offline beforehand: a second payout run refused the burn already paid |
 
 **How the new tests are run**
@@ -551,6 +552,9 @@ parsing it.
   (2026-11-28); the change coin found in the next feed and spent from Tails, proved in 5 min 51 s on a 2011 2-CPU laptop
   (2026-11-30, T41, T42). Not run: mainnet, coins received before the ledger 9 fork
   (refused by design), more than one input coin.
+- **Several bridges, `bridge-register`, `bridge-discover` (section 16): recovery of bridge 0 passed on Preprod (2026-12-08,
+  T64)**: registered, found again from the two phrases, and its config rebuilt identical apart from `bridgeIndex` and
+  `deployedAt`. Not run: a second bridge (N ≥ 1, its own account and labels), and a bridge step from a rebuilt config.
 - **`dust-watch` (section 12): the listing passed on Preprod (T38, 2026-11-13); the estimate is unconfirmed.** Blockfrost
   serves the `dustGenerations` subscription and ends the stream by itself. The estimate was consistent with the cap but has
   not been compared with the balance a wallet reports. Not run: an address with no registration, the other networks, mainnet.
@@ -1245,9 +1249,33 @@ names (`cold-shielded-txs.txt`, `cold-zswap.feed.json`, `tx.hex`) are the Previe
 the proof server runs on another machine, reach it
 through `ssh -N -L 6300:127.0.0.1:6300 <host>`: a fee proof carries the sponsor's DUST key (section 2).
 
-**Once.** `cold:bridge-operator` (writes `bridge-operator.json`, public) → `hot:bridge-config --asset <unit>` (the 2-of-2 lock
-address; `hot:cardano-balance` lists full units) → `wnight-cli bridge-deploy` (Midnight Preview) → `npm run pin:bridge` and
-rebuild → `hot:bridge-fee-wallet` (shows the fee wallet; send it some tADA).
+**Once per bridge.** `cold:bridge-operator --index N` (writes `bridge-operator.json`, public) → `hot:bridge-config --asset
+<unit>` (the 2-of-2 lock address; `hot:cardano-balance` lists full units) → `wnight-cli bridge-deploy` (Midnight Preview) →
+`npm run pin:bridge` and rebuild → `hot:bridge-fee-wallet` (shows the fee wallet; send it some tADA) → `hot:bridge-register`
+(type SUBMIT; records the bridge on Cardano so it can be found again, below).
+
+**Several bridges, one pair of phrases.** Each bridge (one per token) has a number N: 0 for the first, then 1, 2, ... Both
+shares are the Cardano key of account N' of their phrase, and the operator's other secrets are derived for N, so every
+bridge has its own lock address, fee wallet, contract and folder, and nothing on chain links two of them. Bridge 0 is the
+one there was before numbers existed (its files have no `bridgeIndex`; its keys are unchanged). The number is in
+`bridge-operator.json` and `bridge-config.json`; every script takes it from there, and the cold ones accept only the
+contract pinned for that number (`core/bridgepins.ts` pins one contract per number, all running the same compiled code).
+Give each bridge its own folder (`~/bridge-work/bridge-1`, ...).
+
+**If everything but the phrases is lost.** The numbers and files can be found again from public Cardano data:
+
+1. Cold: `cold:bridge-operator --count 20` writes `bridge-operators.json` (public: bridges 0 to 19). Take it across
+   (QR kind `boperators`).
+2. Hot, with `BRIDGE_HOT_MNEMONIC` and the Demeter settings: `hot:bridge-discover [--gap 5] [--write]`. For each number it
+   makes the lock address and fee wallet and reads their history; it stops after 5 unused numbers in a row. For each bridge
+   used it shows its registration (token, sizes, Midnight contract), what the lock address holds, and the next free number.
+   `--write` rebuilds `bridge-<N>/bridge-operator.json` and `bridge-<N>/bridge-config.json` for each registered bridge
+   (never overwriting a file). Then `npm run pin:bridge bridge-<N>/bridge-config.json` for each, and rebuild.
+
+Only a registration sent from the bridge's own fee wallet counts (anyone can send metadata to an address). A bridge used
+but never registered is still found, with the tokens its lock address received, but its Midnight contract cannot be: so
+register every bridge right after deploying it. The registration is public and links nothing new (the fee wallet already
+pays that lock address's payouts).
 
 **Cardano → Midnight.** `hot:bridge-lock --from <your addr_test1…> --size 1|10|100 --to-shielded <mn_shield-addr_preview1…>`
 → `cold:cardano-sign` → `hot:cardano-submit` → (10 blocks later) `hot:bridge-relay` → `cold:bridge-mint` (check the address
@@ -1262,7 +1290,8 @@ letters as the kind):
 
 | File | Direction | QR kind |
 |---|---|---|
-| `bridge-operator.json` | cold → hot, once | `boperator` |
+| `bridge-operator.json` | cold → hot, once per bridge | `boperator` |
+| `bridge-operators.json` (only to find lost bridges) | cold → hot | `boperators` |
 | `bridge-config.json` | hot → cold, once | `bconfig` |
 | `bridge-pending.json`, `bridge-payout-input.json` | hot → cold | `bpending`, `bpayin` |
 | `cold-contract.feed.json`, `cold-zswap.feed.json` | hot → cold | `contractfeed`, `zswapfeed` |
