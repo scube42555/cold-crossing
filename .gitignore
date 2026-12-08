@@ -19,6 +19,13 @@ cold-public.json
 received-*
 *.feed.json
 cold-shielded-txs.txt
+*-shielded-txs.txt
+cardano-unsigned*.json
+cardano-witness*.json
+bridge-operator*.json
+bridge-config*.json
+bridge-pending*.json
+bridge-payout*.json
 
 # Public chain data cached by packages/hot/src/dustfork.ts (where ledger 9 starts on the DUST timeline), now in
 # .wallet-state/; older copies in the working folder: rebuilt on demand
@@ -43,3 +50,8 @@ wnight/
 # Optical link sessions: what crossed the light link and what the scripts wrote (snapshots, tx.hex, receipts)
 optical/
 optical-sessions/
+
+# Bridge spike B0: compiler output (rebuilt from opmint.compact) and the O3 run's work folder, which holds a throwaway
+# recovery phrase and the built page
+spike/bridge-b0/managed/
+spike/bridge-b0/o3/work/

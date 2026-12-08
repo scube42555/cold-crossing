@@ -1,0 +1,206 @@
+// The bridge's payout on Cardano preprod (BRIDGE-DESIGN.md phase B4, step c): paying a burn out of the 2-of-2 lock
+// address. Pure functions, no I/O; the CSL module is passed in (cardano.ts).
+//
+// Who does what. The hot side gathers public data (payout-input: the lock address's and the fee wallet's coins, the
+// parameters, the tip, earlier payouts' metadata). The cold operator, who alone can open the burn's sealed destination,
+// builds the transaction with buildPayout and signs it with the cold share. The hot side adds the hot share's signature
+// (which also covers the fee wallet's input: the fee wallet is the hot share's own address) and submits it.
+//
+// The transaction: the lock address's coins holding the bridged token (largest first, enough for the amount), and the
+// fee wallet's ADA coins; out: the amount of the token with its minimum ADA to the destination, any leftover token
+// (with its minimum ADA) back to the lock address, ADA change to the fee wallet. Label 8546 carries the burn's id sealed
+// to the operator, so a payout on chain is recognised by the operator only, and a burn is never paid twice.
+import type * as CSLNode from '@emurgo/cardano-serialization-lib-nodejs';
+import { SEALED_LENGTH } from './bridgeops.js';
+import { type CSL, type CardanoParams, type CardanoUtxo, amountText, preprodTimeOf } from './cardano.js';
+
+export const PAYOUT_METADATA_LABEL = 8546;
+
+/** A payout's metadata: { v: 1, b: the burn id sealed to the operator, as four hex strings }. */
+export const payoutMetadata = (sealedBurnId: Uint8Array): { v: number; b: string[] } => {
+  if (sealedBurnId.length !== SEALED_LENGTH) throw new Error('A payout carries exactly one sealed burn id (128 bytes).');
+  const h = Buffer.from(sealedBurnId).toString('hex');
+  return { v: 1, b: [0, 64, 128, 192].map((i) => h.slice(i, i + 64)) };
+};
+
+export const sealedFromPayoutMetadata = (json: unknown): Uint8Array => {
+  const m = json as { v?: unknown; b?: unknown };
+  if (m?.v !== 1 || !Array.isArray(m.b) || !m.b.every((x) => typeof x === 'string')) throw new Error('Not a bridge payout (label 8546, version 1).');
+  const h = (m.b as string[]).join('');
+  if (!/^[0-9a-f]{256}$/.test(h)) throw new Error('A bridge payout whose sealed burn id is not 128 bytes of hex.');
+  return Uint8Array.from(Buffer.from(h, 'hex'));
+};
+
+/** bridge-payout-input.json: hot → cold, public. */
+export type PayoutInput = {
+  kind: 'bridge-payout-input';
+  version: 1;
+  contractAddress: string;
+  lockAddress: string;
+  lockScriptHex: string;
+  asset: string;
+  feeAddress: string;
+  params: CardanoParams;
+  tipSlot: number;
+  lockUtxos: CardanoUtxo[];
+  feeUtxos: CardanoUtxo[];
+  /** Earlier payouts from the lock address: their transaction and sealed burn id (label 8546). */
+  payouts: { txHash: string; sealedHex: string }[];
+};
+
+/** bridge-payout.json: cold → hot. The transaction (body, metadata, the lock script; no signatures) and the cold share's signature. */
+export type PayoutSigned = {
+  kind: 'bridge-payout';
+  version: 1;
+  burnIdHex: string;
+  destination: string;
+  amount: string;
+  txHex: string;
+  bodyHashHex: string;
+  coldWitnessHex: string;
+};
+
+const valueOf = (csl: CSL, amount: { unit: string; quantity: string }[]): CSLNode.Value => {
+  const v = csl.Value.new(csl.BigNum.from_str(amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0'));
+  const others = amount.filter((a) => a.unit !== 'lovelace');
+  if (others.length) {
+    const ma = csl.MultiAsset.new();
+    for (const a of others) {
+      const p = csl.ScriptHash.from_hex(a.unit.slice(0, 56));
+      const assets = ma.get(p) ?? csl.Assets.new();
+      assets.insert(csl.AssetName.new(Buffer.from(a.unit.slice(56), 'hex')), csl.BigNum.from_str(a.quantity));
+      ma.insert(p, assets);
+    }
+    v.set_multiasset(ma);
+  }
+  return v;
+};
+const tokenOf = (u: CardanoUtxo, asset: string): bigint => BigInt(u.amount.find((a) => a.unit === asset)?.quantity ?? '0');
+
+/** The payout for `amount` of the token to `destination`, as described in the header. Unsigned; the lock script is in the witness set. */
+export const buildPayout = (
+  csl: CSL,
+  input: PayoutInput,
+  opts: { amount: bigint; destination: string; sealedBurnId: Uint8Array; ttlSlot: number },
+): { txHex: string; bodyHashHex: string; lines: string[] } => {
+  const p = input.params;
+  const config = csl.TransactionBuilderConfigBuilder.new()
+    .fee_algo(csl.LinearFee.new(csl.BigNum.from_str(String(p.min_fee_a)), csl.BigNum.from_str(String(p.min_fee_b))))
+    .pool_deposit(csl.BigNum.from_str(p.pool_deposit))
+    .key_deposit(csl.BigNum.from_str(p.key_deposit))
+    .max_value_size(Number(p.max_val_size))
+    .max_tx_size(p.max_tx_size)
+    .coins_per_utxo_byte(csl.BigNum.from_str(p.coins_per_utxo_size))
+    .ref_script_coins_per_byte(csl.UnitInterval.new(csl.BigNum.from_str(String(Math.round(Number(p.min_fee_ref_script_cost_per_byte ?? 15)))), csl.BigNum.from_str('1')))
+    .build();
+  const builder = csl.TransactionBuilder.new(config);
+  const script = csl.NativeScript.from_hex(input.lockScriptHex);
+  const lockAddr = csl.Address.from_bech32(input.lockAddress);
+  if (lockAddr.payment_cred()?.to_scripthash()?.to_hex() !== script.hash().to_hex()) throw new Error('The lock script does not match the lock address.');
+  const feeAddr = csl.Address.from_bech32(input.feeAddress);
+  const feeKey = feeAddr.payment_cred()?.to_keyhash();
+  if (!feeKey) throw new Error('The fee wallet is not a key address.');
+  const dest = csl.Address.from_bech32(opts.destination);
+
+  // Lock coins: only those holding just the bridged token and ADA, largest first, enough for the amount.
+  const lockCoins = input.lockUtxos
+    .filter((u) => u.address === input.lockAddress && u.amount.every((a) => a.unit === 'lovelace' || a.unit === input.asset) && tokenOf(u, input.asset) > 0n)
+    .sort((a, b) => (tokenOf(b, input.asset) > tokenOf(a, input.asset) ? 1 : -1));
+  const chosen: CardanoUtxo[] = [];
+  let have = 0n;
+  for (const u of lockCoins) {
+    if (have >= opts.amount) break;
+    chosen.push(u);
+    have += tokenOf(u, input.asset);
+  }
+  if (have < opts.amount) throw new Error(`The lock address holds ${have} of the token, less than the ${opts.amount} to pay.`);
+  const inputs = csl.TxInputsBuilder.new();
+  for (const u of chosen) {
+    inputs.add_native_script_input(csl.NativeScriptSource.new(script), csl.TransactionInput.new(csl.TransactionHash.from_hex(u.txHash), u.index), valueOf(csl, u.amount));
+  }
+  // Fee wallet coins: plain ADA only.
+  const feeCoins = input.feeUtxos.filter((u) => u.address === input.feeAddress && u.amount.every((a) => a.unit === 'lovelace'));
+  if (feeCoins.length === 0) throw new Error(`The fee wallet ${input.feeAddress} holds no plain ADA coin: fund it first.`);
+  for (const u of feeCoins.slice(0, 10)) inputs.add_key_input(feeKey, csl.TransactionInput.new(csl.TransactionHash.from_hex(u.txHash), u.index), valueOf(csl, u.amount));
+  builder.set_inputs(inputs);
+
+  const dataCost = csl.DataCost.new_coins_per_byte(csl.BigNum.from_str(p.coins_per_utxo_size));
+  const tokenOut = (address: CSLNode.Address, q: bigint) => {
+    const v = valueOf(csl, [{ unit: 'lovelace', quantity: '0' }, { unit: input.asset, quantity: q.toString() }]);
+    v.set_coin(csl.min_ada_for_output(csl.TransactionOutput.new(address, v), dataCost));
+    return csl.TransactionOutput.new(address, v);
+  };
+  const toDest = tokenOut(dest, opts.amount);
+  builder.add_output(toDest);
+  const leftover = have - opts.amount;
+  if (leftover > 0n) builder.add_output(tokenOut(lockAddr, leftover));
+  const md = csl.GeneralTransactionMetadata.new();
+  const list = csl.MetadataList.new();
+  for (const s of payoutMetadata(opts.sealedBurnId).b) list.add(csl.TransactionMetadatum.new_text(s));
+  const map = csl.MetadataMap.new();
+  map.insert(csl.TransactionMetadatum.new_text('v'), csl.TransactionMetadatum.new_int(csl.Int.new_i32(1)));
+  map.insert(csl.TransactionMetadatum.new_text('b'), csl.TransactionMetadatum.new_list(list));
+  md.insert(csl.BigNum.from_str(String(PAYOUT_METADATA_LABEL)), csl.TransactionMetadatum.new_map(map));
+  const aux = csl.AuxiliaryData.new();
+  aux.set_metadata(md);
+  builder.set_auxiliary_data(aux);
+  builder.set_ttl_bignum(csl.BigNum.from_str(String(opts.ttlSlot)));
+  builder.add_change_if_needed(feeAddr);
+  const body = builder.build();
+  const ws = csl.TransactionWitnessSet.new();
+  const scripts = csl.NativeScripts.new();
+  scripts.add(script);
+  ws.set_native_scripts(scripts);
+  const tx = csl.Transaction.new(body, ws, aux);
+  const bodyHashHex = csl.FixedTransaction.from_hex(tx.to_hex()).transaction_hash().to_hex();
+
+  const outs = body.outputs();
+  const lines = [`From lock: ${chosen.length} coin(s) at ${input.lockAddress}, ${have} of the token`];
+  for (let i = 0; i < outs.len(); i++) {
+    const o = outs.get(i);
+    const a = o.address().to_bech32('addr_test');
+    const v = o.amount();
+    const m = new Map<string, bigint>([['lovelace', BigInt(v.coin().to_str())]]);
+    const q = v.multiasset()?.get_asset(csl.ScriptHash.from_hex(input.asset.slice(0, 56)), csl.AssetName.new(Buffer.from(input.asset.slice(56), 'hex')));
+    if (q && q.to_str() !== '0') m.set(input.asset, BigInt(q.to_str()));
+    const role = a === opts.destination ? 'Pay to:  ' : a === input.lockAddress ? 'Back to lock:' : a === input.feeAddress ? 'Fee change:' : 'OTHER:   ';
+    lines.push(`${role} ${a}  ${amountText(m)}`);
+  }
+  lines.push(`Fee:       ${(Number(body.fee().to_str()) / 1e6).toFixed(6)} ADA, from the fee wallet ${input.feeAddress}`);
+  lines.push(`Expires:   slot ${opts.ttlSlot}, ${preprodTimeOf(opts.ttlSlot).toISOString().replace('.000Z', 'Z')}`);
+  return { txHex: tx.to_hex(), bodyHashHex, lines };
+};
+
+/** One share's signature on the payout's body. */
+export const signPayout = (csl: CSL, txHex: string, key: CSLNode.PrivateKey): string =>
+  csl.make_vkey_witness(csl.FixedTransaction.from_hex(txHex).transaction_hash(), key).to_hex();
+
+/**
+ * The payout with every signature on: each must verify against the body, and together they must cover the lock script's
+ * signers (hot and cold shares) and every key input (the fee wallet: the hot share). The body's bytes are kept exactly.
+ */
+export const assemblePayout = (csl: CSL, txHex: string, witnessHexes: string[]): { signedHex: string; txHashHex: string } => {
+  const fixed = csl.FixedTransaction.from_hex(txHex);
+  const tx = csl.Transaction.from_hex(txHex);
+  const hash = fixed.transaction_hash();
+  const signedBy = new Set<string>();
+  const vkeys = csl.Vkeywitnesses.new();
+  for (const h of witnessHexes) {
+    const w = csl.Vkeywitness.from_hex(h);
+    if (!w.vkey().public_key().verify(hash.to_bytes(), w.signature())) throw new Error('A payout signature does not verify against this transaction.');
+    const k = w.vkey().public_key().hash().to_hex();
+    if (!signedBy.has(k)) vkeys.add(w);
+    signedBy.add(k);
+  }
+  const scripts = tx.witness_set().native_scripts();
+  const need = new Set<string>();
+  for (let i = 0; i < (scripts?.len() ?? 0); i++) {
+    const s = scripts!.get(i).get_required_signers();
+    for (let j = 0; j < s.len(); j++) need.add(s.get(j).to_hex());
+  }
+  const missing = [...need].filter((k) => !signedBy.has(k));
+  if (missing.length) throw new Error(`The payout lacks the signature of ${missing.map((k) => k.slice(0, 12) + '…').join(', ')}: both shares must sign.`);
+  fixed.add_vkey_witness(vkeys.get(0));
+  for (let i = 1; i < vkeys.len(); i++) fixed.add_vkey_witness(vkeys.get(i));
+  return { signedHex: Buffer.from(fixed.to_bytes()).toString('hex'), txHashHex: hash.to_hex() };
+};

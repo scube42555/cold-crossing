@@ -4,6 +4,8 @@
 // page shares txinfo.ts, so this lives on the hot side only. Address conversion is passed in, as in txinfo.ts.
 import { type SnapshotLike, type TxDetails, NIGHT, amountText } from './txinfo.js';
 import { localStamp } from './timefmt.js';
+import { BRIDGE_PINS } from './bridgepins.js';
+import { NETWORK } from './config.js';
 
 export type CallInfo = { address: string; entryPoint: string };
 
@@ -40,13 +42,20 @@ export const describeContractPlan = (
   now: Date = new Date(),
 ): string[] => {
   const lines: string[] = [];
+  const bridge = BRIDGE_PINS.contracts[NETWORK];
   for (const c of calls) {
     const known = wnight !== undefined && c.address === wnight;
-    lines.push(`Call:     ${known ? 'wnight' : 'contract'} ${c.entryPoint}, at ${c.address}${known ? '  (the pinned wnight contract)' : ''}`);
-    if (!known) lines.push('WARNING:  this is not the pinned wnight contract. Submit only if you built this call yourself on purpose.');
+    const isBridge = bridge !== undefined && c.address === bridge;
+    lines.push(`Call:     ${known ? 'wnight' : isBridge ? 'bridge' : 'contract'} ${c.entryPoint}, at ${c.address}${known ? '  (the pinned wnight contract)' : isBridge ? '  (the pinned bridge contract)' : ''}`);
+    if (isBridge) {
+      if (!(BRIDGE_PINS.circuits as readonly string[]).includes(String(c.entryPoint))) lines.push(`WARNING:  the bridge has no entry point ${c.entryPoint}.`);
+      if (c.entryPoint === 'mint') lines.push('Mints:    the bridged token as a shielded coin to the destination sealed in its Cardano lock (the cold machine showed it)');
+      if (c.entryPoint === 'burn') lines.push('Burns:    the bridged token from the cold wallet (shielded; the cold machine showed the amount); the operator pays it out on Cardano preprod');
+      if (c.entryPoint === 'markPaid') lines.push('Marks:    a burn as paid out on Cardano preprod');
+    } else if (!known) lines.push('WARNING:  this is not a pinned contract (wnight or the bridge). Submit only if you built this call yourself on purpose.');
     else if (c.entryPoint !== 'deposit' && c.entryPoint !== 'redeem') lines.push(`WARNING:  wnight has no entry point ${c.entryPoint}.`);
   }
-  if (calls.length !== 1) lines.push(`WARNING:  ${calls.length} contract calls; cold-deposit and cold-redeem make exactly one.`);
+  if (calls.length !== 1) lines.push(`WARNING:  ${calls.length} contract calls; the cold scripts make exactly one.`);
 
   // Per token: what the senders put in, minus what comes back to them; what goes to others.
   const senders = [...new Set(d.inputs.map((i) => i.address))];

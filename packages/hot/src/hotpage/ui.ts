@@ -53,7 +53,7 @@ const token = location.hash.slice(1);
 
 type FileInfo = { size: number; mtime: number } | null;
 type JobView = {
-  kind: 'watch' | 'submit' | 'sync';
+  kind: 'watch' | 'submit' | 'sync' | 'zswapfeed' | 'contractfeed' | 'bridgerelay' | 'bridgelock' | 'cardanosubmit' | 'payoutsubmit';
   running: boolean;
   rc: number | null;
   prompt: boolean;
@@ -70,8 +70,24 @@ type State = {
   env: { sponsorSecret: boolean; blockfrost: boolean; needsBlockfrost: boolean; proofServerSet: boolean; allowMainnet: boolean };
   /** Saved wallet states in the server's folder: address (from the file name) and when it was last saved. */
   sponsorStates: { address: string; mtime: number }[];
+  /** The sponsor's address, derived by the server from SPONSOR_MNEMONIC (offline), or null with the reason. */
+  sponsorAddress: string | null;
+  sponsorAddressNote: string | null;
   built: boolean;
+  /** hot-zswap-feed and hot-contract-feed are built. */
+  feedsBuilt?: boolean;
+  /** How many transactions cold-shielded-txs.txt lists for the zswap feed; null when it does not exist. */
+  txList?: number | null;
   job: JobView | null;
+  /** With --bridge: the bridge's config (public), its files, and whether its settings are set (never their values). */
+  bridge?: BridgeState | null;
+};
+type BridgeState = {
+  config: { lockAddress: string; asset: string; sizes: string[]; contractAddress: string; tokenColor: string | null } | null;
+  problem: string | null;
+  files: Record<string, FileInfo>;
+  env: { demeter: boolean; hotShare: boolean };
+  built: boolean;
 };
 type Problem = { error: string };
 type Inspect = {
@@ -121,6 +137,8 @@ const api = async <T>(name: string, body: Record<string, unknown> = {}): Promise
 const FILE_PUBLIC = 'cold-public.json';
 const FILE_SNAPSHOT = 'cold-unshielded.snapshot.json';
 const FILE_TX = 'tx.hex';
+const FILE_ZFEED = 'cold-zswap.feed.json';
+const FILE_CFEED = 'cold-contract.feed.json';
 
 let state: State | undefined;
 let info: Inspect | undefined;
@@ -150,14 +168,20 @@ const svgOf = (text: string): string => {
 };
 
 let qrTimer: number | undefined;
+/** What is cycling now, so that pressing its button again (a held Enter or Space repeats the press) changes nothing. */
+let qrShowing: { box: HTMLElement; kind: string; text: string } | undefined;
 const stopQr = (box: HTMLElement): void => {
   if (qrTimer !== undefined) window.clearInterval(qrTimer);
   qrTimer = undefined;
+  qrShowing = undefined;
   box.replaceChildren();
 };
 
 /** Show `text` as a cycling sequence of MQR1 QR codes inside `box`, with the frames as text underneath. */
 const showQr = (box: HTMLElement, kind: string, text: string, label: string): void => {
+  // Already showing this file here: keep its sequence and session. Starting over on every press would, with a held key,
+  // queue rebuilds faster than they run and flash codes from many sessions until the queue drained.
+  if (qrShowing?.box === box && qrShowing.kind === kind && qrShowing.text === text) return;
   stopQr(box);
   const payload = new TextEncoder().encode(text);
   const { frames, session } = encodeFramesWeb(kind, payload, crypto.getRandomValues(new Uint8Array(3)));
@@ -165,15 +189,14 @@ const showQr = (box: HTMLElement, kind: string, text: string, label: string): vo
   const wrap = el('div', undefined, 'qrbox');
   const qr = el('div', undefined, 'qr');
   const meta = el('div', undefined, 'qrmeta');
-  const status = el('p');
+  const status = el('p', undefined, 'qrframe');
   meta.append(
-    status,
     el('p', `${label}: MQR1 kind "${kind}", session ${session}. On the cold machine: scan with the cold page's camera, or with tools/qr_scan.py --clipboard and paste.`),
     el('p', `SHA-256: ${payloadDigest(payload)}...  (the cold page shows the same value in its snapshot checks; compare them)`, 'digest'),
     el('p', 'Frames as text:'),
     el('pre', frames.join('\n')),
   );
-  wrap.append(qr, meta);
+  wrap.append(status, qr, meta); // the counter above the QR: the QR is about a screen high
   box.append(wrap);
   let i = 0;
   const draw = (): void => {
@@ -186,7 +209,7 @@ const showQr = (box: HTMLElement, kind: string, text: string, label: string): vo
       i = (i + 1) % frames.length;
       draw();
     }, 700);
-  }
+  }  qrShowing = { box, kind, text };
 };
 
 // ---------------------------------------------------------------- receiving a file from the cold machine
@@ -198,7 +221,7 @@ const receivers: Receiver[] = [];
  * Paste box, file button and camera for one kind of transfer. `onText` gets the payload (after the frame checks when it
  * came as MQR1 frames) and a note saying how it arrived and its SHA-256.
  */
-const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what: string, errId: string, onText: (text: string, note: string) => Promise<void>): Receiver => {
+const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx' | 'cwitness' | 'bpayout', what: string, errId: string, onText: (text: string, note: string) => Promise<void>): Receiver => {
   const area = document.createElement('textarea');
   area.id = `${id}Text`;
   area.rows = 3;
@@ -213,16 +236,23 @@ const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what:
   const useBtn = el('button', `Use this ${what}`) as HTMLButtonElement;
   useBtn.id = `${id}Use`;
   for (const b of [fileBtn, camBtn, camStop, useBtn]) b.type = 'button';
+  camBtn.id = `${id}Cam`;
+  camStop.id = `${id}CamStop`;
   camStop.hidden = true;
   const camBox = el('div');
   camBox.hidden = true;
   const camStatus = el('p', '', 'qrmeta');
+  const camWarn = el('p', '', 'qrmeta camwarn');
+  camStatus.id = `${id}CamStatus`;
+  camWarn.id = `${id}CamWarn`;
   const video = document.createElement('video');
   video.playsInline = true;
   video.muted = true;
   const canvas = document.createElement('canvas');
   canvas.hidden = true;
-  camBox.append(camStatus, video, canvas);
+  const camGrid = el('div', undefined, 'camgrid');
+  camGrid.id = `${id}CamGrid`;
+  camBox.append(camStatus, camGrid, camWarn, video, canvas);
   const actions = el('div', undefined, 'actions');
   actions.append(fileInput, fileBtn, camBtn, camStop);
   const label = el('label', `Or paste (${what}, or MQR1 frames of kind "${kind}")`);
@@ -234,6 +264,38 @@ const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what:
   let stream: MediaStream | undefined;
   let scanTimer: number | undefined;
   let collect: { first: Frame; lines: Map<number, string> } | undefined;
+  let lastSeen = 0; // the frame the camera read last
+  let reads = 0; // QR codes the camera read, of any content: shows the camera and the decoder are working
+
+  /** What the scan has so far, and which frames it still needs. */
+  const progress = (): string => {
+    if (!collect) {
+      return `Scanning (camera ${video.videoWidth}×${video.videoHeight})… no transfer frame yet; QR codes read: ${reads}. Point the camera at the cold page's QR codes.`;
+    }
+    const { first, lines } = collect;
+    const missing: number[] = [];
+    for (let i = 1; i <= first.total; i++) if (!lines.has(i)) missing.push(i);
+    const still = missing.length === 0 ? '' : missing.length <= 12 ? ` Still needed: ${missing.join(', ')}.` : ` ${missing.length} still needed.`;
+    let where = '';
+    if (lastSeen && missing.length > 0) {
+      // Frames come round in order: how far the loop must go from the frame just read to the next one still needed.
+      let step = 1;
+      while (lines.has(((lastSeen - 1 + step) % first.total) + 1)) step++;
+      const next = ((lastSeen - 1 + step) % first.total) + 1;
+      where = ` Now at frame ${lastSeen}; next needed: frame ${next}${step === 1 ? ', the very next one' : `, ${step} frames on`}.`;
+    }
+    return `Transfer ${first.session} (${first.kind}): ${lines.size} of ${first.total} frames.${still}${where}`;
+  };
+
+  const drawGrid = (): void => {
+    camGrid.replaceChildren();
+    if (!collect) return;
+    for (let i = 1; i <= collect.first.total; i++) {
+      const cell = el('span', undefined, [collect.lines.has(i) ? 'got' : '', i === lastSeen ? 'now' : ''].join(' ').trim());
+      cell.title = `Frame ${i}`;
+      camGrid.append(cell);
+    }
+  };
 
   const stop = (): void => {
     if (scanTimer !== undefined) window.clearInterval(scanTimer);
@@ -244,6 +306,7 @@ const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what:
     camBox.hidden = true;
     camStop.hidden = true;
     camBtn.hidden = false;
+    camWarn.textContent = '';
   };
 
   const take = async (): Promise<void> => {
@@ -294,15 +357,32 @@ const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what:
     }, 0),
   );
 
+  // Every QR code read says something: a frame is counted, anything else is named as ignored, so a scan never sits silent.
   const acceptFrame = (text: string): void => {
-    if (text.length > 4000) return;
-    const f = parseFrame(text);
-    if (!f) return;
+    reads++;
+    const f = text.length > 4000 ? undefined : parseFrame(text);
+    if (!f) {
+      camWarn.textContent = 'A QR code was read, but it is not an MQR1 transfer frame. Ignored.';
+      camStatus.textContent = progress();
+      return;
+    }
+    if (f.kind !== kind) {
+      camWarn.textContent = `A frame of kind "${f.kind}" was read; this box takes "${kind}" (${what}). Ignored.`;
+      camStatus.textContent = progress();
+      return;
+    }
     if (!collect) collect = { first: f, lines: new Map() };
     const first = collect.first;
-    if (f.session !== first.session || f.kind !== first.kind || f.total !== first.total || f.hash !== first.hash) return; // locked on the first transfer seen
+    if (f.session !== first.session || f.total !== first.total || f.hash !== first.hash) {
+      // locked on the first transfer seen
+      camWarn.textContent = `A frame from another transfer (session ${f.session}) was ignored: this scan is on session ${first.session}. Press Stop camera and scan again to switch.`;
+      return;
+    }
+    camWarn.textContent = '';
     collect.lines.set(f.index, text.trim());
-    camStatus.textContent = `Transfer ${first.session} (${first.kind}): ${collect.lines.size} of ${first.total} frames.`;
+    lastSeen = f.index;
+    drawGrid();
+    camStatus.textContent = progress();
     if (collect.lines.size === first.total) {
       area.value = [...collect.lines.values()].join('\n');
       stop();
@@ -324,25 +404,32 @@ const makeReceiver = (box: HTMLElement, id: string, kind: 'pubkey' | 'tx', what:
         return;
       }
       collect = undefined;
+      reads = 0;
+      lastSeen = 0;
+      camWarn.textContent = '';
+      camGrid.replaceChildren();
       video.srcObject = stream;
       await video.play();
       camBox.hidden = false;
       camStop.hidden = false;
       camBtn.hidden = true;
-      camStatus.textContent = 'Scanning… point the camera at the cold machine\'s QR codes.';
+      camStatus.textContent = progress();
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
       scanTimer = window.setInterval(() => {
-        if (video.readyState < 2) return;
-        const w = video.videoWidth;
-        const h = video.videoHeight;
-        if (!w || !h) return;
-        canvas.width = w;
-        canvas.height = h;
+        if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+        // At most 960 pixels wide, as receiver.html does: shrinking smooths a real camera's noise and blur, and keeps each
+        // decode short on an HD or 4K camera.
+        const scale = Math.min(1, 960 / video.videoWidth);
+        const w = Math.round(video.videoWidth * scale);
+        const h = Math.round(video.videoHeight * scale);
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
         ctx.drawImage(video, 0, 0, w, h);
         const code = jsQR(ctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
         if (code?.data) acceptFrame(code.data);
-      }, 150);
+        else if (!collect) camStatus.textContent = progress();
+      }, 120);
     })();
   });
   camStop.addEventListener('click', stop);
@@ -372,22 +459,70 @@ const ageText = (seconds: number): string =>
 
 /** Sync ahead: say early whether step 4 will find a synced sponsor, so the slow sync can start now. */
 const sponsorStateChecks = (list: HTMLElement, s: State): void => {
-  const states = [...s.sponsorStates].sort((a, b) => b.mtime - a.mtime);
-  if (states.length === 0) {
-    check(list, 'warn', 'No saved sponsor wallet state in this folder: step 4 would sync the sponsor from scratch, which takes hours (and a shielded transfer expires about 50 minutes after its feed). Press "Sync the sponsor now" first.');
-    return;
-  }
+  const sponsor = s.sponsorAddress;
+  // The sponsor's own state first, then the others, newest first.
+  const states = [...s.sponsorStates].sort((a, b) => Number(b.address === sponsor) - Number(a.address === sponsor) || b.mtime - a.mtime);
+  const short = (a: string): string => `${a.slice(0, 18)}...${a.slice(-8)}`;
+  if (sponsor) check(list, 'info', `The sponsor (SPONSOR_MNEMONIC) is ${sponsor}.`);
+  else if (s.env.sponsorSecret) check(list, 'warn', `The sponsor's address is unknown: ${s.sponsorAddressNote ?? 'not derived'}. So this page cannot say which saved state below is the sponsor's.`);
   const now = Date.now() / 1000;
   for (const st of states) {
     const a = st.address;
-    check(list, now - st.mtime > DAY_S ? 'info' : 'ok', `Saved wallet state for ${a.slice(0, 18)}...${a.slice(-8)}, last saved ${ageText(now - st.mtime)} ago.${now - st.mtime > DAY_S ? ' Step 4 catches up first; to have that done early, press "Sync the sponsor now".' : ''}`);
+    const old = now - st.mtime > DAY_S;
+    const mine = sponsor !== null && a === sponsor;
+    const whose = mine ? 'the sponsor\'s' : sponsor ? 'another wallet\'s' : '';
+    check(
+      list,
+      sponsor && !mine ? 'info' : old ? 'info' : 'ok',
+      `Saved wallet state${whose ? ` (${whose})` : ''} for ${short(a)}, last saved ${ageText(now - st.mtime)} ago.` +
+        (old && (mine || !sponsor) ? ' Step 4 catches up first; to have that done early, press "Sync the sponsor now".' : '') +
+        (sponsor && !mine ? ' Step 4 does not use it.' : ''),
+    );
   }
-  check(list, 'info', 'Step 4 resumes from the saved state whose address is the sponsor\'s (SPONSOR_MNEMONIC). Another address means a sync from scratch.');
+  if (sponsor) {
+    if (!states.some((st) => st.address === sponsor)) {
+      check(list, 'warn', 'No saved state for the sponsor in this folder: step 4 would sync the sponsor from scratch, which takes hours (and a shielded transfer expires about 50 minutes after its feed). Press "Sync the sponsor now" first.');
+    }
+  } else if (states.length === 0) {
+    check(list, 'warn', 'No saved sponsor wallet state in this folder: step 4 would sync the sponsor from scratch, which takes hours (and a shielded transfer expires about 50 minutes after its feed). Press "Sync the sponsor now" first.');
+  } else {
+    check(list, 'info', 'Step 4 resumes from the saved state whose address is the sponsor\'s (SPONSOR_MNEMONIC). Another address means a sync from scratch.');
+  }
 };
 
+// ---------------------------------------------------------------- the goal: which steps this transfer needs
+
+type Goal = '' | 'unshielded' | 'wrap' | 'send' | 'redeem';
+const goal = (): Goal => (document.querySelector<HTMLInputElement>('input[name="goal"]:checked')?.value ?? '') as Goal;
+/** Per goal: the steps it needs, and the feeds of step 2b. Step 5 checks landing by the spent NIGHT coins, so only
+ * goals that spend them have it. */
+const GOALS: Record<Exclude<Goal, ''>, { pub: boolean; zfeed: boolean; cfeed: boolean; plan: string }> = {
+  unshielded: { pub: true, zfeed: false, cfeed: false, plan: 'Steps 1 and 2a: the snapshot (cold-unshielded.snapshot.json) for the cold page. No feeds. Then 3 to 5.' },
+  wrap: { pub: true, zfeed: false, cfeed: true, plan: 'Steps 1 and 2a: the snapshot (cold-unshielded.snapshot.json), and step 2b: the contract feed (cold-contract.feed.json). The cold page needs both. Then 3 to 5.' },
+  send: { pub: false, zfeed: true, cfeed: false, plan: 'Step 2b: the zswap feed (cold-zswap.feed.json) for the cold page. No public key file and no snapshot. Then 3 and 4.' },
+  redeem: { pub: false, zfeed: true, cfeed: true, plan: 'Step 2b: the zswap feed (cold-zswap.feed.json) and the contract feed (cold-contract.feed.json) for the cold page. No public key file and no snapshot. Then 3 and 4.' },
+};
+const applyGoal = (): void => {
+  const g = goal();
+  const want = g === '' ? { pub: true, zfeed: true, cfeed: true, plan: '' } : GOALS[g];
+  const off = (e: Element, on: boolean): void => {
+    e.classList.toggle('off', !on);
+  };
+  off($('s1'), want.pub);
+  off($('s2'), want.pub);
+  off($('s5'), want.pub);
+  off($('sF'), want.zfeed || want.cfeed);
+  for (const e of document.querySelectorAll('.zfeed')) off(e, want.zfeed);
+  for (const e of document.querySelectorAll('.cfeed')) off(e, want.cfeed);
+  $('goalPlan').textContent = want.plan || 'Every step is shown. Choose a goal above to see only the ones it needs.';
+};
+for (const r of document.querySelectorAll<HTMLInputElement>('input[name="goal"]')) r.addEventListener('change', () => render());
+
 const render = (): void => {
+  applyGoal();
   if (!state) return;
   const s = state;
+  renderBridge(s, following || (s.job?.running ?? false));
   $('network').textContent = s.network;
   $('dir').textContent = s.dir;
 
@@ -426,7 +561,7 @@ const render = (): void => {
     show($('pubNow'), true);
   }
 
-  // Step 2
+  // Step 2a
   unlock('s2', pubOk);
   button('watchBtn').disabled = !pubOk || busy || !s.built;
   button('syncBtn').disabled = busy || !s.built || !s.env.sponsorSecret;
@@ -461,8 +596,32 @@ const render = (): void => {
   button('snapQr').disabled = !snapOk;
   show($('snapDl'), snapOk);
 
-  // Step 3
-  unlock('s3', pubOk);
+  // Step 2b: the feeds. Public data, no cold-public.json needed; the zswap feed needs the cold wallet's transaction list.
+  const feedsReady = (s.feedsBuilt ?? false) && !busy;
+  button('zfeedBtn').disabled = !feedsReady;
+  button('cfeedBtn').disabled = !feedsReady;
+  $('txListNote').textContent =
+    s.txList === null || s.txList === undefined
+      ? 'cold-shielded-txs.txt is not in the folder: the zswap feed needs the transactions that paid the cold wallet\'s shielded address listed there (one per line). sponsor-submit adds the ones it submits from the cold side.'
+      : `cold-shielded-txs.txt lists ${s.txList} transaction(s); the zswap feed includes them.`;
+  const feedList = $('feedChecks');
+  feedList.replaceChildren();
+  for (const [name, label, qr, dl] of [
+    [FILE_ZFEED, 'Zswap feed', 'zfeedQr', 'zfeedDl'],
+    [FILE_CFEED, 'Contract feed', 'cfeedQr', 'cfeedDl'],
+  ] as const) {
+    const f = s.files[name];
+    const wanted = goal() === '' || (qr === 'zfeedQr' ? GOALS[goal() as Exclude<Goal, ''>].zfeed : GOALS[goal() as Exclude<Goal, ''>].cfeed);
+    if (!wanted) continue;
+    if (f) check(feedList, 'info', `${label}: ${name}, ${f.size} bytes, made ${localStamp(new Date(f.mtime * 1000))} (this machine's clock).`);
+    else check(feedList, 'info', `${label}: not made yet.`);
+    button(qr).disabled = !f || busy;
+    show($(dl), !!f);
+  }
+
+  // Step 3: inspecting tx.hex needs no cold-public.json; a shielded send or a redeem never has one to give, nor the bridge.
+  const g = goal();
+  unlock('s3', pubOk || g === 'send' || g === 'redeem' || !!s.bridge);
   const tx = i?.tx ?? null;
   let txOk = false;
   if (tx === null) {
@@ -481,7 +640,7 @@ const render = (): void => {
     $('txBanner').textContent = sent
       ? `tx.hex in the folder (SHA-256 ${tx.sha}...) was submitted as transaction ${submitted?.id ?? ''}. The plan below is compared with the newest snapshot, so once the transfer has landed its coins are reported as not in the snapshot.`
       : expired
-      ? `tx.hex in the folder expired at ${expiry}. Build a new transfer on the cold machine from a fresh snapshot.`
+      ? `tx.hex in the folder expired at ${expiry}: step 4 will not submit it. Build a new transfer on the cold machine (from fresh inputs) and bring its tx.hex here with the camera, a file or a paste above: it replaces this one.`
       : `tx.hex in the folder: ${tx.bytes} bytes, SHA-256 ${tx.sha}..., expires ${expiry}.${txNote ? `  Received: ${txNote}` : ''}  This is what step 4 will submit:`;
     $('txBanner').className = expired && !sent ? 'banner err' : 'banner info';
     $('txPlan').textContent = tx.plan.join('\n');
@@ -504,7 +663,7 @@ const render = (): void => {
       out.textContent = `The snapshot (taken ${when}) is not for the sender of tx.hex, so it cannot tell whether the transfer landed.`;
       out.className = 'banner warn';
     } else if (tx.inputsInSnapshot === 0) {
-      out.textContent = `Landed: none of the ${tx.inputs} coin(s) the transfer spent are in the snapshot taken ${when}. The balances in step 2 are the wallet's new ones.`;
+      out.textContent = `Landed: none of the ${tx.inputs} coin(s) the transfer spent are in the snapshot taken ${when}. The balances in step 2a are the wallet's new ones.`;
       out.className = 'banner ok';
     } else {
       out.textContent = `Not seen yet: ${tx.inputsInSnapshot} of the ${tx.inputs} coin(s) the transfer spends are still in the snapshot taken ${when}. Wait a little and check again.`;
@@ -515,6 +674,213 @@ const render = (): void => {
     show($('landOut'), false);
   }
 };
+
+// ---------------------------------------------------------------- the bridge (--bridge)
+
+const BRIDGE_CONFIG = 'bridge-config.json';
+const CARDANO_UNSIGNED = 'cardano-unsigned.json';
+const CARDANO_WITNESS = 'cardano-witness.json';
+const BRIDGE_PAYOUT = 'bridge-payout.json';
+/** The relay's files for the cold machine, with the QR kind the cold side's tools and README section 16 use. */
+const RELAY_FILES: [string, string, string][] = [
+  ['bridge-pending.json', 'bpending', 'locks waiting, for cold:bridge-mint'],
+  ['bridge-payout-input.json', 'bpayin', 'for cold:bridge-payout and cold:bridge-mark-paid'],
+  [FILE_CFEED, 'contractfeed', 'the bridge contract, for every cold step'],
+  [FILE_ZFEED, 'zswapfeed', "the cold wallet's coins, for cold:bridge-burn"],
+  [BRIDGE_CONFIG, 'bconfig', 'the bridge config (once)'],
+];
+
+/** A QR button and a download link for one of the server's files. */
+const fileButtons = (holder: HTMLElement, name: string, kind: string, box: HTMLElement, errId: string): void => {
+  const qr = el('button', `Show ${name} as QR`) as HTMLButtonElement;
+  qr.type = 'button';
+  qr.className = 'secondary';
+  qr.addEventListener('click', () => {
+    void (async () => {
+      try {
+        const { text } = await api<{ text: string }>('get', { name });
+        showQr(box, kind, text, name);
+      } catch (e) {
+        setErr(errId, messageOf(e));
+      }
+    })();
+  });
+  const dl = el('a', `Download ${name}`, 'btn secondary') as HTMLAnchorElement;
+  dl.download = name;
+  dl.href = '#';
+  dl.addEventListener('click', (e) => {
+    if (dl.dataset.ready === '1') {
+      dl.dataset.ready = '';
+      return;
+    }
+    e.preventDefault();
+    void (async () => {
+      try {
+        const { text } = await api<{ text: string }>('get', { name });
+        if (dl.href.startsWith('blob:')) URL.revokeObjectURL(dl.href);
+        dl.href = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
+        dl.dataset.ready = '1';
+        dl.click();
+      } catch (err) {
+        setErr(errId, messageOf(err));
+      }
+    })();
+  });
+  holder.append(qr, dl);
+};
+
+let relayShown = '';
+const renderBridge = (s: State, busy: boolean): void => {
+  const b = s.bridge;
+  show($('sBridge'), !!b);
+  for (const id of ['sGoal', 's1', 's2', 'sF', 's5']) show($(id), !b);
+  if (!b) return;
+  const list = $('bridgeChecks');
+  list.replaceChildren();
+  if (b.problem || !b.config) check(list, 'error', b.problem ?? 'No bridge config.');
+  else {
+    check(list, 'info', `Lock address (Cardano preprod, 2-of-2): ${b.config.lockAddress}`);
+    check(list, 'info', `Bridge contract (Midnight preview): ${b.config.contractAddress}${b.config.tokenColor ? `; bridged token ${b.config.tokenColor.slice(0, 8)}…` : ''}`);
+    check(list, 'info', `Token on Cardano: ${b.config.asset.slice(0, 16)}…; sizes ${b.config.sizes.map((x) => `${Number(x) / 1e6}`).join(', ')} tUSDM`);
+  }
+  if (!b.built) check(list, 'error', 'The bridge scripts are not built: run `npm run build` in the repository.');
+  check(list, b.env.demeter ? 'ok' : 'error', b.env.demeter
+    ? 'DEMETER_CARDANO_PREPROD_URL and _KEY are set in the server\'s terminal (their values are not read here).'
+    : 'DEMETER_CARDANO_PREPROD_URL or _KEY is not set: the relay, the lock and both submits need them. Stop the server, export them, start again.');
+  check(list, b.env.hotShare ? 'ok' : 'warn', b.env.hotShare
+    ? 'BRIDGE_HOT_MNEMONIC is set (not read here): the relay prepares payouts, and payouts can be co-signed.'
+    : 'BRIDGE_HOT_MNEMONIC is not set: locks work; the payout steps need it (set it with read -rs, export, restart).');
+  const ready = !!b.config && b.built && !busy;
+  button('relayBtn').disabled = !ready || !b.env.demeter;
+  button('lockBtn').disabled = !ready || !b.env.demeter;
+  button('lockSubmit').disabled = !ready || !b.env.demeter || !b.files[CARDANO_UNSIGNED] || !b.files[CARDANO_WITNESS];
+  button('payoutBtn').disabled = !ready || !b.env.demeter || !b.env.hotShare || !b.files[BRIDGE_PAYOUT];
+  show($('lockQr'), !!b.files[CARDANO_UNSIGNED]);
+  show($('lockDl'), !!b.files[CARDANO_UNSIGNED]);
+
+  // The relay's files: listed with their age; QR and download buttons drawn once per change of the set.
+  const files = $('relayFiles');
+  files.replaceChildren();
+  const present = RELAY_FILES.filter(([n]) => b.files[n]);
+  for (const [n, kind, what] of present) {
+    const f = b.files[n]!;
+    check(files, 'info', `${n}: ${f.size} bytes, made ${localStamp(new Date(f.mtime * 1000))} (QR kind ${kind}): ${what}`);
+  }
+  const key = present.map(([n]) => n).join(',');
+  if (key !== relayShown) {
+    relayShown = key;
+    const actions = $('relayActions');
+    actions.replaceChildren();
+    for (const [n, kind] of present) fileButtons(actions, n, kind, $('relayQrBox'), 'relayErr');
+  }
+};
+
+const runBridgeJob = async (body: Record<string, unknown>, logId: string, errId: string, cancelId?: string): Promise<JobView | undefined> => {
+  setErr(errId, '');
+  show($('bridgeDone'), false);
+  if (cancelId) show($(cancelId), true);
+  try {
+    await api('run', body);
+    return await followBridge(logId);
+  } catch (e) {
+    setErr(errId, messageOf(e));
+    return undefined;
+  } finally {
+    if (cancelId) show($(cancelId), false);
+    await refresh().catch(() => undefined);
+  }
+};
+
+/** Follow a bridge job; for the two Cardano submits, show the SUBMIT question when the script asks it. */
+const followBridge = async (logId: string): Promise<JobView> => {
+  const end = await follow($(logId), (v) => {
+    const asking = v.prompt;
+    if (asking && $('bridgePrompt').hidden) {
+      $('bridgePromptText').textContent =
+        v.kind === 'payoutsubmit'
+          ? 'bridge-payout-submit is waiting. Both shares have signed. Read where the payout goes above, then type SUBMIT to submit it to Cardano preprod.'
+          : 'cardano-submit is waiting. Read the lock above (to the lock address, the size, the change), then type SUBMIT to submit it to Cardano preprod.';
+      $<HTMLInputElement>('bridgeConfirm').value = '';
+    }
+    show($('bridgePrompt'), asking);
+  });
+  show($('bridgePrompt'), false);
+  const id = /Submitted ([0-9a-f]{64})/.exec($(logId).textContent ?? '')?.[1];
+  if (end.rc === 0 && id && (end.kind === 'cardanosubmit' || end.kind === 'payoutsubmit')) {
+    $('bridgeDone').textContent = end.kind === 'cardanosubmit'
+      ? `Lock submitted: ${id}. Once it is 10 blocks deep, run the relay and mint on the cold machine.`
+      : `Payout submitted: ${id}. When it is on chain, run the relay and mark the burn paid on the cold machine.`;
+    show($('bridgeDone'), true);
+  } else if (end.rc !== 0) {
+    setErr('bridgeErr', end.answered === 'cancel' ? 'Cancelled. Nothing was submitted.' : `The script stopped (exit code ${end.rc ?? 'none'}). Its output above says why.`);
+  }
+  return end;
+};
+
+button('relayBtn').addEventListener('click', () => {
+  stopQr($('relayQrBox'));
+  void runBridgeJob({ job: 'bridgerelay' }, 'relayLog', 'relayErr', 'relayCancel');
+});
+button('relayCancel').addEventListener('click', () => void api('cancel').catch((e) => setErr('relayErr', messageOf(e))));
+button('lockBtn').addEventListener('click', () => {
+  stopQr($('lockQrBox'));
+  void runBridgeJob(
+    { job: 'bridgelock', from: $<HTMLInputElement>('lockFrom').value.trim(), size: $<HTMLSelectElement>('lockSize').value, toShielded: $<HTMLInputElement>('lockTo').value.trim() },
+    'bridgeLog',
+    'bridgeErr',
+  );
+});
+let lockQrFetching = false; // a held key repeats the press: ignore presses while the file is being fetched
+button('lockQr').addEventListener('click', () => {
+  if (lockQrFetching) return;
+  lockQrFetching = true;
+  void (async () => {
+    try {
+      const { text } = await api<{ text: string }>('get', { name: CARDANO_UNSIGNED });
+      showQr($('lockQrBox'), 'cunsigned', text, CARDANO_UNSIGNED);
+    } catch (e) {
+      setErr('bridgeErr', messageOf(e));
+    } finally {
+      lockQrFetching = false;
+    }
+  })();
+});
+$<HTMLAnchorElement>('lockDl').addEventListener('click', (e) => {
+  const a = $<HTMLAnchorElement>('lockDl');
+  if (a.dataset.ready === '1') {
+    a.dataset.ready = '';
+    return;
+  }
+  e.preventDefault();
+  void (async () => {
+    try {
+      const { text } = await api<{ text: string }>('get', { name: CARDANO_UNSIGNED });
+      if (a.href.startsWith('blob:')) URL.revokeObjectURL(a.href);
+      a.href = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
+      a.dataset.ready = '1';
+      a.click();
+    } catch (err) {
+      setErr('bridgeErr', messageOf(err));
+    }
+  })();
+});
+button('lockSubmit').addEventListener('click', () => void runBridgeJob({ job: 'cardanosubmit' }, 'bridgeLog', 'bridgeErr'));
+button('payoutBtn').addEventListener('click', () => void runBridgeJob({ job: 'payoutsubmit' }, 'bridgeLog', 'bridgeErr'));
+const bridgeConfirmNow = async (): Promise<void> => {
+  setErr('bridgeErr', '');
+  try {
+    const { job } = await api<{ job: JobView | null }>('job', { since: Number.MAX_SAFE_INTEGER });
+    await api('confirm', { confirm: $<HTMLInputElement>('bridgeConfirm').value, txSha: job?.txSha ?? '' });
+    show($('bridgePrompt'), false);
+  } catch (e) {
+    setErr('bridgeErr', messageOf(e));
+  }
+};
+button('bridgeConfirmBtn').addEventListener('click', () => void bridgeConfirmNow());
+$('bridgeConfirm').addEventListener('keydown', (e) => {
+  if ((e as KeyboardEvent).key === 'Enter') void bridgeConfirmNow();
+});
+button('bridgeCancel').addEventListener('click', () => void api('cancel').catch((e) => setErr('bridgeErr', messageOf(e))));
 
 const refresh = async (): Promise<void> => {
   state = await api<State>('state');
@@ -586,6 +952,22 @@ const runWatch = async (): Promise<boolean> => {
   }
 };
 
+const runFeed = async (job: 'zswapfeed' | 'contractfeed'): Promise<void> => {
+  setErr('feedErr', '');
+  stopQr($('feedQrBox'));
+  show($('feedCancel'), true);
+  try {
+    await api('run', { job });
+    const end = await follow($('feedLog'));
+    if (end.rc !== 0) setErr('feedErr', `${job === 'zswapfeed' ? 'hot-zswap-feed' : 'hot-contract-feed'} stopped without a feed (exit code ${end.rc ?? 'none'}). Its output above says why.`);
+  } catch (e) {
+    setErr('feedErr', messageOf(e));
+  } finally {
+    show($('feedCancel'), false);
+    await refresh().catch(() => undefined);
+  }
+};
+
 const followSubmit = async (): Promise<void> => {
   setErr('submitErr', '');
   show($('submitDone'), false);
@@ -648,6 +1030,21 @@ const txReceiver = makeReceiver($('txRecv'), 'tx', 'tx', 'tx.hex', 'txErr', asyn
   await refresh();
 });
 
+const witReceiver = makeReceiver($('witRecv'), 'wit', 'cwitness', CARDANO_WITNESS, 'witErr', async (text, note) => {
+  await api('put', { name: CARDANO_WITNESS, text });
+  $('bridgeDone').textContent = `Received cardano-witness.json. ${note}`;
+  show($('bridgeDone'), true);
+  $<HTMLDetailsElement>('witDetails').open = false;
+  await refresh();
+});
+const payReceiver = makeReceiver($('payRecv'), 'pay', 'bpayout', BRIDGE_PAYOUT, 'payErr', async (text, note) => {
+  await api('put', { name: BRIDGE_PAYOUT, text });
+  $('bridgeDone').textContent = `Received bridge-payout.json. ${note}`;
+  show($('bridgeDone'), true);
+  $<HTMLDetailsElement>('payDetails').open = false;
+  await refresh();
+});
+
 // Every drop is caught, so a stray drop cannot make the browser leave the page. A file goes to the section it lands on.
 const hasFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes('Files');
 window.addEventListener('dragover', (e) => {
@@ -668,15 +1065,23 @@ button('syncBtn').addEventListener('click', () => void runSync());
 button('syncCancel').addEventListener('click', () => void api('cancel').catch((e) => setErr('syncErr', messageOf(e))));
 button('watchCancel').addEventListener('click', () => void api('cancel').catch((e) => setErr('watchErr', messageOf(e))));
 
-button('snapQr').addEventListener('click', () => {
-  void (async () => {
-    try {
-      const { text } = await api<{ text: string }>('get', { name: FILE_SNAPSHOT });
-      showQr($('snapQrBox'), 'snapshot', text, 'cold-unshielded.snapshot.json');
-    } catch (e) {
-      setErr('watchErr', messageOf(e));
-    }
-  })();
+/** Buttons whose file is still being fetched: further presses (a held key) are ignored until it arrives. */
+const qrFetching = new Set<string>();
+const onQrButton = (id: string, fetchAndShow: () => Promise<void>): void => {
+  button(id).addEventListener('click', () => {
+    if (qrFetching.has(id)) return;
+    qrFetching.add(id);
+    void fetchAndShow().finally(() => qrFetching.delete(id));
+  });
+};
+
+onQrButton('snapQr', async () => {
+  try {
+    const { text } = await api<{ text: string }>('get', { name: FILE_SNAPSHOT });
+    showQr($('snapQrBox'), 'snapshot', text, 'cold-unshielded.snapshot.json');
+  } catch (e) {
+    setErr('watchErr', messageOf(e));
+  }
 });
 // The download is fetched when asked for, so it is always the file as it is on disk now.
 $('snapDl').addEventListener('click', (e) => {
@@ -698,6 +1103,43 @@ $('snapDl').addEventListener('click', (e) => {
     }
   })();
 });
+
+button('zfeedBtn').addEventListener('click', () => void runFeed('zswapfeed'));
+button('cfeedBtn').addEventListener('click', () => void runFeed('contractfeed'));
+button('feedCancel').addEventListener('click', () => void api('cancel').catch((e) => setErr('feedErr', messageOf(e))));
+for (const [name, kind, qr, dl] of [
+  [FILE_ZFEED, 'zswapfeed', 'zfeedQr', 'zfeedDl'],
+  [FILE_CFEED, 'contractfeed', 'cfeedQr', 'cfeedDl'],
+] as const) {
+  onQrButton(qr, async () => {
+    try {
+      const { text } = await api<{ text: string }>('get', { name });
+      showQr($('feedQrBox'), kind, text, name);
+    } catch (e) {
+      setErr('feedErr', messageOf(e));
+    }
+  });
+  // Fetched when asked for, as the snapshot's download is.
+  $(dl).addEventListener('click', (e) => {
+    const a = $<HTMLAnchorElement>(dl);
+    if (a.dataset.ready === '1') {
+      a.dataset.ready = '';
+      return;
+    }
+    e.preventDefault();
+    void (async () => {
+      try {
+        const { text } = await api<{ text: string }>('get', { name });
+        if (a.href.startsWith('blob:')) URL.revokeObjectURL(a.href);
+        a.href = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
+        a.dataset.ready = '1';
+        a.click();
+      } catch (err) {
+        setErr('feedErr', messageOf(err));
+      }
+    })();
+  });
+}
 
 button('submitStart').addEventListener('click', () => {
   void (async () => {
@@ -755,6 +1197,17 @@ void (async () => {
         await follow($('watchLog'));
         show($('watchCancel'), false);
         await refresh();
+      } else if (job.kind === 'bridgerelay') {
+        await followBridge('relayLog');
+        await refresh();
+      } else if (job.kind === 'bridgelock' || job.kind === 'cardanosubmit' || job.kind === 'payoutsubmit') {
+        await followBridge('bridgeLog');
+        await refresh();
+      } else if (job.kind === 'zswapfeed' || job.kind === 'contractfeed') {
+        show($('feedCancel'), true);
+        await follow($('feedLog'));
+        show($('feedCancel'), false);
+        await refresh();
       } else {
         await followSubmit();
       }
@@ -783,3 +1236,5 @@ window.setInterval(() => {
 
 void pubReceiver;
 void txReceiver;
+void witReceiver;
+void payReceiver;

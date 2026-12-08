@@ -4,7 +4,7 @@
 // Usage: node dist/hot-inspect.js [cold-public.json] [cold-unshielded.snapshot.json] [tx.hex]
 //
 // It answers three questions for the page: whose address is being watched, what the snapshot holds, and what tx.hex
-// does (the same plan sponsor-submit prints). It also counts how many of the coins tx.hex spends are still in the
+// does (the same plan sponsor-submit prints, for a transfer, a shielded send or a wnight call). It also counts how many of the coins tx.hex spends are still in the
 // snapshot: after a fresh snapshot, none left means the transfer landed.
 import { NETWORK, NETWORK_ID } from './config.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -14,6 +14,8 @@ import { fromHex } from './hex.js';
 import { sha256hex } from './mqr.js';
 import { inspectSnapshot, type SnapshotInfo } from './snapshot.js';
 import { describePlan, readTransaction } from './txinfo.js';
+import { describeContractPlan, readCalls } from './contractplan.js';
+import { WNIGHT_PINS } from './wnightpins.js';
 
 const [publicFile = 'cold-public.json', snapshotFile = 'cold-unshielded.snapshot.json', txFile = 'tx.hex'] = process.argv.slice(2);
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -73,6 +75,14 @@ if (existsSync(txFile)) {
       addressOfKey: (key) => ledgerV9.addressFromKey(key as never),
       bech32: (addressHex) => UnshieldedAddress.codec.encode(NETWORK_ID, new UnshieldedAddress(Buffer.from(addressHex, 'hex'))).asString(),
     });
+    // As sponsor-submit shows them: the shielded part's shape (its contents are encrypted) and any contract call.
+    const shielded = { spends: 0, outputs: 0 };
+    for (const o of [tx.guaranteedOffer, ...(tx.fallibleOffer ? [...tx.fallibleOffer.values()] : [])]) {
+      if (!o) continue;
+      shielded.spends += o.inputs.length;
+      shielded.outputs += o.outputs.length;
+    }
+    const calls = readCalls(tx as never);
     const senders = [...new Set(details.inputs.map((i) => i.address))];
     const inSnapshot =
       snapshot && senders.length === 1 && senders[0] === snapshot.address
@@ -86,7 +96,14 @@ if (existsSync(txFile)) {
       inputsInSnapshot: inSnapshot,
       expires: details.expires ? details.expires.toISOString() : null,
       expired: details.expires ? details.expires.getTime() <= Date.now() : false,
-      plan: describePlan(details, snapshot),
+      shielded,
+      calls: calls.length,
+      plan: [
+        ...(shielded.spends + shielded.outputs > 0
+          ? [`Shielded part: ${shielded.spends} coin(s) spent, ${shielded.outputs} output(s). Amounts and addresses are encrypted;`, '               the cold machine showed them before it proved the transaction.', '']
+          : []),
+        ...(calls.length > 0 ? describeContractPlan(details, calls, shielded, WNIGHT_PINS.contracts[NETWORK], snapshot) : describePlan(details, snapshot)),
+      ],
     };
   } catch (e) {
     out.tx = { error: `${txFile} could not be read: ${messageOf(e)}` };

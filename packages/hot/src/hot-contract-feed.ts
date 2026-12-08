@@ -15,12 +15,14 @@ import { CONTRACT_FEED_KIND, CONTRACT_FEED_VERSION, type ContractFeed, inspectCo
 import { fromHex } from './hex.js';
 import { indexerQuery } from './indexer.js';
 import { WNIGHT_PINS } from './wnightpins.js';
+import { BRIDGE_PINS } from './bridgepins.js';
 
 const [addressArg, out = 'cold-contract.feed.json'] = process.argv.slice(2);
 const address = (addressArg ?? WNIGHT_PINS.contracts[NETWORK] ?? '').toLowerCase();
 if (!/^[0-9a-f]{64}$/.test(address)) throw new Error(`No wnight contract is pinned for ${NETWORK}; give the contract address (64 hex).`);
-if (addressArg && addressArg.toLowerCase() !== WNIGHT_PINS.contracts[NETWORK]) {
-  console.warn(`WARNING: ${address} is not the pinned wnight contract; the cold scripts will refuse this feed.`);
+const pinnedName = address === WNIGHT_PINS.contracts[NETWORK] ? 'wnight' : address === BRIDGE_PINS.contracts[NETWORK] ? 'bridge' : undefined;
+if (addressArg && !pinnedName) {
+  console.warn(`WARNING: ${address} is neither the pinned wnight nor the pinned bridge contract; the cold scripts will refuse this feed.`);
 }
 const { indexerHttpUrl } = hotEndpoints();
 
@@ -57,9 +59,10 @@ if (!state) {
 const cs = ledgerV9.ContractState.deserialize(fromHex(state));
 ledgerV9.ZswapChainState.deserialize(fromHex(b.contractZswapState));
 ledgerV9.LedgerParameters.deserialize(fromHex(b.ledgerParameters));
-const missing = ['deposit', 'redeem'].filter((c) => !cs.operation(c)?.verifierKey);
+const entryPoints = pinnedName === 'bridge' ? [...BRIDGE_PINS.circuits] : ['deposit', 'redeem'];
+const missing = entryPoints.filter((c) => !cs.operation(c)?.verifierKey);
 if (missing.length) {
-  console.error(`The contract at ${address} has no ${missing.join(' or ')} entry point: not wnight. Nothing was written.`);
+  console.error(`The contract at ${address} has no ${missing.join(' or ')} entry point: not ${pinnedName ?? 'wnight'}. Nothing was written.`);
   process.exit(1);
 }
 
@@ -78,7 +81,7 @@ const text = JSON.stringify(feed, null, 2) + '\n';
 inspectContractFeed(text); // the cold side's own checks, before it travels
 writeFileSync(out, text);
 console.log(`Network:   ${NETWORK}`);
-console.log(`Contract:  ${address}${address === WNIGHT_PINS.contracts[NETWORK] ? ' (the pinned wnight contract)' : ''}`);
+console.log(`Contract:  ${address}${pinnedName ? ` (the pinned ${pinnedName} contract)` : ''}`);
 console.log(`Block:     ${b.height} (${b.hash?.slice(0, 16)}...), ${typeof b.timestamp === 'number' ? new Date(b.timestamp).toISOString() : 'time unknown'}, protocol ${b.protocolVersion}`);
 console.log(`Wrote ${out} (${text.length} bytes). Copy it to the cold machine and build the call soon: any deposit or redeem since this block makes it fail (harmlessly).`);
 process.exit(0);

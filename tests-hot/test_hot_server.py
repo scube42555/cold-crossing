@@ -63,7 +63,9 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(hot_server.clean("\x07\x1b[32mok\x1b[0m\r\nnext\ttab"), "ok\nnext\ttab")
 
 
-class ServerTest(unittest.TestCase):
+class ServerBase(unittest.TestCase):
+    """A running server on a temporary folder, and helpers to talk to it. No tests of its own."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = self.tmp.name
@@ -126,6 +128,7 @@ class ServerTest(unittest.TestCase):
         self.api("put", {"name": "cold-public.json", "text": json.dumps(PUBLIC)})
         self.api("put", {"name": "tx.hex", "text": TX})
 
+class ServerTest(ServerBase):
     # ---------- who may talk to it
 
     def test_page_is_served_with_a_policy_that_allows_only_this_server(self):
@@ -156,7 +159,7 @@ class ServerTest(unittest.TestCase):
                                                            "X-Hot-Token": self.token})
             self.assertEqual(conn.getresponse().status, 400)
             conn.close()
-        self.api("put", {"name": "tx.hex", "text": "ab" * 40000}, expect=400)
+        self.api("put", {"name": "tx.hex", "text": "ab" * 130_000}, expect=400)
 
     # ---------- state and files
 
@@ -169,8 +172,26 @@ class ServerTest(unittest.TestCase):
                                         "allowMainnet": os.environ.get("ALLOW_MAINNET") == "1"})
         self.assertNotIn(MARKER.encode(), raw)
         self.assertTrue(state["built"])
-        self.assertEqual(state["files"], {"cold-public.json": None, "cold-unshielded.snapshot.json": None, "tx.hex": None})
+        self.assertEqual(state["files"], {"cold-public.json": None, "cold-unshielded.snapshot.json": None, "tx.hex": None,
+                                          "cold-zswap.feed.json": None, "cold-contract.feed.json": None})
         self.assertEqual(state["sponsorStates"], [])
+        self.assertEqual(state["sponsorAddress"], SPONSOR_ADDRESS)  # from `sponsor-sync --address`, offline
+        self.assertIsNone(state["sponsorAddressNote"])
+
+    def test_the_sponsor_address_is_only_taken_from_a_well_formed_answer_for_this_network(self):
+        os.environ.pop("SPONSOR_MNEMONIC")
+        self.assertEqual(self.api("state", {})["sponsorAddress"], None)
+        self.assertIn("not set", self.api("state", {})["sponsorAddressNote"])
+        os.environ["SPONSOR_MNEMONIC"] = MARKER
+        for out in ("mn_addr1" + "q" * 52, "mn_addr_preview1" + "q" * 52, "junk", ""):
+            dist = os.path.join(self.dir, "dist-" + str(len(os.listdir(self.dir))))
+            os.mkdir(dist)
+            with open(os.path.join(dist, "sponsor-sync.js"), "w") as f:
+                f.write("console.log(%s);\n" % json.dumps(out))
+            hot = hot_server.Hot(self.dir, "preprod", "node", dist)
+            address, note = hot.sponsor_address()
+            self.assertIsNone(address, out)
+            self.assertIn("could not derive", note)
 
     def test_saved_sponsor_states_are_listed_by_name_and_age_only(self):
         name = "wallet-state-%s.json" % SPONSOR_ADDRESS
@@ -244,6 +265,40 @@ class ServerTest(unittest.TestCase):
         self.assertEqual([s["address"] for s in self.api("state", {})["sponsorStates"]], [SPONSOR_ADDRESS])
         os.environ.pop("SPONSOR_MNEMONIC", None)
         self.api("run", {"job": "sync"}, expect=400)
+
+    def test_feeds_run_with_fixed_arguments_and_their_files_can_be_read(self):
+        os.environ["COLD_TX_LIST"] = "elsewhere.txt"  # the server's file names win over the terminal's settings
+        os.environ["FEED_FILE"] = "elsewhere.json"
+        hot = hot_server.Hot(self.dir, "preprod", "node", FAKE_DIST)
+        self.srv.RequestHandlerClass = hot_server.make_handler(hot, self.token, self.port, self.page)
+        self.hot.close()
+        self.hot = hot
+        self.assertIsNone(self.api("state", {})["txList"])
+        with open(os.path.join(self.dir, "cold-shielded-txs.txt"), "w") as f:
+            f.write("# cold wnight deposit\n" + "ab" * 32 + "\n\n" + "cd" * 32 + "\n")
+        state = self.api("state", {})
+        self.assertEqual(state["txList"], 2)
+        self.assertTrue(state["feedsBuilt"])
+        self.api("run", {"job": "zswapfeed", "argv": ["--list", "x"], "env": {"X": "1"}})
+        job = self.wait_job(lambda j: not j["running"], "hot-zswap-feed to end")
+        self.assertEqual(job["rc"], 0)
+        self.assertIn('ARGS ["--list","cold-shielded-txs.txt","--out","cold-zswap.feed.json"]', job["log"])
+        self.assertIn("ENV COLD_TX_LIST= FEED_FILE=", job["log"])
+        self.api("run", {"job": "contractfeed", "argv": ["ff" * 32]})
+        job = self.wait_job(lambda j: not j["running"], "hot-contract-feed to end")
+        self.assertEqual(job["rc"], 0)
+        self.assertIn("ARGS []", job["log"])
+        files = self.api("state", {})["files"]
+        self.assertIsNotNone(files["cold-zswap.feed.json"])
+        self.assertIsNotNone(files["cold-contract.feed.json"])
+        self.assertIn("midnight-zswap-feed", self.api("get", {"name": "cold-zswap.feed.json"})["text"])
+        self.assertIn("wnight-contract-feed", self.api("get", {"name": "cold-contract.feed.json"})["text"])
+        self.api("put", {"name": "cold-zswap.feed.json", "text": "{}"}, expect=400)  # only the scripts write feeds
+
+    def test_a_redeem_sized_tx_hex_is_accepted(self):
+        big = "ab" * 30_000  # a wnight redeem's tx.hex is about 55,000 characters
+        self.assertEqual(self.api("put", {"name": "tx.hex", "text": big})["saved"], "tx.hex")
+        self.api("put", {"name": "tx.hex", "text": "ab" * 200_000}, expect=400)
 
     def test_only_one_script_at_a_time_and_no_file_changes_meanwhile(self):
         self.put_files()
@@ -333,3 +388,120 @@ class ServerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------- the bridge (--bridge)
+
+BRIDGE_CONFIG = {
+    "kind": "bridge-config", "version": 1,
+    "cardano": {"network": "preprod", "asset": "e6" * 28 + "0014df10745553444d", "lockAddress": "addr_test1w" + "p" * 52,
+                "lockScriptHex": "8201", "hotShareKeyHashHex": "aa" * 28, "coldShareKeyHashHex": "bb" * 28},
+    "midnight": {"network": "preview", "contractAddress": "f6" * 32, "tokenColorHex": "af" * 32},
+    "operator": {"commitmentHex": "11" * 32, "encryptionPublicKeyHex": "22" * 32},
+    "cardanoAssetIdHex": "33" * 32, "sizes": ["1000000", "10000000", "100000000"],
+}
+CARDANO_ADDR = "addr_test1q" + "z" * 100
+SHIELDED = "mn_shield-addr_preview1" + "q" * 140
+HOT_MARKER = "hot-share-marker-not-a-phrase-41"
+WITNESS = {"kind": "cardano-witness", "version": 1, "network": "preprod", "bodyHashHex": "ee" * 32, "witnessHex": "8258" + "ab" * 100}
+PAYOUT = {"kind": "bridge-payout", "version": 1, "burnIdHex": "e6" * 32, "destination": CARDANO_ADDR, "amount": "1000000",
+          "txHex": "84a4" + "00" * 60, "bodyHashHex": "af" * 32, "coldWitnessHex": "8258" + "cd" * 100}
+
+
+class BridgeServerTest(ServerBase):
+    """The same server with --bridge, in a bridge folder on Midnight preview."""
+
+    def setUp(self):
+        super().setUp()
+        self.hot.close()
+        with open(os.path.join(self.dir, "bridge-config.json"), "w") as f:
+            json.dump(BRIDGE_CONFIG, f)
+        os.environ["BRIDGE_HOT_MNEMONIC"] = HOT_MARKER
+        os.environ["DEMETER_CARDANO_PREPROD_URL"] = "https://example.invalid"
+        os.environ["DEMETER_CARDANO_PREPROD_KEY"] = "demeter-marker-not-a-key"
+        self.hot = hot_server.Hot(self.dir, "preview", "node", FAKE_DIST, bridge=True)
+        self.srv.RequestHandlerClass = hot_server.make_handler(self.hot, self.token, self.port, self.page)
+
+    def test_bridge_state_says_whether_settings_are_set_and_never_what_they_are(self):
+        state = self.api("state")
+        b = state["bridge"]
+        self.assertEqual(state["network"], "preview")
+        self.assertEqual(b["config"]["lockAddress"], BRIDGE_CONFIG["cardano"]["lockAddress"])
+        self.assertEqual(b["config"]["contractAddress"], "f6" * 32)
+        self.assertEqual(b["env"], {"demeter": True, "hotShare": True})
+        text = json.dumps(state)
+        for secret in (HOT_MARKER, "demeter-marker-not-a-key", MARKER):
+            self.assertNotIn(secret, text)
+
+    def test_bridge_files_are_checked_before_they_are_written(self):
+        self.api("put", {"name": "cardano-witness.json", "text": json.dumps(WITNESS)})
+        self.api("put", {"name": "bridge-payout.json", "text": json.dumps(PAYOUT)})
+        for name, bad in (("cardano-witness.json", dict(WITNESS, network="mainnet")),
+                          ("cardano-witness.json", dict(WITNESS, bodyHashHex="xyz")),
+                          ("bridge-payout.json", dict(PAYOUT, destination="addr1mainnet")),
+                          ("bridge-payout.json", dict(PAYOUT, amount="-5"))):
+            self.api("put", {"name": name, "text": json.dumps(bad)}, expect=400)
+        self.api("put", {"name": "bridge-payout.json", "text": "not json"}, expect=400)
+        self.api("put", {"name": "bridge-config.json", "text": json.dumps(BRIDGE_CONFIG)}, expect=400)  # never replaced from the page
+        mode = os.stat(os.path.join(self.dir, "bridge-payout.json")).st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+
+    def test_the_relay_runs_with_fixed_arguments_and_its_files_can_be_read(self):
+        self.api("run", {"job": "bridgerelay", "args": ["--evil"]})
+        job = self.wait_job(lambda j: not j["running"], "the relay")
+        self.assertEqual(job["rc"], 0)
+        self.assertIn('ARGS ["--config","bridge-config.json"]', job["log"])
+        self.assertIn("Network: preview", job["log"])
+        self.assertIn("Hot share in the environment: yes", job["log"])
+        self.assertNotIn(HOT_MARKER, json.dumps(job))
+        for name in ("bridge-pending.json", "bridge-payout-input.json", "bridge-config.json"):
+            self.assertIn('"kind"', self.api("get", {"name": name})["text"])
+        self.api("get", {"name": ".env"}, expect=400)
+
+    def test_a_lock_takes_three_checked_fields_and_nothing_else(self):
+        good = {"job": "bridgelock", "from": CARDANO_ADDR, "size": "10", "toShielded": SHIELDED}
+        for bad in (dict(good, **{"from": "addr1qmainnet" + "z" * 60}), dict(good, size="5"), dict(good, size=10),
+                    dict(good, toShielded="mn_shield-addr_preprod1" + "q" * 140), dict(good, **{"from": CARDANO_ADDR + " --out x"})):
+            self.api("run", bad, expect=400)
+        self.api("run", dict(good, extra="--out /tmp/x"))
+        job = self.wait_job(lambda j: not j["running"], "the lock build")
+        self.assertEqual(job["rc"], 0)
+        self.assertIn(json.dumps(["--from", CARDANO_ADDR, "--size", "10", "--to-shielded", SHIELDED, "--config", "bridge-config.json",
+                                  "--out", "cardano-unsigned.json"], separators=(",", ":")), job["log"])
+        self.assertIn("cardano-unsigned", self.api("get", {"name": "cardano-unsigned.json"})["text"])
+
+    def test_cardano_submit_waits_for_a_typed_submit_bound_to_the_files_it_started_with(self):
+        self.api("run", {"job": "cardanosubmit"}, expect=400)  # nothing to submit yet
+        self.api("run", {"job": "bridgelock", "from": CARDANO_ADDR, "size": "1", "toShielded": SHIELDED})
+        self.wait_job(lambda j: not j["running"], "the lock build")
+        self.api("put", {"name": "cardano-witness.json", "text": json.dumps(WITNESS)})
+        self.api("run", {"job": "cardanosubmit"})
+        job = self.wait_job(lambda j: j["prompt"], "the SUBMIT question")
+        self.assertTrue(job["log"].rstrip().endswith("Type SUBMIT:"))
+        self.assertIn('ARGS ["cardano-unsigned.json","cardano-witness.json"]', job["log"])
+        self.api("confirm", {"confirm": "SUBMIT", "txSha": "0" * 64}, expect=400)
+        self.api("confirm", {"confirm": "SUBMIT", "txSha": job["txSha"]})
+        job = self.wait_job(lambda j: not j["running"], "cardano-submit to end")
+        self.assertEqual(job["rc"], 0)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "fake-cardano-submitted")))
+
+    def test_payout_submit_waits_for_a_typed_submit_and_cancel_answers_no(self):
+        self.api("run", {"job": "payoutsubmit"}, expect=400)  # no bridge-payout.json yet
+        self.api("put", {"name": "bridge-payout.json", "text": json.dumps(PAYOUT)})
+        self.api("run", {"job": "payoutsubmit"})
+        job = self.wait_job(lambda j: j["prompt"], "the SUBMIT question")
+        self.assertIn('ARGS ["bridge-payout.json","--config","bridge-config.json"]', job["log"])
+        self.assertIn("Hot share in the environment: yes", job["log"])
+        self.api("cancel")
+        job = self.wait_job(lambda j: not j["running"], "the cancelled payout")
+        self.assertIn("Cancelled. Nothing was submitted.", job["log"])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "fake-cardano-submitted")))
+
+
+class PlainServerRefusesTheBridgeTest(ServerBase):
+    def test_bridge_jobs_and_files_need_bridge_mode(self):
+        for job in ("bridgerelay", "bridgelock", "cardanosubmit", "payoutsubmit"):
+            self.api("run", {"job": job}, expect=400)
+        self.api("get", {"name": "bridge-config.json"}, expect=400)
+        self.api("put", {"name": "cardano-witness.json", "text": json.dumps(WITNESS)}, expect=400)
+        self.assertIsNone(self.api("state")["bridge"])

@@ -1,0 +1,104 @@
+// Cold: the operator builds and signs a payout for a burn (BRIDGE-DESIGN.md phase B4, step c). Offline.
+//   read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC
+//   node dist/bridge-payout.js [--config bridge-config.json] [--input bridge-payout-input.json] [--feed cold-contract.feed.json]
+//                              [--bridge <folder with the bridge contract's files>] [--valid-min 120] [--out bridge-payout.json]
+// Reads the burns waiting in the contract (from the contract feed, checked against the pins), leaves out any already paid
+// on Cardano (a payout's sealed burn id, opened here), opens the first one's destination, shows the payout and, after a
+// typed PAY, signs it with the cold share. Writes bridge-payout.json: the transaction and the cold signature. The hot side
+// adds the hot share's signature and submits (hot:bridge-payout-submit); then markPaid (cold:bridge-mark-paid).
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline/promises';
+import CSL from '@emurgo/cardano-serialization-lib-nodejs';
+import * as R from '@midnight-ntwrk/compact-runtime';
+import { validateMnemonic } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { BRIDGE_PINS } from './bridgepins.js';
+import { deriveOperatorKeys, openAsOperator, operatorCommitmentOf, sealToOperator } from './bridgeops.js';
+import { type PayoutInput, type PayoutSigned, buildPayout, signPayout } from './bridgepayout.js';
+import { toHex } from './hex.js';
+import { sha256hex } from './mqr.js';
+import { importPinnedContract, readContractFeed } from './wnightcold.js';
+
+const flag = (name: string, fallback: string): string => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 && process.argv[i + 1] ? process.argv[i + 1]! : fallback;
+};
+const stop = (why: string): never => {
+  console.error(why);
+  process.exit(1);
+};
+const config = JSON.parse(readFileSync(flag('config', 'bridge-config.json'), 'utf8'));
+const input = JSON.parse(readFileSync(flag('input', 'bridge-payout-input.json'), 'utf8')) as PayoutInput;
+const validMin = Number(flag('valid-min', '120'));
+const out = flag('out', 'bridge-payout.json');
+const pinned = BRIDGE_PINS.contracts.preview!;
+if (config.kind !== 'bridge-config' || config.midnight?.contractAddress !== pinned) stop('The config is not for the pinned bridge contract.');
+if (input.kind !== 'bridge-payout-input' || input.version !== 1 || input.contractAddress !== pinned || input.lockAddress !== config.cardano.lockAddress || input.lockScriptHex !== config.cardano.lockScriptHex || input.asset !== config.cardano.asset) {
+  stop('The payout input is not for this bridge (its contract, lock address, lock script or token differ from the config).');
+}
+if (!(validMin >= 10 && validMin <= 1440)) stop('--valid-min is from 10 to 1440 minutes.');
+const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), 'preview', new Date(), BRIDGE_PINS);
+// The contract's state, read with its own compiled code (accepted by hash; nothing is proved here).
+type Burn = { amount: bigint; dest: Uint8Array };
+const { ledger } = await importPinnedContract<{ ledger: (s: unknown) => { operator: Uint8Array; burns: { [Symbol.iterator](): Iterator<[Uint8Array, Burn]> } } }>(
+  flag('bridge', 'bridge'),
+  BRIDGE_PINS,
+);
+const onChain = ledger(R.ContractState.deserialize(states.contractState.serialize()).data);
+
+const phrase = process.env.BRIDGE_OPERATOR_MNEMONIC?.trim().split(/\s+/).join(' ');
+delete process.env.BRIDGE_OPERATOR_MNEMONIC;
+if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_OPERATOR_MNEMONIC is not set or not a valid phrase.');
+const op = deriveOperatorKeys(CSL, phrase!);
+if (toHex(operatorCommitmentOf(op.mintSecret)) !== toHex(onChain.operator)) stop("This phrase is not the bridge's operator.");
+if (op.coldShare.paymentKeyHashHex !== config.cardano.coldShareKeyHashHex) stop("This phrase's cold share is not the lock address's.");
+
+const paidOnCardano = new Map<string, string>();
+for (const p of input.payouts) {
+  try {
+    paidOnCardano.set(toHex(openAsOperator(op.encryptionSecret, Uint8Array.from(Buffer.from(p.sealedHex, 'hex')))), p.txHash);
+  } catch {
+    console.warn(`  payout ${p.txHash.slice(0, 16)}…: its burn id does not open with this operator key; ignored.`);
+  }
+}
+const waiting = [...onChain.burns].map(([id, b]) => ({ id: toHex(id), amount: b.amount, dest: b.dest }));
+const awaitingMark = waiting.filter((b) => paidOnCardano.has(b.id));
+const toPay = waiting.filter((b) => !paidOnCardano.has(b.id));
+console.log(`Contract:  bridge ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago): ${waiting.length} burn(s) waiting`);
+for (const b of awaitingMark) console.log(`  burn ${b.id.slice(0, 16)}…: paid on Cardano in ${paidOnCardano.get(b.id)!.slice(0, 16)}…, not marked yet: run cold:bridge-mark-paid`);
+const burn = toPay[0];
+if (!burn) {
+  console.log('Nothing to pay.');
+  process.exit(0);
+}
+let destination: string;
+try {
+  destination = CSL.Address.from_bytes(openAsOperator(op.encryptionSecret, burn.dest)).to_bech32('addr_test');
+} catch (e) {
+  stop(`Burn ${burn.id.slice(0, 16)}…: its destination does not open (${e instanceof Error ? e.message : String(e)}). Not paying it.`);
+}
+const ttlSlot = input.tipSlot + validMin * 60;
+const built = buildPayout(CSL, input, { amount: burn.amount, destination: destination!, sealedBurnId: sealToOperator(op.encryptionPublicKey, Uint8Array.from(Buffer.from(burn.id, 'hex'))), ttlSlot });
+console.log(`Burn:      ${burn.id}  (${burn.amount} units, ${Number(burn.amount) / 1e6} tUSDM); ${toPay.length} burn(s) to pay, this is the first`);
+for (const l of built.lines) console.log(l);
+console.log(`           (the address sealed in the burn: check it is the one the burn was meant for)`);
+const rl = createInterface({ input: process.stdin, output: process.stdout });
+const answer = await rl.question('Check the amount and the address above. Type PAY to sign with the cold share: ');
+rl.close();
+if (answer.trim() !== 'PAY') {
+  console.log('Cancelled. Nothing was signed.');
+  process.exit(1);
+}
+const signed: PayoutSigned = {
+  kind: 'bridge-payout',
+  version: 1,
+  burnIdHex: burn.id,
+  destination: destination!,
+  amount: burn.amount.toString(),
+  txHex: built.txHex,
+  bodyHashHex: built.bodyHashHex,
+  coldWitnessHex: signPayout(CSL, built.txHex, op.coldShare.paymentKey),
+};
+const text = JSON.stringify(signed, null, 2) + '\n';
+writeFileSync(out, text);
+console.log(`Wrote ${out} (${text.length} bytes, SHA-256 ${sha256hex(Buffer.from(text)).slice(0, 16)}...): the payout and the cold share's signature. Take it to the hot machine (hot:bridge-payout-submit).`);

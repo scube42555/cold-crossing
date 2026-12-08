@@ -88,8 +88,10 @@ These run on the machine that holds the seed. A change to any of them gets a sec
 - `packages/cold/src/` and `packages/core/src/` files: `cold-export-public`, `cold-transfer`, `cold-shielded-transfer`, `keygen`, `qr-send`, `qr-decode`, and everything
   they import: `config`, `keys`, `hex`, `mqr`, `mqr-core`, `qr-render`, `redact`, `snapshot`, `coldshielded`, `zswapfeed`, `timefmt`.
 - The cold page (`dist/cold-page.html`): `packages/cold/src/coldpage/`, `cold-page/cold-page.template.html`, `scripts/build-cold-page.mjs`, the
-  modules it bundles (`mqr-core`, `snapshot`, `txinfo`, `timefmt`, `hex`), and **every package the build prints as inlined**, including
-  the devDependencies `fflate`, `@noble/hashes`, `@scure/base` and `jsqr`: inside the page they run next to the recovery phrase.
+  modules it bundles (`mqr-core`, `snapshot`, `txinfo`, `timefmt`, `hex`, `coldshielded`, `coldcontract`, `wnightfiles`, `wnightpins`,
+  `zswapfeed`, `contractfeed`), the compiled wnight contract it inlines, and **every package the build prints as inlined**, including
+  `compact-runtime`, the zkir and onchain-runtime WebAssembly packages and the devDependencies `fflate`, `@noble/hashes`,
+  `@scure/base` and `jsqr`: inside the page they run next to the recovery phrase.
   `esbuild` writes the page, so an `esbuild` change is a cold-side change too.
 - `tools/qr_scan.py`.
 - The **production dependency set** (`dependencies` in `package.json` and its lockfile entries), because every package in

@@ -15,7 +15,7 @@ export type CompactRuntime = typeof Runtime;
 
 /** The part of a compiler-generated `Contract` used here: its provable circuits, each taking a context first. */
 export type CompiledContract = {
-  provableCircuits: Record<string, (context: Runtime.CircuitContext<undefined>, ...args: never[]) => Promise<Runtime.CircuitResults<undefined, unknown>>>;
+  provableCircuits: Record<string, (context: Runtime.CircuitContext<any>, ...args: never[]) => Promise<Runtime.CircuitResults<any, unknown>>>;
 };
 
 /** What the hot machine's contract feed carries, decoded: the contract's public states at one block. */
@@ -36,6 +36,14 @@ export type CallRequest = {
   ttl: Date;
   /** The time the circuit sees (block context), and from which nothing else is dated. */
   now: Date;
+  /** What the contract's witnesses read (the bridge's mint: the operator's secret). wnight has none. */
+  privateState?: unknown;
+  /**
+   * Other wallets this call may create coins for: coin public key -> encryption public key, so each coin's note is
+   * encrypted to its recipient (spike B0, O1). The bridge's mint names its recipient here; wnight names none, and any
+   * coin for a key not named (other than this wallet's own and the burn address) is refused as before.
+   */
+  recipients?: ReadonlyMap<string, string>;
 };
 
 export type BuiltCall = {
@@ -74,12 +82,12 @@ export const buildContractCall = async (
 
   // 1. Run the circuit, as the compiled code does it, against the runtime's copy of the state.
   const runtimeState = R.ContractState.deserialize(states.contractState.serialize());
-  const context = R.createCircuitContext<undefined>({
+  const context = R.createCircuitContext<unknown>({
     circuitId: req.circuitId,
     contractAddress: states.address,
     coinPublicKeyOrZswapState: req.coinPublicKey,
     contractState: runtimeState,
-    privateState: undefined,
+    privateState: req.privateState,
     time: Math.floor(req.now.getTime() / 1000),
   });
   const out = await circuit(context, ...(req.args as never[]));
@@ -137,8 +145,9 @@ export const buildContractCall = async (
       // This wallet's own key (a deposit's mint), or the burn address (a redeem's burn). Midnight.js encrypts both to the
       // caller's key; the burned coin is owned by the zero key, so no wallet counts it.
       const own = o.recipient.left === req.coinPublicKey;
-      if (!own && o.recipient.left !== SHIELDED_BURN_ADDRESS) throw new Error('The call creates a coin for another wallet; refusing.');
-      unproven = L.ZswapOutput.new(coin, GUARANTEED, o.recipient.left, req.encryptionPublicKey);
+      const named = req.recipients?.get(o.recipient.left);
+      if (!own && !named && o.recipient.left !== SHIELDED_BURN_ADDRESS) throw new Error('The call creates a coin for another wallet; refusing.');
+      unproven = L.ZswapOutput.new(coin, GUARANTEED, o.recipient.left, !own && named ? named : req.encryptionPublicKey);
       if (own) newCoins.push(coin);
     } else {
       if (o.recipient.right !== states.address) throw new Error('The call creates a coin for another contract; refusing.');

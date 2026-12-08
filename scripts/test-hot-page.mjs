@@ -16,6 +16,7 @@ import { buildTransfer, checkSnapshot, coldPublicJson, encodeAddress, planTransf
 import { deriveColdKeys } from '../dist/coldpage/keys.js';
 import { toHex } from '../dist/hex.js';
 import { decodeMqrText, encodeFrames, sha256hex } from '../dist/mqr.js';
+import { fakeCameraArgs, writeFakeCamera } from './fake-camera.mjs';
 
 const NIGHT = '0'.repeat(64);
 const network = 'preprod';
@@ -50,6 +51,8 @@ const plan = planTransfer(checkSnapshot(before, { network, address: own.address 
 });
 const { bytes } = await buildTransfer(L, { network, keys: own, plan, ttl: wholeSeconds(new Date(Date.now() + 90 * 60_000)) });
 const txHex = toHex(bytes);
+// The same transfer, already expired: as a tx.hex left over in the folder from an earlier run.
+const expiredHex = toHex((await buildTransfer(L, { network, keys: own, plan, ttl: wholeSeconds(new Date(Date.now() - 10 * 60_000)) })).bytes);
 // After the transfer the small coin is gone and the change has arrived.
 const after = snapshotOf([large, coin(79_000_000n, toHex(randomBytes(32)), 0)]);
 const publicJson = coldPublicJson(network, own);
@@ -59,6 +62,12 @@ const beforeFile = join(work, 'prepared-before.json');
 const afterFile = join(work, 'prepared-after.json');
 writeFileSync(beforeFile, before);
 writeFileSync(afterFile, after);
+// The fake camera: a QR code that is not a frame, a frame of the wrong kind, then tx.hex's frames.
+const camera = writeFakeCamera(join(work, 'camera.y4m'), [
+  { text: 'just a QR code', tenths: 30 },
+  { text: encodeFrames('pubkey', Buffer.from(publicJson)).frames[0], tenths: 30 },
+  ...encodeFrames('tx', Buffer.from(txHex)).frames.map((text) => ({ text, tenths: 6 })),
+]);
 const folder = join(work, 'hot');
 const profile = join(work, 'profile');
 
@@ -103,7 +112,7 @@ const token = new URL(openUrl).hash.slice(1);
 
 const chromium = spawn(
   process.env.CHROMIUM ?? 'chromium',
-  ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', '--no-sandbox', 'about:blank'],
+  ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-extensions', '--disable-gpu', '--no-sandbox', ...fakeCameraArgs(camera), 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] },
 );
 const cleanUp = () => {
@@ -218,8 +227,42 @@ try {
     const checks = await text('envChecks');
     assert.match(checks, /BLOCKFROST_PROJECT_ID is not set/);
     assert.match(checks, /sponsor wallet's secret is set/);
+    assert.match(checks, /The sponsor \(SPONSOR_MNEMONIC\) is mn_addr_preprod1rwkswmczy5przerxkwn5anxtgjge40a5m6cputamv9styeplzx3q222lwj\./);
+    assert.match(checks, /No saved state for the sponsor in this folder/);
+    // With a saved state for the sponsor and one for another wallet, it says which is which.
+    const sponsorState = inFolder('wallet-state-mn_addr_preprod1rwkswmczy5przerxkwn5anxtgjge40a5m6cputamv9styeplzx3q222lwj.json');
+    const otherState = inFolder(`wallet-state-mn_addr_preprod1${'q'.repeat(52)}.json`);
+    writeFileSync(sponsorState, '{}');
+    writeFileSync(otherState, '{}');
+    await cdp('Page.navigate', { url: 'about:blank' });
+    await cdp('Page.navigate', { url: openUrl });
+    await until(`document.getElementById('envChecks').textContent.includes("another wallet's")`, 'the saved states');
+    const named = await text('envChecks');
+    assert.match(named, /Saved wallet state \(the sponsor's\) for mn_addr_preprod1rw\.\.\.3q222lwj, last saved 1 min ago\.(?! Step 4 does not)/);
+    assert.ok(named.indexOf("(the sponsor's)") < named.indexOf("(another wallet's)"), 'the sponsor first');
+    assert.match(named, /Saved wallet state \(another wallet's\) for mn_addr_preprod1qq\.\.\.qqqqqqqq, last saved 1 min ago\. Step 4 does not use it\./);
+    assert.doesNotMatch(named, /No saved state for the sponsor/);
+    rmSync(sponsorState);
+    rmSync(otherState);
     assert.equal(await locked('s2'), true);
     assert.equal(await disabled('watchBtn'), true);
+  });
+
+  await step('the goal shows only the steps it needs; a shielded send or a redeem needs no public key file', async () => {
+    const off = (id) => page(`document.getElementById(${JSON.stringify(id)}).classList.contains('off')`);
+    const want = {
+      goalSend: { s1: false, s2: false, s5: false, sF: true, zfeedBtn: true, cfeedBtn: false, s3open: true, plan: /cold-zswap\.feed\.json.*No public key file and no snapshot/ },
+      goalRedeem: { s1: false, s2: false, s5: false, sF: true, zfeedBtn: true, cfeedBtn: true, s3open: true, plan: /cold-zswap\.feed\.json.*cold-contract\.feed\.json/ },
+      goalWrap: { s1: true, s2: true, s5: true, sF: true, zfeedBtn: false, cfeedBtn: true, s3open: false, plan: /Steps 1 and 2a: the snapshot \(cold-unshielded\.snapshot\.json\), and step 2b: the contract feed \(cold-contract\.feed\.json\)\. The cold page needs both/ },
+      goalUnshielded: { s1: true, s2: true, s5: true, sF: false, zfeedBtn: false, cfeedBtn: false, s3open: false, plan: /Steps 1 and 2a: the snapshot.*No feeds/ },
+      goalAll: { s1: true, s2: true, s5: true, sF: true, zfeedBtn: true, cfeedBtn: true, s3open: false, plan: /Every step is shown/ },
+    };
+    for (const [radio, w] of Object.entries(want)) {
+      await click(radio);
+      for (const id of ['s1', 's2', 's5', 'sF', 'zfeedBtn', 'cfeedBtn']) assert.equal(!(await off(id)), w[id], `${radio}: ${id}`);
+      assert.equal(!(await locked('s3')), w.s3open, `${radio}: step 3`); // no cold-public.json in the folder yet
+      assert.match(await text('goalPlan'), w.plan);
+    }
   });
 
   await step('refuses a cold-public.json for another network, or frames of another kind', async () => {
@@ -263,6 +306,30 @@ try {
     assert.equal(back.payload.toString('utf8'), before);
     assert.ok((await text('snapQrBox')).includes(`SHA-256: ${sha256hex(back.payload).slice(0, 16)}...`));
     assert.ok(await page(`document.querySelector('#snapQrBox svg') !== null`));
+    // A held Enter or Space presses the button over and over: the running sequence carries on, same session, no rebuild.
+    const shown = await page(`document.querySelector('#snapQrBox pre').textContent`);
+    await page(`for (let i = 0; i < 30; i++) document.getElementById('snapQr').click()`);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(await page(`document.querySelector('#snapQrBox pre').textContent`), shown);
+  });
+
+  await step('the feeds for the cold page: each runs its script with fixed arguments and shows as QR frames of its kind', async () => {
+    assert.match(await text('feedChecks'), /Zswap feed: not made yet/);
+    assert.match(await text('txListNote'), /cold-shielded-txs\.txt is not in the folder/);
+    await click('zfeedBtn');
+    await until(`!document.getElementById('zfeedQr').disabled`, 'hot-zswap-feed to finish');
+    assert.match(await text('feedLog'), /ARGS \["--list","cold-shielded-txs\.txt","--out","cold-zswap\.feed\.json"\]/);
+    await click('cfeedBtn');
+    await until(`!document.getElementById('cfeedQr').disabled`, 'hot-contract-feed to finish');
+    assert.equal(await banner('feedErr'), '');
+    assert.match(await text('feedChecks'), /Contract feed: cold-contract\.feed\.json, \d+ bytes, made /);
+    for (const [btn, kind, file] of [['zfeedQr', 'zswapfeed', 'cold-zswap.feed.json'], ['cfeedQr', 'contractfeed', 'cold-contract.feed.json']]) {
+      await click(btn);
+      await until(`(document.querySelector('#feedQrBox pre')?.textContent ?? '').includes('MQR1:${kind}:')`, `the ${kind} QR codes`);
+      const back = decodeMqrText(await page(`document.querySelector('#feedQrBox pre').textContent`));
+      assert.equal(back.kind, kind);
+      assert.equal(back.payload.toString('utf8'), readFileSync(inFolder(file), 'utf8'));
+    }
   });
 
   await step('refuses a tx.hex that is not hex', async () => {
@@ -274,10 +341,21 @@ try {
     assert.equal(await locked('s4'), true);
   });
 
-  await step('accepts tx.hex as MQR1 frames (kind tx) and shows the plan from the real hot-inspect', async () => {
-    await type('txText', encodeFrames('tx', Buffer.from(txHex)).frames.join('\n'));
+  await step('a tx.hex that has expired is shown as expired and keeps step 4 shut', async () => {
+    await type('txText', expiredHex);
     await click('txUse');
     await until(`!document.getElementById('txOut').hidden`, 'the plan');
+    assert.match(await text('txBanner'), /expired at .*: step 4 will not submit it\. .* it replaces this one\./);
+    assert.equal(await locked('s4'), true);
+  });
+
+  await step('the camera reads tx.hex as MQR1 frames (kind tx), names what it ignores, and shows the plan from the real hot-inspect', async () => {
+    await click('txCam');
+    await until(`/not an MQR1 transfer frame/.test(document.getElementById('txCamWarn').textContent)`, 'the warning for a QR code that is not a frame', 20_000);
+    assert.match(await text('txCamStatus'), /Scanning \(camera 640×480\)… no transfer frame yet; QR codes read: [1-9]/);
+    await until(`/kind "pubkey" was read; this box takes "tx"/.test(document.getElementById('txCamWarn').textContent)`, 'the warning for a frame of another kind', 20_000);
+    // It replaces the expired tx.hex of the step before.
+    await until(`document.getElementById('txBanner').textContent.includes('SHA-256 ${sha256hex(Buffer.from(txHex)).slice(0, 16)}...')`, 'the new tx.hex', 30_000);
     assert.equal(readFileSync(inFolder('tx.hex'), 'utf8'), txHex);
     const head = await text('txBanner');
     assert.ok(head.includes(`SHA-256 ${sha256hex(Buffer.from(txHex)).slice(0, 16)}...`));

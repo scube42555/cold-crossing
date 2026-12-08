@@ -1,0 +1,448 @@
+// Cardano transactions for the bridge (BRIDGE-DESIGN.md section 4, phase B2): keys from a recovery phrase (CIP-1852),
+// a plain transfer built on the hot machine, checked and signed on the cold machine, and put together again on the hot
+// machine. Pure functions: every one takes the CSL module (cardano-serialization-lib 17) as its first argument, so the
+// same code runs on the Node build (the scripts) and the browser build (the cold page, later). No network here.
+//
+// What the cold side can and cannot know. A Cardano transaction names the outputs it spends (transaction id and index),
+// not their contents. The amounts and addresses of the inputs come from the hot machine (`inputs` in the unsigned file),
+// and the cold machine cannot check them against the chain. That is safe because:
+// - the cold side signs only when every input is its own address (a lie about an input's owner gives a transaction the
+//   chain refuses: the witness would not match);
+// - every output is shown and checked (only the recipient and change to its own address), so nothing can be sent
+//   elsewhere;
+// - the ledger refuses a transaction whose inputs do not equal its outputs plus the fee exactly, so a lie about an
+//   input's amount makes the transaction invalid; it cannot move more than the outputs show.
+// Anything other than a plain transfer (certificates, withdrawals, minting, scripts, collateral, governance) is refused.
+
+import type * as CSLNode from '@emurgo/cardano-serialization-lib-nodejs';
+
+/** The CSL module: the Node build's types; the browser build has the same API. */
+export type CSL = Omit<typeof CSLNode, 'default'>;
+
+/** Only Cardano Preprod for now (network id 0, `addr_test` addresses). */
+export const CARDANO_NETWORK = 'preprod' as const;
+export const CARDANO_NETWORK_ID = 0;
+/** Cardano Preprod's slot clock: slot = Unix seconds - 1655683200 (Shelley-era slots of 1 s). */
+const PREPROD_SLOT_OFFSET = 1_655_683_200;
+export const preprodSlotOf = (d: Date): number => Math.floor(d.getTime() / 1000) - PREPROD_SLOT_OFFSET;
+export const preprodTimeOf = (slot: number): Date => new Date((slot + PREPROD_SLOT_OFFSET) * 1000);
+
+/** A sanity cap on the fee the cold side signs: a plain transfer costs about 0.17–0.2 ADA. */
+export const MAX_FEE_LOVELACE = 2_000_000n;
+
+const harden = (n: number): number => 0x80000000 + n;
+
+export type CardanoAccount = {
+  /** The payment key at m/1852'/1815'/0'/0/0. */
+  paymentKey: CSLNode.PrivateKey;
+  paymentKeyHashHex: string;
+  /** The base address (payment key 0/0, stake key 2/0), as Lace, Eternl and the CIP-19 test vectors make it. */
+  address: string;
+};
+
+/** CIP-1852 keys and base address from BIP-39 entropy (an empty BIP-39 passphrase, as wallets use). */
+export const deriveCardanoAccount = (csl: CSL, entropy: Uint8Array): CardanoAccount => {
+  const root = csl.Bip32PrivateKey.from_bip39_entropy(entropy, new Uint8Array());
+  const account = root.derive(harden(1852)).derive(harden(1815)).derive(harden(0));
+  const payment = account.derive(0).derive(0);
+  const stake = account.derive(2).derive(0);
+  const paymentHash = payment.to_public().to_raw_key().hash();
+  const address = csl.BaseAddress.new(
+    CARDANO_NETWORK_ID,
+    csl.Credential.from_keyhash(paymentHash),
+    csl.Credential.from_keyhash(stake.to_public().to_raw_key().hash()),
+  )
+    .to_address()
+    .to_bech32('addr_test');
+  return { paymentKey: payment.to_raw_key(), paymentKeyHashHex: paymentHash.to_hex(), address };
+};
+
+/** The key hash that must sign to spend from `address` (its payment credential), or undefined for a script address. */
+export const paymentKeyHashOf = (csl: CSL, address: string): string | undefined =>
+  csl.Address.from_bech32(address).payment_cred()?.to_keyhash()?.to_hex();
+
+// ---------------------------------------------------------------- the files that cross
+
+/** One output being spent, as the chain API reports it ("lovelace" or policy id + asset name hex as `unit`). */
+export type CardanoUtxo = {
+  txHash: string;
+  index: number;
+  address: string;
+  amount: { unit: string; quantity: string }[];
+};
+
+/** cardano-unsigned.json: hot → cold. */
+export type CardanoUnsigned = {
+  kind: 'cardano-unsigned';
+  version: 1;
+  network: typeof CARDANO_NETWORK;
+  /** The transaction, without witnesses. */
+  txHex: string;
+  /** What each input holds, as the hot machine read it from the chain (see the header: not trusted for safety). */
+  inputs: CardanoUtxo[];
+};
+
+/** cardano-witness.json: cold → hot. */
+export type CardanoWitness = {
+  kind: 'cardano-witness';
+  version: 1;
+  network: typeof CARDANO_NETWORK;
+  /** The transaction body's hash: which transaction this signature is for. */
+  bodyHashHex: string;
+  /** One vkey witness (public key and signature), CBOR hex. */
+  witnessHex: string;
+};
+
+// ---------------------------------------------------------------- amounts
+
+type Totals = Map<string, bigint>; // unit -> quantity; "lovelace" for ADA
+
+const add = (t: Totals, unit: string, q: bigint): void => {
+  t.set(unit, (t.get(unit) ?? 0n) + q);
+};
+
+const totalsOfValue = (v: CSLNode.Value): Totals => {
+  const t: Totals = new Map();
+  add(t, 'lovelace', BigInt(v.coin().to_str()));
+  const ma = v.multiasset();
+  if (ma) {
+    const policies = ma.keys();
+    for (let i = 0; i < policies.len(); i++) {
+      const p = policies.get(i);
+      const assets = ma.get(p)!;
+      const names = assets.keys();
+      for (let j = 0; j < names.len(); j++) {
+        const n = names.get(j);
+        add(t, p.to_hex() + Buffer.from(n.name()).toString('hex'), BigInt(assets.get(n)!.to_str()));
+      }
+    }
+  }
+  return t;
+};
+
+const ada = (lovelace: bigint): string => {
+  const s = lovelace.toString().padStart(7, '0');
+  return `${s.slice(0, -6)}.${s.slice(-6)} ADA`;
+};
+
+/** CIP-68's asset name labels: a 4-byte prefix in front of the name (tUSDM on Cardano preprod is a 333, fungible). */
+const CIP68: Record<string, string> = { '000643b0': '100, reference', '000de140': '222, NFT', '0014df10': '333, fungible', '001bc280': '444, rich fungible' };
+
+/** A token's name for people: printable text as it is, a CIP-68 name as its text and label, anything else as hex. */
+export const assetNameText = (nameHex: string): string => {
+  const printable = (h: string): string | undefined => {
+    const t = Buffer.from(h, 'hex').toString('utf8');
+    return h.length > 0 && /^[\x20-\x7e]+$/.test(t) && Buffer.from(t, 'utf8').toString('hex') === h ? t : undefined;
+  };
+  const label = CIP68[nameHex.slice(0, 8)];
+  const rest = label ? printable(nameHex.slice(8)) : undefined;
+  if (label && rest) return `${rest} (CIP-68 ${label})`;
+  return printable(nameHex) ?? (nameHex || '(no name)');
+};
+
+/** "1.500000 ADA + 100000000 <policy 8…>.tUSDM": the token's name shown as text when it is printable. */
+export const amountText = (t: Totals): string => {
+  const parts = [ada(t.get('lovelace') ?? 0n)];
+  for (const [unit, q] of t) {
+    if (unit === 'lovelace' || q === 0n) continue;
+    parts.push(`${q} ${unit.slice(0, 8)}….${assetNameText(unit.slice(56))}`);
+  }
+  return parts.join(' + ');
+};
+
+const utxoValue = (csl: CSL, u: CardanoUtxo): CSLNode.Value => {
+  const lovelace = u.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0';
+  const value = csl.Value.new(csl.BigNum.from_str(lovelace));
+  const others = u.amount.filter((a) => a.unit !== 'lovelace');
+  if (others.length > 0) {
+    const ma = csl.MultiAsset.new();
+    for (const a of others) {
+      const policy = csl.ScriptHash.from_hex(a.unit.slice(0, 56));
+      const assets = ma.get(policy) ?? csl.Assets.new();
+      assets.insert(csl.AssetName.new(Buffer.from(a.unit.slice(56), 'hex')), csl.BigNum.from_str(a.quantity));
+      ma.insert(policy, assets);
+    }
+    value.set_multiasset(ma);
+  }
+  return value;
+};
+
+// ---------------------------------------------------------------- building (hot)
+
+/** The protocol parameters a transfer needs, as Blockfrost's /epochs/latest/parameters names them. */
+export type CardanoParams = {
+  min_fee_a: number;
+  min_fee_b: number;
+  max_tx_size: number;
+  max_val_size: string;
+  key_deposit: string;
+  pool_deposit: string;
+  coins_per_utxo_size: string;
+  min_fee_ref_script_cost_per_byte?: number | null;
+};
+
+/** Transaction metadata: one label, a value of strings, numbers, lists and maps (strings at most 64 bytes, as Cardano requires). */
+export type MetadataValue = string | number | MetadataValue[] | { [key: string]: MetadataValue };
+
+const metadatum = (csl: CSL, v: MetadataValue): CSLNode.TransactionMetadatum => {
+  if (typeof v === 'string') {
+    if (new TextEncoder().encode(v).length > 64) throw new Error('A metadata string is at most 64 bytes.');
+    return csl.TransactionMetadatum.new_text(v);
+  }
+  if (typeof v === 'number') return csl.TransactionMetadatum.new_int(csl.Int.new_i32(v));
+  if (Array.isArray(v)) {
+    const list = csl.MetadataList.new();
+    for (const x of v) list.add(metadatum(csl, x));
+    return csl.TransactionMetadatum.new_list(list);
+  }
+  const map = csl.MetadataMap.new();
+  for (const [k, x] of Object.entries(v)) map.insert(csl.TransactionMetadatum.new_text(k), metadatum(csl, x));
+  return csl.TransactionMetadatum.new_map(map);
+};
+
+/**
+ * A transfer from `from` (a key address) to `to`, change back to `from`, valid until `ttlSlot`: `lovelace` ADA, or with
+ * `assets` the tokens plus `lovelace` if given, else the minimum ADA the output needs. Optional `metadata` under one label.
+ * Coins are chosen largest first from `utxos` (outputs with a datum or a reference script are left alone).
+ */
+export const buildTransfer = (
+  csl: CSL,
+  opts: {
+    params: CardanoParams;
+    utxos: (CardanoUtxo & { plain: boolean })[];
+    from: string;
+    to: string;
+    lovelace?: bigint;
+    assets?: { unit: string; quantity: bigint }[];
+    metadata?: { label: number; value: MetadataValue };
+    ttlSlot: number;
+  },
+): CardanoUnsigned => {
+  const p = opts.params;
+  const refCost = Math.round(Number(p.min_fee_ref_script_cost_per_byte ?? 15));
+  const config = csl.TransactionBuilderConfigBuilder.new()
+    .fee_algo(csl.LinearFee.new(csl.BigNum.from_str(String(p.min_fee_a)), csl.BigNum.from_str(String(p.min_fee_b))))
+    .pool_deposit(csl.BigNum.from_str(p.pool_deposit))
+    .key_deposit(csl.BigNum.from_str(p.key_deposit))
+    .max_value_size(Number(p.max_val_size))
+    .max_tx_size(p.max_tx_size)
+    .coins_per_utxo_byte(csl.BigNum.from_str(p.coins_per_utxo_size))
+    .ref_script_coins_per_byte(csl.UnitInterval.new(csl.BigNum.from_str(String(refCost)), csl.BigNum.from_str('1')))
+    .build();
+  const builder = csl.TransactionBuilder.new(config);
+  const from = csl.Address.from_bech32(opts.from);
+  const candidates = csl.TransactionUnspentOutputs.new();
+  const usable = opts.utxos.filter((u) => u.plain && u.address === opts.from);
+  for (const u of usable) {
+    candidates.add(
+      csl.TransactionUnspentOutput.new(
+        csl.TransactionInput.new(csl.TransactionHash.from_hex(u.txHash), u.index),
+        csl.TransactionOutput.new(from, utxoValue(csl, u)),
+      ),
+    );
+  }
+  const assets = opts.assets ?? [];
+  if (assets.length === 0 && opts.lovelace === undefined) throw new Error('Nothing to send: give an ADA amount or tokens.');
+  const value = utxoValue(csl, {
+    txHash: '',
+    index: 0,
+    address: opts.to,
+    amount: [{ unit: 'lovelace', quantity: (opts.lovelace ?? 0n).toString() }, ...assets.map((a) => ({ unit: a.unit, quantity: a.quantity.toString() }))],
+  });
+  const to = csl.Address.from_bech32(opts.to);
+  if (opts.lovelace === undefined) {
+    // The least ADA an output holding these tokens must carry.
+    const minAda = csl.min_ada_for_output(csl.TransactionOutput.new(to, value), csl.DataCost.new_coins_per_byte(csl.BigNum.from_str(p.coins_per_utxo_size)));
+    value.set_coin(minAda);
+  }
+  builder.add_output(csl.TransactionOutput.new(to, value));
+  if (opts.metadata) {
+    const md = csl.GeneralTransactionMetadata.new();
+    md.insert(csl.BigNum.from_str(String(opts.metadata.label)), metadatum(csl, opts.metadata.value));
+    const aux = csl.AuxiliaryData.new();
+    aux.set_metadata(md);
+    builder.set_auxiliary_data(aux);
+  }
+  builder.set_ttl_bignum(csl.BigNum.from_str(String(opts.ttlSlot)));
+  builder.add_inputs_from(candidates, assets.length > 0 ? csl.CoinSelectionStrategyCIP2.LargestFirstMultiAsset : csl.CoinSelectionStrategyCIP2.LargestFirst);
+  builder.add_change_if_needed(from);
+  const body = builder.build();
+  const auxData = builder.get_auxiliary_data();
+  const tx = auxData ? csl.Transaction.new(body, csl.TransactionWitnessSet.new(), auxData) : csl.Transaction.new(body, csl.TransactionWitnessSet.new());
+  const used = new Set<string>();
+  const ins = body.inputs();
+  for (let i = 0; i < ins.len(); i++) used.add(`${ins.get(i).transaction_id().to_hex()}#${ins.get(i).index()}`);
+  return {
+    kind: 'cardano-unsigned',
+    version: 1,
+    network: CARDANO_NETWORK,
+    txHex: tx.to_hex(),
+    inputs: usable.filter((u) => used.has(`${u.txHash}#${u.index}`)).map(({ txHash, index, address, amount }) => ({ txHash, index, address, amount })),
+  };
+};
+
+// ---------------------------------------------------------------- checking and signing (cold)
+
+export type CheckedTransfer = {
+  bodyHashHex: string;
+  /** What a person reads before signing. */
+  lines: string[];
+  feeLovelace: bigint;
+  ttlSlot: number | undefined;
+};
+
+/**
+ * Everything the cold side checks before it signs `u` as `signer` (module header). Throws with the reason when anything is
+ * off. `now` is this machine's clock, used only to warn about an expiry already past.
+ */
+export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccount, now: Date = new Date()): CheckedTransfer => {
+  const fail = (why: string): never => {
+    throw new Error(`Not signing: ${why}`);
+  };
+  if (u.kind !== 'cardano-unsigned' || u.version !== 1) fail('this is not a cardano-unsigned file (version 1).');
+  if (u.network !== CARDANO_NETWORK) fail(`it is for "${u.network}", and this signs only for Cardano ${CARDANO_NETWORK}.`);
+  if (!/^(?:[0-9a-f]{2})+$/.test(u.txHex)) fail('the transaction is not hex.');
+  const tx = csl.Transaction.from_hex(u.txHex);
+  const body = tx.body();
+  const ws = tx.witness_set();
+  if ((ws.vkeys()?.len() ?? 0) + (ws.native_scripts()?.len() ?? 0) + (ws.plutus_scripts()?.len() ?? 0) + (ws.redeemers()?.total_ex_units() ? 1 : 0) > 0) {
+    fail('it already carries witnesses or scripts.');
+  }
+  // A plain transfer only.
+  if (body.certs()?.len()) fail('it has certificates (staking or pool actions).');
+  if (body.withdrawals()?.len()) fail('it withdraws rewards.');
+  if (body.mint()?.len()) fail('it mints or burns tokens.');
+  if (body.collateral()?.len() || body.collateral_return() || body.total_collateral()) fail('it has collateral (a script transaction).');
+  if (body.reference_inputs()?.len()) fail('it has reference inputs.');
+  if (body.required_signers()?.len()) fail('it names required signers.');
+  if (body.script_data_hash()) fail('it carries script data.');
+  if (body.voting_procedures() || body.voting_proposals()) fail('it votes or proposes (governance).');
+  if (body.donation() || body.current_treasury_value()) fail('it touches the treasury.');
+  const nid = body.network_id();
+  if (nid && nid.kind() !== csl.NetworkIdKind.Testnet) fail('its network id is not a test network.');
+
+  // Inputs: exactly the ones the file describes, every one the signer's own.
+  const ins = body.inputs();
+  const refs = new Set<string>();
+  for (let i = 0; i < ins.len(); i++) refs.add(`${ins.get(i).transaction_id().to_hex()}#${ins.get(i).index()}`);
+  const described = new Set(u.inputs.map((x) => `${x.txHash}#${x.index}`));
+  if (refs.size === 0) fail('it spends nothing.');
+  if (refs.size !== described.size || [...refs].some((r) => !described.has(r))) fail('its inputs are not the ones the file describes.');
+  const spent: Totals = new Map();
+  for (const x of u.inputs) {
+    if (paymentKeyHashOf(csl, x.address) !== signer.paymentKeyHashHex) fail(`input ${x.txHash.slice(0, 12)}…#${x.index} is not at this wallet's address.`);
+    for (const a of x.amount) {
+      if (!/^\d+$/.test(a.quantity)) fail('an input amount is not a whole number.');
+      add(spent, a.unit, BigInt(a.quantity));
+    }
+  }
+
+  // Outputs: each shown; only test-network addresses.
+  const lines: string[] = [];
+  lines.push(`From:     ${signer.address}`);
+  lines.push(`Spends:   ${u.inputs.length} coin(s), ${amountText(spent)}  (as the hot machine read them; see the note below)`);
+  const outs = body.outputs();
+  const sent: Totals = new Map();
+  for (let i = 0; i < outs.len(); i++) {
+    const o = outs.get(i);
+    const addr = o.address();
+    if (addr.network_id() !== CARDANO_NETWORK_ID) fail(`output ${i} is not a test-network address.`);
+    if (o.has_data_hash() || o.has_plutus_data() || o.has_script_ref()) fail(`output ${i} carries a datum or a script.`);
+    const t = totalsOfValue(o.amount());
+    for (const [unit, q] of t) add(sent, unit, q);
+    const bech = addr.to_bech32('addr_test');
+    const own = paymentKeyHashOf(csl, bech) === signer.paymentKeyHashHex;
+    lines.push(`${own ? 'Change:  ' : 'To:      '} ${bech}  ${amountText(t)}${own ? '  (back to this wallet)' : ''}`);
+  }
+  const fee = BigInt(body.fee().to_str());
+  if (fee > MAX_FEE_LOVELACE) fail(`its fee is ${ada(fee)}, over the ${ada(MAX_FEE_LOVELACE)} this signs.`);
+  lines.push(`Fee:      ${ada(fee)}`);
+
+  // Inputs must equal outputs plus the fee, for ADA and every token (the ledger requires it; checked here too).
+  add(sent, 'lovelace', fee);
+  const units = new Set([...spent.keys(), ...sent.keys()]);
+  for (const unit of units) {
+    if ((spent.get(unit) ?? 0n) !== (sent.get(unit) ?? 0n)) {
+      fail(`it does not balance for ${unit === 'lovelace' ? 'ADA' : unit.slice(0, 12) + '…'}: the inputs as described hold ${spent.get(unit) ?? 0n}, the outputs and fee take ${sent.get(unit) ?? 0n}.`);
+    }
+  }
+
+  const ttl = body.ttl_bignum();
+  const ttlSlot = ttl ? Number(ttl.to_str()) : undefined;
+  if (ttlSlot === undefined) lines.push('Expires:  never (no validity limit)');
+  else {
+    const at = preprodTimeOf(ttlSlot);
+    lines.push(`Expires:  slot ${ttlSlot}, ${at.toISOString().replace('.000Z', 'Z')}${at < now ? '  (ALREADY PAST by this machine\'s clock: the chain would refuse it)' : ''}`);
+  }
+  const aux = tx.auxiliary_data();
+  if (aux) {
+    if (body.auxiliary_data_hash()?.to_hex() !== csl.hash_auxiliary_data(aux).to_hex()) fail('its metadata does not match the hash in its body.');
+    const md = aux.metadata();
+    const labels = md?.keys();
+    for (let i = 0; i < (labels?.len() ?? 0); i++) lines.push(`Metadata: label ${labels!.get(i).to_str()}`);
+  } else if (body.auxiliary_data_hash()) fail('its body names metadata that is not there.');
+  lines.push('Note:     the amounts spent come from the hot machine. The chain refuses the transaction unless they are exact,');
+  lines.push('          so it cannot move more than the outputs above show.');
+
+  return { bodyHashHex: csl.FixedTransaction.from_hex(u.txHex).transaction_hash().to_hex(), lines, feeLovelace: fee, ttlSlot };
+};
+
+/** The signer's witness for `u`, after checkTransfer has passed. */
+export const signTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccount): CardanoWitness => {
+  const hash = csl.FixedTransaction.from_hex(u.txHex).transaction_hash();
+  return {
+    kind: 'cardano-witness',
+    version: 1,
+    network: CARDANO_NETWORK,
+    bodyHashHex: hash.to_hex(),
+    witnessHex: csl.make_vkey_witness(hash, signer.paymentKey).to_hex(),
+  };
+};
+
+// ---------------------------------------------------------------- putting it together (hot)
+
+/**
+ * The signed transaction: `u` with each witness added, after checking every witness is for this body and verifies, and
+ * that the witnesses cover every input's key. The body's bytes are kept exactly (FixedTransaction), so its hash is unchanged.
+ */
+export const assembleTransfer = (csl: CSL, u: CardanoUnsigned, witnesses: CardanoWitness[]): { signedHex: string; txHashHex: string } => {
+  const fixed = csl.FixedTransaction.from_hex(u.txHex);
+  const hash = fixed.transaction_hash();
+  const signedBy = new Set<string>();
+  for (const w of witnesses) {
+    if (w.kind !== 'cardano-witness' || w.version !== 1 || w.network !== CARDANO_NETWORK) throw new Error('This is not a cardano-witness file for Cardano preprod.');
+    if (w.bodyHashHex !== hash.to_hex()) throw new Error('This witness is for another transaction (its body hash differs).');
+    const vk = csl.Vkeywitness.from_hex(w.witnessHex);
+    if (!vk.vkey().public_key().verify(hash.to_bytes(), vk.signature())) throw new Error('A witness does not verify against the transaction.');
+    signedBy.add(vk.vkey().public_key().hash().to_hex());
+    fixed.add_vkey_witness(vk);
+  }
+  for (const x of u.inputs) {
+    const need = paymentKeyHashOf(csl, x.address);
+    if (!need || !signedBy.has(need)) throw new Error(`No witness for input ${x.txHash.slice(0, 12)}…#${x.index}.`);
+  }
+  return { signedHex: Buffer.from(fixed.to_bytes()).toString('hex'), txHashHex: hash.to_hex() };
+};
+
+/** The hot side's view of `u` (no keys needed): what it spends, where it sends, the fee and expiry. */
+export const describeUnsigned = (csl: CSL, u: CardanoUnsigned): string[] => {
+  const tx = csl.Transaction.from_hex(u.txHex);
+  const body = tx.body();
+  const lines: string[] = [];
+  for (const x of u.inputs) {
+    const t: Totals = new Map();
+    for (const a of x.amount) add(t, a.unit, BigInt(a.quantity));
+    lines.push(`Spends:   ${x.txHash.slice(0, 16)}…#${x.index}  ${amountText(t)}`);
+  }
+  const outs = body.outputs();
+  const from = new Set(u.inputs.map((x) => x.address));
+  for (let i = 0; i < outs.len(); i++) {
+    const o = outs.get(i);
+    const bech = o.address().to_bech32('addr_test');
+    lines.push(`${from.has(bech) ? 'Change:  ' : 'To:      '} ${bech}  ${amountText(totalsOfValue(o.amount()))}`);
+  }
+  lines.push(`Fee:      ${ada(BigInt(body.fee().to_str()))}`);
+  const ttl = body.ttl_bignum();
+  if (ttl) lines.push(`Expires:  slot ${ttl.to_str()}, ${preprodTimeOf(Number(ttl.to_str())).toISOString().replace('.000Z', 'Z')}`);
+  return lines;
+};

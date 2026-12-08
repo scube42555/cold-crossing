@@ -3,13 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "wnight.compact: the 1:1 shielded wrapper for tNIGHT, with simulator tests",
+  "description": "wnight.compact (the 1:1 shielded wrapper for tNIGHT) and bridge.compact (the Midnight half of the bridge), with simulator tests",
   "engines": {
     "node": ">=22.0.0"
   },
   "scripts": {
     "compile": "compact compile +0.36.1 src/wnight.compact src/managed/wnight",
     "compile:fast": "compact compile +0.36.1 --skip-zk src/wnight.compact src/managed/wnight",
+    "compile:bridge": "compact compile +0.36.1 src/bridge.compact src/managed/bridge",
+    "compile:bridge:fast": "compact compile +0.36.1 --skip-zk src/bridge.compact src/managed/bridge",
     "test": "vitest run"
   },
   "dependencies": {

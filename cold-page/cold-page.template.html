@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
-<title>Midnight Cold Transfer</title>
+<title>Midnight Cold</title>
 <style>
 :root {
   --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1f22; --muted: #5d636b; --line: #dcd9d1;
@@ -71,39 +71,51 @@ table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .tablewrap { overflow-x: auto; }
-.qrbox { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 12px; }
-.qr { background: #fff; border-radius: 6px; padding: 6px; width: 100%; max-width: 360px; }
+.qrbox { margin-top: 12px; }
+/* As large as qr-send's: the page width, at most 80% of the window's height, so a camera reads it without zooming. */
+.qr { background: #fff; border-radius: 6px; padding: 6px; width: min(100%, 80vh); margin: 0 auto 12px; box-sizing: border-box; }
+.qrframe { font-weight: 600; text-align: center; margin: 0 0 6px; }
+.camwarn { color: var(--warn); }
+/* One square per frame, as in receiver.html: green when received; the outline is the frame the camera read last. */
+.camgrid { display: flex; flex-wrap: wrap; gap: 3px; margin: 8px 0; }
+.camgrid span { width: 14px; height: 14px; border: 1px solid var(--muted); border-radius: 2px; }
+.camgrid span.got { background: #2a9d4b; border-color: #2a9d4b; }
+.camgrid span.now { outline: 3px solid #e8a317; outline-offset: 1px; }
 .qrmeta pre, #witness { white-space: pre-wrap; word-break: break-all; }
 .qr svg { display: block; width: 100%; height: auto; }
 .qrmeta { color: var(--muted); font-size: 13px; }
 .qrmeta .digest { color: var(--ink); font: 600 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-video { width: 100%; max-width: 420px; border-radius: 6px; background: #000; }
+video { width: 100%; max-height: 60vh; border-radius: 6px; background: #000; }
 .tag { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px; background: var(--info-bg); }
 .tag.you { background: var(--ok-bg); color: var(--ok); }
 details { margin: 8px 0; } summary { cursor: pointer; color: var(--accent); }
 .clockbox { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 14px 0; }
 .clocklabel { color: var(--muted); }
 .clock { font: 700 26px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin: 2px 0 6px; overflow-wrap: anywhere; }
+.flows { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 6px 0 4px; }
+.flows label { font-weight: 600; margin: 0; display: flex; gap: 6px; align-items: center; }
+.slot { display: grid; grid-template-columns: 9em 1fr; gap: 4px 12px; }
+.busy { font: 700 18px/1.4 system-ui, sans-serif; }
 [hidden] { display: none !important; }
-@media (max-width: 640px) { .qrbox { grid-template-columns: 1fr; } dl.kv { grid-template-columns: 1fr; } dl.kv dd { margin-bottom: 6px; } }
+@media (max-width: 640px) { dl.kv { grid-template-columns: 1fr; } dl.kv dd { margin-bottom: 6px; } }
 </style>
 </head>
 <body>
 <main>
-  <h1>Midnight cold transfer</h1>
-  <p class="sub">Sends unshielded NIGHT (or another unshielded token) from a wallet whose recovery phrase is typed only here.
-    Use this page on an offline machine: it never connects to a network, and its security policy forbids it. It builds and
-    signs the transfer from a snapshot of the wallet's coins made on the online (hot) machine; a sponsor wallet there pays
-    the fee and submits. It does the work of <span class="mono">cold-export-public</span> and <span class="mono">cold-transfer</span>.</p>
-  <div id="online" class="banner info" hidden>Reminder: make sure this machine is offline (cable unplugged, Wi-Fi and Bluetooth off). The browser reports a network link, but browsers say that whenever any network adapter is up, so it cannot tell whether the machine can actually reach the internet.</div>
-  <div id="loading" class="banner info">Loading the ledger module (about 11 MB; this can take a while on an old machine)…</div>
+  <h1>Midnight cold</h1>
+  <p class="sub">Signs unshielded NIGHT transfers, sends shielded coins, wraps NIGHT into shielded wNIGHT, and redeems wNIGHT
+    back to NIGHT, from a wallet whose recovery phrase is typed only here. Use this page on an offline machine: it never
+    connects to a network, and its security policy forbids it. Every proof is made here, in this browser; a sponsor wallet on
+    the hot machine pays the fee and submits. It does the work of <span class="mono">cold-transfer</span>,
+    <span class="mono">cold-shielded-transfer</span>, <span class="mono">cold-deposit</span> and <span class="mono">cold-redeem</span>.</p>
+  <div id="online" class="banner info" hidden>Reminder: make sure this machine is offline (cable unplugged, Wi-Fi and Bluetooth off). The browser reports a network link whenever any network adapter is up, so it cannot tell whether the machine can actually reach the internet.</div>
+  <div id="loading" class="banner info">Starting the ledger, the two provers and the contract runtime (about 20 MB of WebAssembly; this can take a while on an old machine)…</div>
   <div id="fatal" class="banner err" hidden></div>
 
   <section id="s1">
     <h2><span class="n">1</span>Your wallet</h2>
-    <p class="banner info">Before you start: the last step, on the hot machine, needs its sponsor wallet synced, and a first
-      sync takes hours. If it has not been synced recently, start it there now (hot page: <em>Sync the sponsor now</em>,
-      or <span class="mono">npm run hot:sponsor-sync</span>).</p>
+    <p class="banner info">Before you start: the last step, on the hot machine, needs its sponsor wallet synced. If it has not
+      been synced recently, start it there now (hot page: <em>Sync the sponsor now</em>, or <span class="mono">npm run hot:sponsor-sync</span>).</p>
     <div class="row">
       <div><label for="network">Network</label>
         <select id="network" autocomplete="off">
@@ -121,18 +133,20 @@ details { margin: 8px 0; } summary { cursor: pointer; color: var(--accent); }
     <textarea id="phrase" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
     <label for="pass">Passphrase <span class="hint">(optional BIP-39 "25th word", used exactly as typed; leave empty if you have none)</span></label>
     <input id="pass" type="password" autocomplete="off" spellcheck="false">
-    <div class="actions"><button id="derive" type="button" disabled>Derive address</button>
+    <div class="actions"><button id="derive" type="button" disabled>Derive addresses</button>
       <button id="clear" class="secondary" type="button">Clear everything</button></div>
     <div id="keysErr" class="banner err" hidden></div>
     <div id="keysOut" hidden>
-      <div class="banner info">Compare this address with the one you already know for this wallet <strong>before</strong> going on.
+      <div class="banner info">Compare these addresses with the ones you know for this wallet <strong>before</strong> going on.
         A mistyped passphrase gives a different, empty wallet, and nothing warns you.</div>
       <dl class="kv">
         <dt>Network</dt><dd id="kNetwork"></dd>
-        <dt>Address</dt><dd id="kAddress"></dd>
+        <dt>Unshielded address</dt><dd id="kAddress"></dd>
+        <dt>Shielded address</dt><dd id="kShielded"></dd>
       </dl>
       <h3>Public key file for the hot machine</h3>
-      <p>The hot machine watches this address with <span class="mono">hot-watch</span>, which needs this file as
+      <p>Needed for an <em>unshielded transfer</em> or a <em>wrap</em>: the hot machine takes the snapshot of this wallet's
+        unshielded coins with <span class="mono">hot-watch</span> (hot page steps 1 and 2a), which needs this file as
         <span class="mono">cold-public.json</span>. It holds public data only. Needed once per wallet and network.</p>
       <pre id="public"></pre>
       <div class="actions">
@@ -140,99 +154,146 @@ details { margin: 8px 0; } summary { cursor: pointer; color: var(--accent); }
         <a id="publicDl" class="btn secondary" download="cold-public.json">Download cold-public.json</a>
       </div>
       <div id="publicQrBox"></div>
+      <p class="qrmeta">Payments to the shielded address, and every transaction this page makes, must be listed for
+        <span class="mono">hot-zswap-feed</span> on the hot machine (in <span class="mono">cold-shielded-txs.txt</span>; sponsor-submit lists
+        what it submits from here), or the next zswap feed does not show their coins.</p>
     </div>
   </section>
 
   <section id="s2" class="locked">
-    <h2><span class="n">2</span>Receive the snapshot</h2>
-    <p>On the hot machine, <span class="mono">hot-watch</span> writes <span class="mono">cold-unshielded.snapshot.json</span>.
-      Take a fresh one before every transfer: a snapshot is out of date as soon as the wallet spends. Bring it here in one of three ways:</p>
-    <ul>
-      <li><strong>File</strong>: drop the snapshot (or a <span class="mono">.mqr</span> file of it) on this page, or load it.</li>
-      <li><strong>Python scanner</strong> (when the browser cannot use the camera, e.g. on Tails): run
-        <span class="mono">python3 tools/qr_scan.py</span>, then drop the <span class="mono">received-snapshot-*.mqr</span> file here.
-        With <span class="mono">--clipboard</span> it also copies the frames: paste them in the box below.</li>
-      <li><strong>Camera</strong>: scan the hot machine's QR codes (<span class="mono">qr-send snapshot …</span>) with this browser, if it can use the camera.</li>
-    </ul>
+    <h2><span class="n">2</span>Key files <span class="hint">(not needed for an unshielded transfer)</span></h2>
+    <p>Proving needs public key files from the cold bundle: everything in <span class="mono">prover-keys/</span> (shielded spends and
+      outputs, and the public parameters) and, to wrap or redeem, everything in <span class="mono">wnight/</span> (about 70 MB).
+      Select all of them at once, or drop them here. Each is accepted by its SHA-256 only, whatever its name: the wallet SDK's
+      pins for the zswap files, <span class="mono">core/wnightpins.ts</span> for the wnight ones. Reading them takes a moment.</p>
     <div class="actions">
-      <input id="snapFile" type="file" hidden>
-      <button id="snapFileBtn" type="button" disabled>Load file…</button>
-      <button id="camBtn" class="secondary" type="button" disabled>Scan with camera</button>
-      <button id="camStop" class="secondary" type="button" hidden>Stop camera</button>
+      <input id="keyFiles" type="file" multiple hidden>
+      <button id="keyFilesBtn" type="button" disabled>Load key files…</button>
     </div>
-    <div id="camBox" hidden><p id="camStatus" class="qrmeta"></p><video id="video" playsinline muted></video><canvas id="canvas" hidden></canvas></div>
-    <label for="snapText">Or paste <span class="hint">(the snapshot JSON, or MQR1 frames of kind "snapshot")</span></label>
-    <textarea id="snapText" rows="4" spellcheck="false" autocomplete="off"></textarea>
-    <div class="actions"><button id="snapCheck" type="button" disabled>Check snapshot</button></div>
-    <div id="snapErr" class="banner err" hidden></div>
-    <div id="snapOut" hidden>
-      <ul id="snapChecks" class="checks"></ul>
-      <dl class="kv" id="snapKv"></dl>
-    </div>
+    <div id="keysStatus" class="qrmeta"></div>
+    <div id="keyErr" class="banner err" hidden></div>
+    <ul id="keyChecks" class="checks"></ul>
   </section>
 
   <section id="s3" class="locked">
-    <h2><span class="n">3</span>The transfer</h2>
-    <label for="to">Recipient address <span class="hint">(unshielded, starts with mn_addr)</span></label>
-    <textarea id="to" rows="2" spellcheck="false" autocomplete="off" autocapitalize="off" style="min-height:0"></textarea>
-    <details id="toPhraseBox">
-      <summary>Or work out the recipient address from the recipient wallet's recovery phrase</summary>
-      <p class="qrmeta">For a wallet of your own whose address is not at hand. Only its address is worked out: the phrase is not kept
-        and nothing is signed with it. Never type somebody else's phrase, and never a phrase on a machine that is online.</p>
-      <label for="toPhrase">Recipient wallet's recovery phrase <span class="hint">(12 to 24 words)</span></label>
-      <textarea id="toPhrase" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
-      <label for="toPass">Its passphrase <span class="hint">(optional BIP-39 "25th word", used exactly as typed; leave empty if it has none)</span></label>
-      <input id="toPass" type="password" autocomplete="off" spellcheck="false">
-      <div class="actions"><button id="toDerive" class="secondary" type="button" disabled>Fill in the recipient address</button></div>
-      <div id="toErr" class="banner err" hidden></div>
-    </details>
-    <div id="toNote" class="banner info" hidden></div>
-    <div class="row">
-      <div style="flex:1"><label for="token">Token</label><select id="token"></select></div>
+    <h2><span class="n">3</span>From the hot machine</h2>
+    <p>Bring what the flow needs, made on the hot machine just before you come here (hot page steps 2a and 2b):</p>
+    <div class="tablewrap"><table>
+      <tr><th>Flow</th><th>Files</th></tr>
+      <tr><td>Unshielded transfer</td><td>snapshot <span class="mono">cold-unshielded.snapshot.json</span></td></tr>
+      <tr><td>Send shielded</td><td>zswap feed <span class="mono">cold-zswap.feed.json</span></td></tr>
+      <tr><td>Wrap</td><td>contract feed <span class="mono">cold-contract.feed.json</span><br>and snapshot <span class="mono">cold-unshielded.snapshot.json</span></td></tr>
+      <tr><td>Redeem</td><td>zswap feed <span class="mono">cold-zswap.feed.json</span><br>and contract feed <span class="mono">cold-contract.feed.json</span></td></tr>
+    </table></div>
+    <p>Load or drop the files (or <span class="mono">.mqr</span> files from <span class="mono">tools/qr_scan.py</span>), paste
+      one at a time, or scan the hot page's QR codes with the camera if this browser can use one (Tails cannot: use
+      <span class="mono">python3 tools/qr_scan.py --clipboard</span> and paste). The page tells them apart by content, not by name.</p>
+    <div class="actions">
+      <input id="inFiles" type="file" multiple hidden>
+      <button id="inFilesBtn" type="button" disabled>Load files…</button>
+      <button id="camBtn" class="secondary" type="button" disabled>Scan with camera</button>
+      <button id="camStop" class="secondary" type="button" hidden>Stop camera</button>
+    </div>
+    <div id="camBox" hidden><p id="camStatus" class="qrmeta"></p><div id="camGrid" class="camgrid"></div><p id="camWarn" class="qrmeta camwarn"></p><video id="video" playsinline muted></video><canvas id="canvas" hidden></canvas></div>
+    <label for="inText">Or paste <span class="hint">(a snapshot, a feed, or MQR1 frames of kind snapshot, zswapfeed or contractfeed)</span></label>
+    <textarea id="inText" rows="3" spellcheck="false" autocomplete="off"></textarea>
+    <div class="actions"><button id="inCheck" type="button" disabled>Read it</button></div>
+    <div id="inErr" class="banner err" hidden></div>
+    <h3>Zswap feed</h3><ul id="zswapChecks" class="checks"><li class="info">Not loaded.</li></ul>
+    <h3>Contract feed</h3><ul id="contractChecks" class="checks"><li class="info">Not loaded.</li></ul>
+    <h3>Snapshot</h3><ul id="snapChecks" class="checks"><li class="info">Not loaded.</li></ul>
+  </section>
+
+  <section id="s4" class="locked">
+    <h2><span class="n">4</span>What to do</h2>
+    <div class="flows">
+      <label><input type="radio" name="flow" value="unshielded" id="flowUnshielded" checked> Unshielded transfer</label>
+      <label><input type="radio" name="flow" value="send" id="flowSend"> Send shielded</label>
+      <label><input type="radio" name="flow" value="wrap" id="flowWrap"> Wrap NIGHT into wNIGHT</label>
+      <label><input type="radio" name="flow" value="redeem" id="flowRedeem"> Redeem wNIGHT to NIGHT</label>
+    </div>
+    <div id="fUnshielded">
+      <label for="to">Recipient address <span class="hint">(unshielded, starts with mn_addr)</span></label>
+      <textarea id="to" rows="2" spellcheck="false" autocomplete="off" autocapitalize="off" style="min-height:0"></textarea>
+      <details id="toPhraseBox">
+        <summary>Or work out the recipient address from the recipient wallet's recovery phrase</summary>
+        <p class="qrmeta">For a wallet of your own whose address is not at hand. Only its address is worked out: the phrase is not kept
+          and nothing is signed with it. Never type somebody else's phrase, and never a phrase on a machine that is online.</p>
+        <label for="toPhrase">Recipient wallet's recovery phrase <span class="hint">(12 to 24 words)</span></label>
+        <textarea id="toPhrase" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+        <label for="toPass">Its passphrase <span class="hint">(optional BIP-39 "25th word", used exactly as typed; leave empty if it has none)</span></label>
+        <input id="toPass" type="password" autocomplete="off" spellcheck="false">
+        <div class="actions"><button id="toDerive" class="secondary" type="button">Fill in the recipient address</button></div>
+        <div id="toErr" class="banner err" hidden></div>
+      </details>
+      <div id="toNote" class="banner info" hidden></div>
+      <div class="row"><div style="flex:1"><label for="token">Token <span class="hint">(the unshielded coins the snapshot shows)</span></label><select id="token"></select></div></div>
+    </div>
+    <div id="fSend" hidden>
+      <label for="sendTo">Recipient <span class="hint">(a shielded address, starts with mn_shield-addr)</span></label>
+      <textarea id="sendTo" rows="2" spellcheck="false" autocomplete="off" autocapitalize="off" style="min-height:0"></textarea>
+      <div class="row"><div style="flex:1"><label for="sendToken">Token <span class="hint">(the shielded coins the zswap feed shows for this wallet)</span></label><select id="sendToken"></select></div></div>
+    </div>
+    <div id="fRedeem" hidden>
+      <label for="redeemTo">Pay the NIGHT to <span class="hint">(an unshielded address, mn_addr...; leave empty for this wallet's own)</span></label>
+      <textarea id="redeemTo" rows="2" spellcheck="false" autocomplete="off" autocapitalize="off" style="min-height:0"></textarea>
     </div>
     <div class="row">
       <div><label for="amount">Amount <span class="hint" id="amountHint"></span></label>
         <input id="amount" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" style="width:22em;max-width:100%"></div>
-      <div><label for="ttl">Valid for <span class="hint">(minutes after signing)</span></label>
-        <input id="ttl" type="text" inputmode="numeric" value="120" autocomplete="off" style="width:7em"></div>
+      <div id="ttlRow"><label for="ttl">Valid for <span class="hint" id="ttlHint">(minutes)</span></label>
+        <input id="ttl" type="text" inputmode="numeric" value="60" autocomplete="off" style="width:7em"></div>
     </div>
     <p class="qrmeta" id="amountEcho"></p>
     <div class="actions"><button id="review" type="button" disabled>Review</button></div>
     <div id="planErr" class="banner err" hidden></div>
   </section>
 
-  <section id="s4" class="locked">
-    <h2><span class="n">4</span>Review and sign</h2>
+  <section id="s5" class="locked">
+    <h2><span class="n">5</span>Review and build</h2>
     <div id="planWarn"></div>
     <dl class="kv" id="planKv"></dl>
     <div class="tablewrap" id="planCoins"></div>
     <div class="clockbox">
       <div class="clocklabel">This machine's clock now shows</div>
       <div class="clock" id="clock"></div>
-      <p><strong>Check that this is the correct date and time.</strong> The expiry time is set from this clock when you sign.
-        If it is wrong, the hot machine may find the transfer already expired, or valid far longer than you meant.</p>
+      <p><strong>Check that this is the correct date and time.</strong> Feeds older than they look, or an expiry set from a wrong
+        clock, make the hot machine find the transaction expired.</p>
     </div>
-    <p>Check the recipient and the amount above. Type <strong>SEND</strong> to sign.</p>
+    <p>Check the plan above. Type <strong>SEND</strong> to build it. <span id="proveNote"><strong>The page stops responding while it proves</strong>
+      (<span id="proveTime"></span>); leave it alone until it finishes.</span></p>
     <div class="row"><div><label for="confirm">Confirmation</label><input id="confirm" type="text" autocomplete="off" spellcheck="false" style="width:10em"></div>
-      <div><button id="sign" type="button" disabled>Sign</button></div></div>
-    <div id="signErr" class="banner err" hidden></div>
+      <div><button id="prove" type="button" disabled>Build and prove</button></div></div>
+    <div id="busy" class="banner info busy" hidden></div>
+    <div id="proveErr" class="banner err" hidden></div>
   </section>
 
-  <section id="s5" class="locked">
-    <h2><span class="n">5</span>Take the signed transfer to the hot machine</h2>
+  <section id="s6" class="locked">
+    <h2><span class="n">6</span>Take the transaction to the hot machine</h2>
     <div id="txOut" hidden>
       <div class="banner ok" id="txBanner"></div>
       <pre id="txPlan"></pre>
-      <p>Save it as <span class="mono">tx.hex</span> on the hot machine and run <span class="mono">sponsor-submit</span> before the expiry time.
-        Then take a fresh snapshot before the next transfer.</p>
+      <p>Save it as <span class="mono">tx.hex</span> on the hot machine and run <span class="mono">sponsor-submit</span> before the expiry
+        time. sponsor-submit lists a shielded one for the next zswap feed. Make a new snapshot or new feeds before the next transaction.</p>
       <label for="txHex">tx.hex</label>
-      <pre id="txHex" style="white-space:pre-wrap;word-break:break-all"></pre>
+      <pre id="txHex" style="white-space:pre-wrap;word-break:break-all;max-height:16em;overflow-y:auto"></pre>
       <div class="actions"><a id="txDl" class="btn secondary" download="tx.hex">Download tx.hex</a></div>
       <div id="txQrBox"></div>
     </div>
   </section>
 </main>
 
-<script>/*BUNDLE*/</script>
+<script>
+// Runs before the page's module. If WebAssembly is off (Tor Browser at "Safer" or "Safest") or the module fails while it
+// starts, nothing else would say so.
+window.addEventListener('error', function (e) {
+  if (window.__coldReady) return;
+  var f = document.getElementById('fatal');
+  document.getElementById('loading').hidden = true;
+  f.textContent = 'The page could not start: ' + (e.message || 'unknown error') + '. This browser may have WebAssembly turned off (Tor Browser does at the "Safer" and "Safest" levels).';
+  f.hidden = false;
+});
+</script>
+<script type="module">/*BUNDLE*/</script>
 </body>
 </html>

@@ -6,13 +6,24 @@
 import type * as LedgerV9 from '@midnightntwrk/ledger-v9';
 import type * as ZkirV2 from '@midnightntwrk/zkir-v2';
 import { CIRCUITS as ZSWAP_CIRCUITS } from './coldshielded.js';
-import { keyLocationFor } from './coldcontract.js';
-import type { ContractFeed } from './contractfeed.js';
+import { type ContractStates, keyLocationFor } from './coldcontract.js';
+import { type ContractFeed, contractFeedAgeMinutes, inspectContractFeed } from './contractfeed.js';
 import { fromHex } from './hex.js';
 import { WNIGHT_PINS } from './wnightpins.js';
 
-export type Pins = { files: Readonly<Record<string, string>>; contracts: Readonly<Record<string, string>> };
+/**
+ * A contract's pins: its files by SHA-256 and its deployed address per network. `circuits` and `name` default to wnight's
+ * (deposit, redeem); the bridge's pins (bridgepins.ts) name their own, so the same checks serve both.
+ */
+export type Pins = {
+  files: Readonly<Record<string, string>>;
+  contracts: Readonly<Record<string, string>>;
+  circuits?: readonly string[];
+  name?: string;
+};
 export const CONTRACT_CIRCUITS = ['deposit', 'redeem'] as const;
+const circuitsOf = (pins: Pins): readonly string[] => pins.circuits ?? CONTRACT_CIRCUITS;
+const nameOf = (pins: Pins): string => pins.name ?? 'wnight';
 export type ContractCircuit = (typeof CONTRACT_CIRCUITS)[number];
 
 /**
@@ -45,18 +56,70 @@ export const checkFeedAgainstPins = (
 ): LedgerV9.ContractState => {
   if (feed.network !== network) throw new Error(`The contract feed is for ${feed.network}, not ${network}.`);
   const pinned = pins.contracts[network];
-  if (!pinned) throw new Error(`This bundle pins no wnight contract on ${network}.`);
+  if (!pinned) throw new Error(`This bundle pins no ${nameOf(pins)} contract on ${network}.`);
   if (feed.contractAddress !== pinned) {
-    throw new Error(`The contract feed is for contract ${feed.contractAddress}, not the pinned wnight contract ${pinned}. Refusing.`);
+    throw new Error(`The contract feed is for contract ${feed.contractAddress}, not the pinned ${nameOf(pins)} contract ${pinned}. Refusing.`);
   }
   const state = L.ContractState.deserialize(fromHex(feed.contractState));
-  for (const c of CONTRACT_CIRCUITS) {
+  for (const c of circuitsOf(pins)) {
     const vk = state.operation(c)?.verifierKey;
     if (!vk || sha256hex(vk) !== pins.files[`${c}.verifier`]) {
       throw new Error(`The contract feed's ${c} verifier key is not the pinned one: not the contract this bundle was built for.`);
     }
   }
   return state;
+};
+
+export type CheckedFeed = { feed: ContractFeed; states: ContractStates; ageMinutes: number };
+
+/** Read a contract feed's text and refuse it unless it is for the pinned contract with the pinned verifier keys. */
+export const contractStatesFrom = (
+  L: typeof LedgerV9,
+  text: string,
+  network: string,
+  now: Date,
+  sha256hex: (b: Uint8Array) => string,
+  pins: Pins = WNIGHT_PINS,
+): CheckedFeed => {
+  const feed = inspectContractFeed(text);
+  const contractState = checkFeedAgainstPins(L, feed, network, sha256hex, pins);
+  return {
+    feed,
+    ageMinutes: contractFeedAgeMinutes(feed, now),
+    states: {
+      address: feed.contractAddress,
+      contractState,
+      zswapChainState: L.ZswapChainState.deserialize(fromHex(feed.zswapChainState)),
+      ledgerParameters: L.LedgerParameters.deserialize(fromHex(feed.ledgerParameters)),
+    },
+  };
+};
+
+/**
+ * The cold side's last check on a finalized transaction: well formed, signatures and zswap proofs verify, and the
+ * shielded part nets to exactly `expected` per token (nothing for a redeem; minus the minted amount for a deposit,
+ * whose new coin is balanced by the contract's mint, not by an input). The contract proof is left to the node, which
+ * holds the contract (verifying it needs the contract on the ledger).
+ */
+export const checkFinalWith = (
+  L: typeof LedgerV9,
+  tx: LedgerV9.FinalizedTransaction,
+  network: string,
+  expected: ReadonlyMap<string, bigint> = new Map(),
+): void => {
+  const s = new L.WellFormedStrictness();
+  s.enforceBalancing = false;
+  s.verifySignatures = true;
+  s.enforceLimits = true;
+  s.verifyNativeProofs = true;
+  s.verifyContractProofs = false;
+  tx.wellFormed(L.LedgerState.blank(network), s, new Date());
+  const deltas = tx.guaranteedOffer?.deltas ?? new Map<string, bigint>();
+  for (const type of new Set([...deltas.keys(), ...expected.keys()])) {
+    const got = deltas.get(type) ?? 0n;
+    const want = expected.get(type) ?? 0n;
+    if (got !== want) throw new Error(`The shielded part nets to ${got} of token ${type}, not the expected ${want}`);
+  }
 };
 
 const V3_HEADER = new TextEncoder().encode('midnight:ir-source[v3-generic]:');
@@ -78,9 +141,7 @@ export const wnightKeyMaterial = (
     if (!b) throw new Error(`The prover needs ${n}; it is not among the accepted key files.`);
     return b;
   };
-  const contractLocations = new Map(
-    CONTRACT_CIRCUITS.map((c) => [keyLocationFor(address, c, pins.files[`${c}.verifier`]!), c] as const),
-  );
+  const contractLocations = new Map(circuitsOf(pins).map((c) => [keyLocationFor(address, c, pins.files[`${c}.verifier`]!), c] as const));
   return {
     lookupKey: async (location) => {
       asked.push(location.startsWith('contract:') ? `contract ${contractLocations.get(location) ?? '?'}` : location);

@@ -57,6 +57,15 @@ export function preprodConfig(): NetworkConfig {
   return { networkId: NETWORK, endpoints: hotEndpoints(), faucet: 'https://midnight-tmnight-preprod.nethermind.dev/' };
 }
 
+/** The network config for the bridge's Midnight side, refusing anything but Preview (BRIDGE-DESIGN.md: test networks only). */
+export function previewConfig(): NetworkConfig {
+  const network = process.env['MIDNIGHT_NETWORK'];
+  if (network !== 'preview' || NETWORK !== 'preview') {
+    throw new Error(`MIDNIGHT_NETWORK must be 'preview' (got '${network ?? ''}'). The bridge's Midnight side is on Preview only.`);
+  }
+  return { networkId: NETWORK, endpoints: hotEndpoints(), faucet: 'https://midnight-tmnight-preview.nethermind.dev/' };
+}
+
 /** Decode a Bech32m shielded address, refusing any other address kind or network. */
 export function parseShieldedAddress(s: string | undefined, networkId: string, usage: string): ShieldedAddress {
   if (!s) throw new Error(`Missing recipient shielded address.\n${usage}`);

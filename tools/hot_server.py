@@ -6,16 +6,25 @@
 Start it in the terminal where you normally run the hot scripts, with the same environment (MIDNIGHT_NETWORK,
 BLOCKFROST_PROJECT_ID, SPONSOR_MNEMONIC and so on, set with `read -rs`). Open the URL it prints: it carries a
 one-time token after the #. The page receives cold-public.json and tx.hex from the cold machine (camera, dropped
-file or paste), shows the snapshot as QR codes, and submits after you type SUBMIT.
+file or paste), shows the snapshot and the two feeds the cold page needs as QR codes, and submits after you
+type SUBMIT.
 
-All the Midnight work is done by the existing scripts in dist/ (hot-watch, sponsor-sync, sponsor-submit,
-hot-inspect), started with fixed arguments in --dir. sponsor-sync can be started early, so that step 4 only catches
+All the Midnight work is done by the existing scripts in dist/ (hot-watch, hot-zswap-feed, hot-contract-feed,
+sponsor-sync, sponsor-submit, hot-inspect), started with fixed arguments in --dir. sponsor-sync can be started early, so that step 4 only catches
 up. The scripts inherit this process's environment and read the secrets themselves, as
 they do from a terminal. This server only checks WHETHER the sponsor secret and the Blockfrost token are set; it
-never copies, logs or sends them, and no request can change a script's arguments or environment.
+never copies, logs or sends them, and no request can change a script's arguments or environment. At start it runs
+`sponsor-sync --address` once (offline) to learn the sponsor's public address, so the page can say which saved
+wallet state is the sponsor's.
 
 Only 127.0.0.1 can connect. Every API call needs the token, and requests whose Host or Origin is not this server
 are refused, so other web pages open in the same browser cannot drive it.
+
+With --bridge (README section 16) it serves the bridge's own folder on Midnight Preview: the page gains a bridge section
+that runs the relay, builds a lock from three checked fields, shows the files for the cold machine as QR codes, receives
+cardano-witness.json and bridge-payout.json, and submits the Cardano transactions after a typed SUBMIT
+(cardano-submit, bridge-payout-submit). DEMETER_CARDANO_PREPROD_URL/_KEY and BRIDGE_HOT_MNEMONIC are read by those
+scripts from the environment they inherit; this server only says whether they are set.
 """
 import argparse
 import codecs
@@ -37,9 +46,26 @@ NETWORKS = ("undeployed", "preview", "preprod", "mainnet")
 PUBLIC = "cold-public.json"
 SNAPSHOT = "cold-unshielded.snapshot.json"
 TX = "tx.hex"
-FILES = (PUBLIC, SNAPSHOT, TX)
+ZSWAP_FEED = "cold-zswap.feed.json"  # hot-zswap-feed, for a shielded send or a redeem
+CONTRACT_FEED = "cold-contract.feed.json"  # hot-contract-feed, for a wrap or a redeem
+TX_LIST = "cold-shielded-txs.txt"  # the transactions hot-zswap-feed includes; sponsor-submit appends to it
+FILES = (PUBLIC, SNAPSHOT, TX, ZSWAP_FEED, CONTRACT_FEED)
 
-MAX_REQUEST = 64_000  # cold-public.json and tx.hex are a few kilobytes
+# The bridge's files (--bridge). Shown to the page: the config and what the cold machine needs. Received: the cold
+# machine's signature on a Cardano transaction and the operator's signed payout.
+BRIDGE_CONFIG = "bridge-config.json"
+BRIDGE_PENDING = "bridge-pending.json"
+BRIDGE_PAYIN = "bridge-payout-input.json"
+CARDANO_UNSIGNED = "cardano-unsigned.json"
+CARDANO_WITNESS = "cardano-witness.json"
+BRIDGE_PAYOUT = "bridge-payout.json"
+BRIDGE_FILES = (BRIDGE_CONFIG, BRIDGE_PENDING, BRIDGE_PAYIN, CARDANO_UNSIGNED, CARDANO_WITNESS, BRIDGE_PAYOUT)
+CARDANO_PROMPT = "Type SUBMIT:"  # the end of cardano-submit's and bridge-payout-submit's question
+CARDANO_ADDR_RE = re.compile(r"addr_test1[02-9ac-hj-np-z]{50,120}")
+SHIELDED_PREVIEW_RE = re.compile(r"mn_shield-addr_preview1[02-9ac-hj-np-z]{50,250}")
+BRIDGE_SIZES = ("1", "10", "100")
+
+MAX_REQUEST = 256_000  # cold-public.json is small; a wnight redeem's tx.hex is about 55,000 characters
 MAX_SNAPSHOT = 4 * 1024 * 1024  # the same limit the QR tools use
 MAX_LOG = 2_000_000
 PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question
@@ -141,8 +167,9 @@ class Job:
         return self.proc.poll() is None
 
     def at_prompt(self):
+        prompt = self.extra.get("prompt", PROMPT)
         with self.lock:
-            return self.running() and self.answered is None and self.log[-200:].rstrip().endswith(PROMPT)
+            return self.running() and self.answered is None and self.log[-200:].rstrip().endswith(prompt)
 
     def answer(self, line, label):
         with self.lock:
@@ -168,18 +195,45 @@ class Job:
             self.proc.terminate()
 
 
+def check_cardano_witness(text):
+    """cold:cardano-sign's output: one signature for one transaction body, nothing else."""
+    v = json.loads(text)
+    if not isinstance(v, dict) or v.get("kind") != "cardano-witness" or v.get("version") != 1 or v.get("network") != "preprod":
+        raise Refuse("This is not a cardano-witness file (version 1, Cardano preprod) from cold:cardano-sign.")
+    if not KEY_HEX_RE.fullmatch(str(v.get("bodyHashHex", ""))) or not HEX_RE.fullmatch(str(v.get("witnessHex", ""))) or len(v["witnessHex"]) > 1000:
+        raise Refuse("The cardano-witness file is malformed.")
+    return json.dumps({k: v[k] for k in ("kind", "version", "network", "bodyHashHex", "witnessHex")}, indent=2) + "\n"
+
+
+def check_bridge_payout(text):
+    """cold:bridge-payout's output: the payout transaction and the cold share's signature."""
+    v = json.loads(text)
+    if not isinstance(v, dict) or v.get("kind") != "bridge-payout" or v.get("version") != 1:
+        raise Refuse("This is not a bridge-payout file (version 1) from cold:bridge-payout.")
+    ok = (KEY_HEX_RE.fullmatch(str(v.get("burnIdHex", ""))) and KEY_HEX_RE.fullmatch(str(v.get("bodyHashHex", "")))
+          and HEX_RE.fullmatch(str(v.get("txHex", ""))) and HEX_RE.fullmatch(str(v.get("coldWitnessHex", "")))
+          and CARDANO_ADDR_RE.fullmatch(str(v.get("destination", ""))) and re.fullmatch(r"[1-9][0-9]{0,20}", str(v.get("amount", ""))))
+    if not ok:
+        raise Refuse("The bridge-payout file is malformed.")
+    keys = ("kind", "version", "burnIdHex", "destination", "amount", "txHex", "bodyHashHex", "coldWitnessHex")
+    return json.dumps({k: v[k] for k in keys}, indent=2) + "\n"
+
+
 class Hot:
-    def __init__(self, directory, network, node="node", dist=None):
+    def __init__(self, directory, network, node="node", dist=None, bridge=False):
         self.dir = os.path.abspath(directory)
         self.network = network
+        self.bridge = bridge
         self.node = node
         self.dist = dist or os.path.join(REPO, "dist")
         self.job = None
         self.lock = threading.Lock()
+        self.sponsor_lock = threading.Lock()
+        self.sponsor = None  # (address, note), derived once: the environment does not change while this runs
         # The scripts get this process's environment unchanged, apart from settings that would make them disagree
         # with this server about the network or the file names.
         self.env = dict(os.environ, MIDNIGHT_NETWORK=network)
-        for name in ("COLD_PUBLIC_FILE", "SNAPSHOT_FILE", "npm_config_dry_run"):
+        for name in ("COLD_PUBLIC_FILE", "SNAPSHOT_FILE", "COLD_TX_LIST", "FEED_FILE", "npm_config_dry_run"):
             self.env.pop(name, None)
 
     def path(self, name):
@@ -216,6 +270,39 @@ class Hot:
                         found[m.group(1)] = mtime
         return [{"address": a, "mtime": t} for a, t in sorted(found.items(), key=lambda x: -x[1])]
 
+    def sponsor_address(self):
+        """The sponsor's unshielded address (public), so the page can say which saved state is the sponsor's. Derived
+        once by `sponsor-sync --address` from the secret in this server's environment: offline, no state read or
+        written. Returns (address, None), or (None, why not). Nothing from the script's error output is passed on."""
+        if not any(os.environ.get(n, "") != "" for n in ("SPONSOR_MNEMONIC", "SPONSOR_SEED")):
+            return None, "SPONSOR_MNEMONIC is not set"
+        if not os.path.isfile(self.script("sponsor-sync")):
+            return None, "the scripts are not built"
+        with self.sponsor_lock:
+            if self.sponsor is None:
+                prefix = "mn_addr1" if self.network == "mainnet" else "mn_addr_%s1" % self.network
+                try:
+                    r = subprocess.run([self.node, self.script("sponsor-sync"), "--address"], cwd=self.dir, env=self.env,
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+                    out = r.stdout.strip()
+                    if r.returncode == 0 and STATE_RE.fullmatch("wallet-state-%s.json" % out) and out.startswith(prefix):
+                        self.sponsor = (out, None)
+                    else:
+                        self.sponsor = (None, "could not derive it from SPONSOR_MNEMONIC (sponsor-sync --address "
+                                              "exited with %d); run `node dist/sponsor-sync.js --address` in the "
+                                              "server's terminal to see why" % r.returncode)
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    self.sponsor = (None, "could not derive it (%s)" % type(e).__name__)
+            return self.sponsor
+
+    def tx_list_count(self):
+        """How many transactions the list for hot-zswap-feed names (lines that are not blank or comments); None if absent."""
+        p = self.path(TX_LIST)
+        if not os.path.isfile(p):
+            return None
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return sum(1 for line in f if line.strip() and not line.lstrip().startswith("#"))
+
     def sha_of(self, name):
         with open(self.path(name), "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()
@@ -224,6 +311,7 @@ class Hot:
 
     def state(self, _body):
         set_ = lambda *names: any(os.environ.get(n, "") != "" for n in names)  # noqa: E731  (is it set; never its value)
+        sponsor = self.sponsor_address()
         return {
             "network": self.network,
             "dir": self.dir,
@@ -236,8 +324,40 @@ class Hot:
                 "allowMainnet": os.environ.get("ALLOW_MAINNET") == "1",
             },
             "sponsorStates": self.sponsor_states(),
+            "sponsorAddress": sponsor[0],
+            "sponsorAddressNote": sponsor[1],
             "built": all(os.path.isfile(self.script(s)) for s in ("hot-watch", "sponsor-submit", "hot-inspect", "sponsor-sync")),
+            "feedsBuilt": all(os.path.isfile(self.script(s)) for s in ("hot-zswap-feed", "hot-contract-feed")),
+            "txList": self.tx_list_count(),
             "job": self.job.view(1 << 60) if self.job else None,  # status only; the log comes from /api/job
+            "bridge": self.bridge_state() if self.bridge else None,
+        }
+
+    def bridge_config(self):
+        try:
+            with open(self.path(BRIDGE_CONFIG), encoding="utf-8") as f:
+                c = json.load(f)
+        except (OSError, ValueError):
+            raise Refuse("%s is missing or not JSON: the bridge's folder starts with it (README section 16)." % BRIDGE_CONFIG)
+        if not isinstance(c, dict) or c.get("kind") != "bridge-config" or not KEY_HEX_RE.fullmatch(str((c.get("midnight") or {}).get("contractAddress") or "")):
+            raise Refuse("%s is not a bridge-config file with a deployed contract." % BRIDGE_CONFIG)
+        return c
+
+    def bridge_state(self):
+        set_ = lambda *names: all(os.environ.get(n, "") != "" for n in names)  # noqa: E731
+        try:
+            c = self.bridge_config()
+            config = {"lockAddress": c["cardano"]["lockAddress"], "asset": c["cardano"]["asset"], "sizes": c["sizes"],
+                      "contractAddress": c["midnight"]["contractAddress"], "tokenColor": c["midnight"].get("tokenColorHex")}
+            problem = None
+        except (Refuse, KeyError, TypeError) as e:
+            config, problem = None, str(e) if isinstance(e, Refuse) else "%s is incomplete." % BRIDGE_CONFIG
+        return {
+            "config": config,
+            "problem": problem,
+            "files": {n: self.file_info(n) for n in BRIDGE_FILES + (ZSWAP_FEED, CONTRACT_FEED, TX_LIST)},
+            "env": {"demeter": set_("DEMETER_CARDANO_PREPROD_URL", "DEMETER_CARDANO_PREPROD_KEY"), "hotShare": set_("BRIDGE_HOT_MNEMONIC")},
+            "built": all(os.path.isfile(self.script(s)) for s in ("bridge-relay", "bridge-lock", "cardano-submit", "bridge-payout-submit")),
         }
 
     def inspect(self, _body):
@@ -265,8 +385,12 @@ class Hot:
             out = check_cold_public(text, self.network)
         elif name == TX:
             out = check_tx_hex(text)
+        elif self.bridge and name == CARDANO_WITNESS:
+            out = check_cardano_witness(text)
+        elif self.bridge and name == BRIDGE_PAYOUT:
+            out = check_bridge_payout(text)
         else:
-            raise Refuse("Only cold-public.json and tx.hex can be sent to this server.")
+            raise Refuse("Only cold-public.json and tx.hex%s can be sent to this server." % (", cardano-witness.json and bridge-payout.json" if self.bridge else ""))
         tmp = self.path(name + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
@@ -276,7 +400,7 @@ class Hot:
 
     def get(self, body):
         name = body.get("name")
-        if name not in FILES:
+        if name not in FILES and not (self.bridge and name in BRIDGE_FILES):
             raise Refuse("Unknown file.")
         p = self.path(name)
         if not os.path.isfile(p):
@@ -305,6 +429,41 @@ class Hot:
                 dry = body.get("dryRun") is True
                 argv = [self.node, self.script("sponsor-submit"), TX] + (["--dry-run"] if dry else [])
                 extra = {"dryRun": dry, "txSha": self.sha_of(TX)}
+            elif kind == "zswapfeed":
+                # Public data only: the coin tree, with the cold wallet's transactions from the list (no key involved).
+                argv, extra = [self.node, self.script("hot-zswap-feed"), "--list", TX_LIST, "--out", ZSWAP_FEED], {}
+            elif kind == "contractfeed":
+                # Public data only: the pinned wnight contract's state at one block.
+                argv, extra = [self.node, self.script("hot-contract-feed")], {}
+            elif self.bridge and kind == "bridgerelay":
+                # Scan, payout input (when BRIDGE_HOT_MNEMONIC is set), contract feed, zswap feed: public data only.
+                self.bridge_config()
+                argv, extra = [self.node, self.script("bridge-relay"), "--config", BRIDGE_CONFIG], {}
+            elif self.bridge and kind == "bridgelock":
+                # The only job with arguments from the page: three fields, each checked against a strict pattern.
+                frm, size, to = body.get("from"), body.get("size"), body.get("toShielded")
+                if not isinstance(frm, str) or not CARDANO_ADDR_RE.fullmatch(frm):
+                    raise Refuse("From: not a Cardano preprod address (addr_test1...).")
+                if size not in BRIDGE_SIZES:
+                    raise Refuse("The size must be 1, 10 or 100 (tUSDM).")
+                if not isinstance(to, str) or not SHIELDED_PREVIEW_RE.fullmatch(to):
+                    raise Refuse("Mint to: not a Midnight preview shielded address (mn_shield-addr_preview1...).")
+                self.bridge_config()
+                argv = [self.node, self.script("bridge-lock"), "--from", frm, "--size", size, "--to-shielded", to,
+                        "--config", BRIDGE_CONFIG, "--out", CARDANO_UNSIGNED]
+                extra = {}
+            elif self.bridge and kind == "cardanosubmit":
+                for n in (CARDANO_UNSIGNED, CARDANO_WITNESS):
+                    if not os.path.isfile(self.path(n)):
+                        raise Refuse("%s is missing." % n)
+                argv = [self.node, self.script("cardano-submit"), CARDANO_UNSIGNED, CARDANO_WITNESS]
+                extra = {"prompt": CARDANO_PROMPT, "txSha": self.sha_of(CARDANO_UNSIGNED)[:32] + self.sha_of(CARDANO_WITNESS)[:32]}
+            elif self.bridge and kind == "payoutsubmit":
+                if not os.path.isfile(self.path(BRIDGE_PAYOUT)):
+                    raise Refuse("%s is missing: receive it from the cold machine first." % BRIDGE_PAYOUT)
+                self.bridge_config()
+                argv = [self.node, self.script("bridge-payout-submit"), BRIDGE_PAYOUT, "--config", BRIDGE_CONFIG]
+                extra = {"prompt": CARDANO_PROMPT, "txSha": self.sha_of(BRIDGE_PAYOUT)}
             elif kind == "sync":
                 # Only syncs the sponsor and saves its state, so that step 4 later only catches up. Reads the sponsor
                 # secret itself, from the environment it inherits, like sponsor-submit.
@@ -329,8 +488,8 @@ class Hot:
 
     def confirm(self, body):
         job = self.job
-        if job is None or job.kind != "submit" or not job.at_prompt():
-            raise Refuse("sponsor-submit is not waiting for a confirmation.")
+        if job is None or job.kind not in ("submit", "cardanosubmit", "payoutsubmit") or not job.at_prompt():
+            raise Refuse("No script is waiting for a confirmation.")
         if body.get("confirm") != "SUBMIT":
             raise Refuse("Type SUBMIT to confirm.")
         # The script read tx.hex when it started. The page must be confirming those bytes, not a file that arrived later.
@@ -438,6 +597,7 @@ def main(argv=None):
                                                "and the sponsor's saved wallet state live here (default: current folder)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--node", default="node", help="path to Node 22 (default: node)")
+    ap.add_argument("--bridge", action="store_true", help="serve the bridge's own folder on Midnight preview (README section 16)")
     ap.add_argument("--dist", default=None, help="folder with the built scripts (default: dist/ of this repository; "
                                                  "the tests point it at stand-in scripts)")
     args = ap.parse_args(argv)
@@ -449,20 +609,26 @@ def main(argv=None):
         sys.exit("Mainnet moves real funds and is untested. Set ALLOW_MAINNET=1 only after the test plan passed on preprod.")
     if not os.path.isdir(args.dir):
         sys.exit("%s is not a folder." % args.dir)
+    if args.bridge and network != "preview":
+        sys.exit("--bridge serves the bridge on Midnight preview: set MIDNIGHT_NETWORK=preview.")
+    if args.bridge and not os.path.isfile(os.path.join(args.dir, BRIDGE_CONFIG)):
+        sys.exit("--bridge: %s is not in %s. Run the server in the bridge's own folder (README section 16)." % (BRIDGE_CONFIG, args.dir))
     page_path = os.path.join(REPO, "dist", "hot-page.html")
     if not os.path.isfile(page_path):
         sys.exit("dist/hot-page.html is missing: run `npm run build` first.")
 
-    hot = Hot(args.dir, network, args.node, os.path.abspath(args.dist) if args.dist else None)
+    hot = Hot(args.dir, network, args.node, os.path.abspath(args.dist) if args.dist else None, bridge=args.bridge)
     try:
         srv, token = make_server(hot, args.port, page_path)
     except OSError as e:
         sys.exit("Could not listen on 127.0.0.1:%d (%s). Try another --port." % (args.port, e.strerror))
     with open(page_path, "rb") as f:
         page_hash = hashlib.sha256(f.read()).hexdigest()
-    print("Network: %s" % network)
+    print("Network: %s%s" % (network, "  (bridge: Cardano preprod and Midnight preview)" if args.bridge else ""))
     print("Folder:  %s" % hot.dir)
     print("Page:    dist/hot-page.html sha256 %s" % page_hash)
+    sponsor, note = hot.sponsor_address()
+    print("Sponsor: %s" % (sponsor or "unknown: %s" % note))
     print("Open:    http://127.0.0.1:%d/#%s" % (args.port, token))
     print("Press Ctrl+C to stop. A script that is still running is stopped too.", flush=True)  # flushed: the output may be a pipe
     try:

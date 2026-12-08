@@ -78,7 +78,7 @@ test('plan of a cold redeem: the burn and the NIGHT the contract pays', () => {
 test('plan of a call to another contract warns', () => {
   const d: TxDetails = { inputs: [], outputs: [], contractActions: 1 };
   const lines = describeContractPlan(d, [{ address: 'ff'.repeat(32), entryPoint: 'drain' }], { spends: 0, outputs: 0 }, ADDR, undefined, now).join('\n');
-  assert.match(lines, /WARNING: +this is not the pinned wnight contract/);
+  assert.match(lines, /WARNING: +this is not a pinned contract \(wnight or the bridge\)/);
 });
 
 test('readCalls reads address and entry point, as text or bytes', () => {

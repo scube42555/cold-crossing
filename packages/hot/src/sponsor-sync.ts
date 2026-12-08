@@ -4,6 +4,8 @@
 //
 // Usage: node dist/sponsor-sync.js      (SPONSOR_MNEMONIC or SPONSOR_SEED set, as for sponsor-submit; run in the same folder)
 // Ctrl-C saves what is synced so far; the next run (this or sponsor-submit) resumes from it.
+//        node dist/sponsor-sync.js --address   prints only the sponsor's unshielded address and exits: no network, no
+//        state read or written (the hot page's server uses it to say which saved state is the sponsor's).
 import { NETWORK, NETWORK_ID } from './config.js';
 import { checkColdPublicNetwork } from './crosscheck.js';
 import { DustAddress } from '@midnightntwrk/wallet-sdk';
@@ -12,6 +14,11 @@ import { deriveAndWipe, readSeed } from './keys.js';
 import { formatDust, NIGHT } from './txinfo.js';
 import { elapsed, localStamp } from './timefmt.js';
 import { buildWallet, describePhase, loadWalletState, onLedger9, syncAndSave, walletStateRef } from './wallet.js';
+
+if (process.argv.slice(2).includes('--address')) {
+  console.log(deriveAndWipe(readSeed('SPONSOR')).unshieldedKeystore.getBech32Address().asString());
+  process.exit(0);
+}
 
 const startedAt = new Date();
 console.log(`Started:  ${localStamp(startedAt)}`);

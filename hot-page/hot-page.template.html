@@ -70,13 +70,23 @@ table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .tablewrap { overflow-x: auto; }
-.qrbox { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 12px; }
-.qr { background: #fff; border-radius: 6px; padding: 6px; width: 100%; max-width: 360px; }
+.qrbox { margin-top: 12px; }
+/* As large as qr-send's: the page width, at most 80% of the window's height, so a camera reads it without zooming. */
+.qr { background: #fff; border-radius: 6px; padding: 6px; width: min(100%, 80vh); margin: 0 auto 12px; box-sizing: border-box; }
+.qrframe { font-weight: 600; text-align: center; margin: 0 0 6px; }
+.camwarn { color: var(--warn); }
+/* One square per frame, as in receiver.html: green when received; the outline is the frame the camera read last. */
+.camgrid { display: flex; flex-wrap: wrap; gap: 3px; margin: 8px 0; }
+.camgrid span { width: 14px; height: 14px; border: 1px solid var(--muted); border-radius: 2px; }
+.camgrid span.got { background: #2a9d4b; border-color: #2a9d4b; }
+.camgrid span.now { outline: 3px solid #e8a317; outline-offset: 1px; }
 .qrmeta pre, #witness { white-space: pre-wrap; word-break: break-all; }
 .qr svg { display: block; width: 100%; height: auto; }
 .qrmeta { color: var(--muted); font-size: 13px; }
 .qrmeta .digest { color: var(--ink); font: 600 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-video { width: 100%; max-width: 420px; border-radius: 6px; background: #000; }
+video { width: 100%; max-height: 60vh; border-radius: 6px; background: #000; }
+.off { display: none !important; }
+.goals label { display: block; font-weight: 400; margin: 4px 0; }
 .tag { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px; background: var(--info-bg); }
 .tag.you { background: var(--ok-bg); color: var(--ok); }
 details { margin: 8px 0; } summary { cursor: pointer; color: var(--accent); }
@@ -84,7 +94,7 @@ details { margin: 8px 0; } summary { cursor: pointer; color: var(--accent); }
 .clocklabel { color: var(--muted); }
 .clock { font: 700 26px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin: 2px 0 6px; overflow-wrap: anywhere; }
 [hidden] { display: none !important; }
-@media (max-width: 640px) { .qrbox { grid-template-columns: 1fr; } dl.kv { grid-template-columns: 1fr; } dl.kv dd { margin-bottom: 6px; } }
+@media (max-width: 640px) { dl.kv { grid-template-columns: 1fr; } dl.kv dd { margin-bottom: 6px; } }
 .log { max-height: 340px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
 .big { font-size: 20px; font-weight: 700; }
 .plan { white-space: pre; overflow-x: auto; }
@@ -115,9 +125,80 @@ ul.plain { margin: 6px 0; padding-left: 20px; }
     <div id="syncErr" class="banner err" hidden></div>
   </section>
 
+  <section id="sBridge" hidden>
+    <h2><span class="n">B</span>Bridge: Cardano preprod &#8596; Midnight preview</h2>
+    <p>This server runs in the bridge's own folder (<span class="mono">--bridge</span>, README section 16). The Midnight
+      transactions (mint, burn, markPaid) come back from the cold machine as <span class="mono">tx.hex</span>: steps 3 and 4
+      below submit them, the sponsor paying the fee. The Cardano ones are submitted here, after you type SUBMIT.</p>
+    <ul id="bridgeChecks" class="checks"></ul>
+
+    <h3>Relay: what the cold machine needs</h3>
+    <p>Runs <span class="mono">bridge-relay</span>: the locks waiting on Cardano, what a payout needs (with the hot share's
+      phrase set), the bridge contract's state and the cold wallet's shielded coins. Public data only. Run it just before
+      you go to the cold machine.</p>
+    <div class="actions"><button id="relayBtn" type="button" disabled>Run the relay</button>
+      <button id="relayCancel" class="secondary" type="button" hidden>Stop</button></div>
+    <pre id="relayLog" class="log" hidden></pre>
+    <div id="relayErr" class="banner err" hidden></div>
+    <ul id="relayFiles" class="checks"></ul>
+    <div id="relayActions" class="actions"></div>
+    <div id="relayQrBox"></div>
+
+    <h3>Lock: Cardano &#8594; Midnight</h3>
+    <p>Builds a lock (<span class="mono">bridge-lock</span>): one of the fixed sizes of tUSDM from your Cardano address to the
+      bridge's lock address, with the shielded address to mint to sealed to the operator. Sign it on the cold machine with
+      <span class="mono">cardano-sign</span>, bring back <span class="mono">cardano-witness.json</span>, then submit it here.</p>
+    <div class="row">
+      <div><label for="lockFrom">From (your Cardano preprod address)</label><input id="lockFrom" type="text" autocomplete="off" spellcheck="false" style="width:100%"></div>
+    </div>
+    <div class="row">
+      <div><label for="lockSize">Size</label><select id="lockSize"><option value="1">1 tUSDM</option><option value="10">10 tUSDM</option><option value="100">100 tUSDM</option></select></div>
+      <div style="flex:1"><label for="lockTo">Mint to (Midnight preview shielded address)</label><input id="lockTo" type="text" autocomplete="off" spellcheck="false" style="width:100%"></div>
+    </div>
+    <div class="actions"><button id="lockBtn" type="button" disabled>Build the lock</button>
+      <button id="lockQr" type="button" hidden>Show cardano-unsigned.json as QR</button>
+      <a id="lockDl" class="btn secondary" download="cardano-unsigned.json" hidden>Download cardano-unsigned.json</a></div>
+    <div id="lockQrBox"></div>
+    <details id="witDetails"><summary>Receive cardano-witness.json from the cold machine</summary><div id="witRecv"></div></details>
+    <div id="witErr" class="banner err" hidden></div>
+    <div class="actions"><button id="lockSubmit" type="button" disabled>Submit the lock</button></div>
+
+    <h3>Payout: Midnight &#8594; Cardano</h3>
+    <p>After a burn, the operator builds and signs the payout on the cold machine (<span class="mono">bridge-payout</span>,
+      from the relay's files). Bring back <span class="mono">bridge-payout.json</span>: this adds the hot share's signature
+      and submits it. Then run the relay again and mark the burn paid on the cold machine.</p>
+    <details id="payDetails"><summary>Receive bridge-payout.json from the cold machine</summary><div id="payRecv"></div></details>
+    <div id="payErr" class="banner err" hidden></div>
+    <div class="actions"><button id="payoutBtn" type="button" disabled>Co-sign and submit the payout</button></div>
+
+    <pre id="bridgeLog" class="log" hidden></pre>
+    <div id="bridgePrompt" hidden>
+      <div class="banner warn" id="bridgePromptText"></div>
+      <div class="row"><div><label for="bridgeConfirm">Confirmation</label><input id="bridgeConfirm" type="text" autocomplete="off" spellcheck="false" style="width:10em"></div>
+        <div><button id="bridgeConfirmBtn" type="button">Confirm</button>
+          <button id="bridgeCancel" class="secondary" type="button">Cancel</button></div></div>
+    </div>
+    <div id="bridgeErr" class="banner err" hidden></div>
+    <div id="bridgeDone" class="banner ok" hidden></div>
+  </section>
+
+  <section id="sGoal">
+    <h2><span class="n">?</span>What are you doing on the cold machine?</h2>
+    <p>Choose it, and this page shows only the steps that goal needs. Steps 3 and 4 are the same for all.</p>
+    <div class="goals">
+      <label><input type="radio" name="goal" value="unshielded" id="goalUnshielded"> Unshielded transfer</label>
+      <label><input type="radio" name="goal" value="wrap" id="goalWrap"> Wrap NIGHT into wNIGHT</label>
+      <label><input type="radio" name="goal" value="send" id="goalSend"> Send shielded</label>
+      <label><input type="radio" name="goal" value="redeem" id="goalRedeem"> Redeem wNIGHT to NIGHT</label>
+      <label><input type="radio" name="goal" value="" id="goalAll" checked> Show every step</label>
+    </div>
+    <div id="goalPlan" class="banner info"></div>
+  </section>
+
   <section id="s1">
-    <h2><span class="n">1</span>The cold wallet's public key file</h2>
-    <p>Needed once per wallet and network. On the cold page (step 1) press <em>Show as QR</em> or download
+    <h2><span class="n">1</span>The cold wallet's public key file <span class="tag">unshielded transfer, wrap</span></h2>
+    <p>Needed once per wallet and network, for unshielded transfers and for a wrap (not for a shielded send or a redeem).
+      On the cold page (step 1) press <em>Show as QR</em> or download
       <span class="mono">cold-public.json</span>, then bring it here. It holds public data only.</p>
     <div id="pubNow" class="banner info" hidden></div>
     <details id="pubDetails"><summary>Receive or replace cold-public.json</summary><div id="pubRecv"></div></details>
@@ -125,9 +206,11 @@ ul.plain { margin: 6px 0; padding-left: 20px; }
   </section>
 
   <section id="s2" class="locked">
-    <h2><span class="n">2</span>Take a snapshot for the cold machine</h2>
+    <h2><span class="n">2a</span>Take a snapshot for the cold machine <span class="tag">unshielded transfer, wrap</span></h2>
     <p>Runs <span class="mono">hot-watch</span>: it syncs the cold address with its public key and writes
-      <span class="mono">cold-unshielded.snapshot.json</span>. Take a fresh one before every transfer.</p>
+      <span class="mono">cold-unshielded.snapshot.json</span>, the wallet's unshielded NIGHT coins. Take a fresh one before
+      every unshielded transfer or wrap. A wrap also needs the contract feed from 2b. A shielded send or a redeem does not
+      use the snapshot.</p>
     <div class="actions"><button id="watchBtn" type="button" disabled>Take a snapshot</button>
       <button id="watchCancel" class="secondary" type="button" hidden>Stop</button></div>
     <pre id="watchLog" class="log" hidden></pre>
@@ -141,9 +224,32 @@ ul.plain { margin: 6px 0; padding-left: 20px; }
     </div>
   </section>
 
+  <section id="sF">
+    <h2><span class="n">2b</span>Feeds for the cold machine <span class="tag">shielded send, wrap, redeem</span></h2>
+    <p>For the cold page (or the cold scripts): a shielded send needs the <strong>zswap feed</strong>
+      (<span class="mono">cold-zswap.feed.json</span>); a wrap needs the <strong>contract feed</strong> (<span class="mono">cold-contract.feed.json</span>)
+      and the snapshot from step 2a as well; a redeem needs both feeds and no snapshot. Both are public data.
+      Make them just before you go to the cold machine: a spend from the zswap feed must be on chain within about 50 minutes,
+      and any wrap or redeem by anyone makes an older contract feed fail (nothing is lost; make a new one).</p>
+    <div class="actions"><button id="zfeedBtn" class="zfeed" type="button" disabled>Make the zswap feed</button>
+      <button id="cfeedBtn" class="cfeed" type="button" disabled>Make the contract feed</button>
+      <button id="feedCancel" class="secondary" type="button" hidden>Stop</button></div>
+    <p class="qrmeta zfeed" id="txListNote"></p>
+    <pre id="feedLog" class="log" hidden></pre>
+    <div id="feedErr" class="banner err" hidden></div>
+    <ul id="feedChecks" class="checks"></ul>
+    <div class="actions">
+      <button id="zfeedQr" class="zfeed" type="button" disabled>Show the zswap feed as QR</button>
+      <a id="zfeedDl" class="btn secondary zfeed" download="cold-zswap.feed.json" hidden>Download the zswap feed</a>
+      <button id="cfeedQr" class="cfeed" type="button" disabled>Show the contract feed as QR</button>
+      <a id="cfeedDl" class="btn secondary cfeed" download="cold-contract.feed.json" hidden>Download the contract feed</a>
+    </div>
+    <div id="feedQrBox"></div>
+  </section>
+
   <section id="s3" class="locked">
     <h2><span class="n">3</span>Receive the signed transfer</h2>
-    <p>The cold page (step 5) shows <span class="mono">tx.hex</span> as text, a download and QR codes. Bring it here.</p>
+    <p>The cold page (step 6) shows <span class="mono">tx.hex</span> as text, a download and QR codes. Bring it here.</p>
     <div id="txRecv"></div>
     <div id="txErr" class="banner err" hidden></div>
     <div id="txOut" hidden>
