@@ -2,7 +2,8 @@
 
 Status: **design, not built.** Branch `optical`. Written 2026-12-05.
 Done so far: `tools/serial_test.py` (error-rate test), passed on a real FT232R loopback wire
-(9600 and 115200 baud clean at 100 %; 3 Mbaud lost 0.06 %, a host-side overrun).
+(9600 and 115200 baud clean at 100 %; 3 Mbaud lost 0.06 %, a host-side overrun); H1 over light clean up to 57600
+baud with a 1 kΩ load, working speed 38400 (2026-12-10, section 2).
 
 ## 1. Why
 
@@ -61,11 +62,39 @@ Expected speed: the phototransistor's edges (10–20 µs) limit it, about 19200�
   moment before `receive()` was dropped and sent again whole (a link bug, found here, fixed: rule 2). The G0 status
   goal ran over the same wire with the real `hot-watch` on Preprod.
 
+**Measured over light** (H1: one FT232R, its LED into its own receiver; KY-005-style LED board through a 2N2222,
+receiver load 4.7 kΩ ∥ 5.1 kΩ ≈ 2.45 kΩ into a 74HC14):
+- Arch, 2026-12-10, LED close inside a light tube: clean up to 4800 baud, nothing readable at 9600. The phototransistor
+  was **saturated**: too much light, so it switched off too slowly.
+- Same day, LED moved back and the tube removed, 20 s per speed: clean at 4800, 9600 and 19200 (64/64, 107/107,
+  193/193 packets, 100 % of the line rate); at 38400 only garbled lines. **Working speed 9600** (the clean maximum,
+  one step down). The light level matters as much as the resistor: fix the distance and angle, and test again after
+  moving anything.
+- Same day, a 1 kΩ added in parallel (load ≈ 0.71 kΩ): at the old distance nothing at all arrived (too little light
+  to pull the collector below the 74HC14's threshold, which now takes about 5 mA). With the LED moved closer, 20 s
+  per speed: **clean at 9600, 19200, 38400 and 57600** (107/107, 193/193, 365/365, 537/537 packets, 100 % of the
+  line rate). 57600 again in a second sweep, clean; 115200 and 230400 only garbled lines. **Ceiling 57600, working
+  speed 38400** (about 3.8 KB/s). A smaller load gives faster edges and resists saturation, but needs more light.
+- Same day, a single 1 kΩ load, the LED left at the 0.71 kΩ distance, 60 s per speed: clean at 9600 and 19200
+  (279/279, 537/537); 38400 and above only garbled lines. Ceiling 19200, like 2.45 kΩ: most likely the 0.71 kΩ
+  distance gives the 1 kΩ load too much light (saturated: it saturates at about 5 mA instead of 7 mA).
+- Same day, 1 kΩ with the LED moved back a little, 20 s per speed: clean at 9600, 19200 and 38400 (107/107,
+  193/193, 365/365); at 57600, 536 of 537 (1 garbled line, 0.19 %). **Saturation confirmed**: the light level must
+  suit the load, and each pair is tuned by distance and resistor together.
+- Same day, 1 kΩ, the LED backed off a little more: **57600 clean for 60 s** (1571/1571 packets, 100 % of the line
+  rate). **H1 result: one 1 kΩ load, ceiling 57600 (115200 failed with 0.71 kΩ), working speed 38400** (about
+  3.8 KB/s). This run was in the dark (blinds closed, lights off); every earlier run that day had a window open
+  and room lights on, and the 0.71 kΩ load was clean at 57600 in that light. So ambient light made no visible
+  difference on this open path.
+- Same day, the same 1 kΩ setup with the blinds open and room lights on, nothing else changed, 60 s each: 57600 clean
+  (1571/1571) and 38400 clean (1055/1055). **H1 done**: one adapter over light, working speed 38400, room light no
+  effect. Next: H2 (two adapters, both directions).
+
 **Hardware milestones** (each measured with `serial_test.py`):
 
 | | Setup | Command |
 |---|---|---|
-| H1 | One adapter: its LED shines into its own receiver | `loopback /dev/ttyUSB0 --baud 9600`, then higher |
+| H1 | One adapter: its LED shines into its own receiver | `loopback /dev/ttyUSB0 --baud 9600`, then higher. **Done 2026-12-10**: 1 kΩ, clean to 57600, working 38400 |
 | H2 | Two adapters on one machine, both directions (A→B and B→A) | `pair A B`, then `pair B A` |
 | H3 | Across the two machines, each direction | `recv` on one side, `send` on the other, then swap |
 

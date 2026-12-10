@@ -122,12 +122,18 @@ class Stats:
                     print("Speed:     %.0f bytes/s over %.1f s (%d baud carries at most %d bytes/s: %.0f%% of it)"
                           % (rate, secs, baud, baud // 10, 100 * rate / (baud / 10)), file=out)
             bad = self.damaged + self.missing + self.garbage
-            if total == 0:
+            if total == 0 and self.garbage:
+                verdict = ("ONLY GARBLED LINES: the signal reaches RX but no packet could be read. Usually the speed is too high "
+                           "for the light path (slow edges); also check that the signal is not inverted, and the light level.")
+            elif total == 0:
                 verdict = "NOTHING ARRIVED: check the wiring (TX to RX, ground) or the light path, the port and the speed."
             elif bad == 0:
                 verdict = "CLEAN: every packet arrived intact."
             else:
-                verdict = "ERRORS: %.2f%% of packets lost or damaged. Try a lower speed, a shorter or better shielded light path, or another load resistor." % (100 * bad / max(total, 1))
+                # Unreadable lines are not packets (one may hold parts of several), so the share is of what was sent when
+                # that is known; otherwise of the packets that could be counted.
+                lost = 100 * (sent - self.good) / sent if sent else 100 * bad / max(total + self.garbage, 1)
+                verdict = "ERRORS: %.2f%% of packets lost or damaged. Try a lower speed, a shorter or better shielded light path, or another load resistor." % min(lost, 100)
             print("Verdict:   " + verdict, file=out)
             return bad == 0 and total > 0
 
