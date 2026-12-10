@@ -101,13 +101,19 @@ one board each, 1 kΩ loads, each LED crossed to the other's receiver):
   85.1 s (session 98.3 s, about 2.35 KB/s of payload); 0 resends, 0 bad lines. **H2 done.** Next: H3, across the
   two machines.
 
+**H3 over light** (one adapter and board on each machine, nothing between them but the two beams; `serial_test.py`
+copied to the cold machine and checked by SHA-256; `recv` opened read-only on the receiving side):
+- 2026-12-10, hot (Arch) and cold (Tails), 30 s sends: clean both ways at 9600 (151/151), 19200 (279/279), 38400
+  (537/537) and 57600 (796/796), 100 % of the line rate. **H3 done; working speed 38400** (57600 is the highest
+  speed tried, so the true ceiling may be higher). Next: a whole session across the machines (G0 status, then G1).
+
 **Hardware milestones** (each measured with `serial_test.py`):
 
 | | Setup | Command |
 |---|---|---|
 | H1 | One adapter: its LED shines into its own receiver | `loopback /dev/ttyUSB0 --baud 9600`, then higher. **Done 2026-12-10**: 1 kΩ, clean to 57600, working 38400 |
 | H2 | Two adapters on one machine, both directions (A→B and B→A) | `pair A B`, then `pair B A`. **Done 2026-12-10**: clean both ways to 57600; 200 KB session at 38400 in 98 s |
-| H3 | Across the two machines, each direction | `recv` on one side, `send` on the other, then swap |
+| H3 | Across the two machines, each direction | `recv` on one side, `send` on the other, then swap. **Done 2026-12-10**: clean both ways to 57600; working 38400 |
 
 ## 3. What must stay true (the rules)
 
