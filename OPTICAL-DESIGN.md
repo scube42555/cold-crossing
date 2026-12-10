@@ -89,13 +89,24 @@ receiver load 4.7 kΩ ∥ 5.1 kΩ ≈ 2.45 kΩ into a 74HC14):
 - Same day, the same 1 kΩ setup with the blinds open and room lights on, nothing else changed, 60 s each: 57600 clean
   (1571/1571) and 38400 clean (1055/1055). **H1 done**: one adapter over light, working speed 38400, room light no
   effect. Next: H2 (two adapters, both directions).
+- Same day, a second breadboard on the same adapter: plugging it in first gave `usb2-port6: over-current condition`
+  and nothing arrived (cause not recorded; a loose or wrong connection). Rewired: clean at 9600 to 57600, 20 s each.
+
+**H2 over light** (two FT232R clones, both reporting serial A50285BI, so told apart by USB port, `/dev/serial/by-path`;
+one board each, 1 kΩ loads, each LED crossed to the other's receiver):
+- Arch, 2026-12-10: `serial_test.py pair`, 20 s per speed and direction: clean both ways at 9600, 19200, 38400 and
+  57600 (2,404 packets, 0 errors). The first try failed (nothing one way, garbled lines the other): one adapter was
+  not fully seated in its breadboard.
+- `optical_link.py pair` at 38400, ttyUSB0 cold, ttyUSB1 hot: 20 KB hot→cold in 9.8 s (session 23.0 s) and 200 KB in
+  85.1 s (session 98.3 s, about 2.35 KB/s of payload); 0 resends, 0 bad lines. **H2 done.** Next: H3, across the
+  two machines.
 
 **Hardware milestones** (each measured with `serial_test.py`):
 
 | | Setup | Command |
 |---|---|---|
 | H1 | One adapter: its LED shines into its own receiver | `loopback /dev/ttyUSB0 --baud 9600`, then higher. **Done 2026-12-10**: 1 kΩ, clean to 57600, working 38400 |
-| H2 | Two adapters on one machine, both directions (A→B and B→A) | `pair A B`, then `pair B A` |
+| H2 | Two adapters on one machine, both directions (A→B and B→A) | `pair A B`, then `pair B A`. **Done 2026-12-10**: clean both ways to 57600; 200 KB session at 38400 in 98 s |
 | H3 | Across the two machines, each direction | `recv` on one side, `send` on the other, then swap |
 
 ## 3. What must stay true (the rules)
