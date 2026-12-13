@@ -32,6 +32,42 @@ CARDANO_ME = ad.encode("addr_test", bytes([0x60]) + bytes(range(5, 33)), ad.BECH
 CARDANO_OTHER = ad.encode("addr_test", bytes([0x60]) + bytes(range(9, 37)), ad.BECH32)
 
 
+class _ProofServer(__import__("http.server").server.BaseHTTPRequestHandler):
+    """A stand-in proof server for the hot side's early check: GET /version answers 9.0.2."""
+
+    def do_GET(self):  # noqa: N802
+        body = b"9.0.2" if self.path == "/version" else b""
+        self.send_response(200 if body else 404)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+_proof_server = None
+
+
+def setUpModule():
+    global _proof_server
+    import http.server
+    _proof_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ProofServer)
+    threading.Thread(target=_proof_server.serve_forever, daemon=True).start()
+    os.environ["PROOF_SERVER_URL"] = "http://127.0.0.1:%d" % _proof_server.server_address[1]
+
+
+def tearDownModule():
+    _proof_server.shutdown()
+    os.environ.pop("PROOF_SERVER_URL", None)
+
+
+def closed_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def snapshot(address=ADDRESS, network="preprod"):
     coin = {"utxo": {"value": "5000000", "type": "0" * 64, "intentHash": "ab" * 32, "outputNo": 0}}
     return {"networkId": network, "publicKey": {"address": address}, "state": {"availableUtxos": [coin], "pendingUtxos": []}}
@@ -188,6 +224,25 @@ class GoalTest(GoalBase):
         self.assertEqual(slurp(os.path.join(hot_session, "tx.hex")), slurp(os.path.join(cold_session, "tx.hex")))
         self.assertTrue(any("Listed transactions: 1" in s for s in self.hot_said), self.hot_said)
         self.assertFalse(os.path.exists(os.path.join(hot_session, "cold-public.json")), "a shielded spend needs no public key")
+
+    def test_an_unreachable_proof_server_stops_the_goal_before_the_cold_side_builds(self):
+        saved = os.environ["PROOF_SERVER_URL"]
+        os.environ["PROOF_SERVER_URL"] = "http://127.0.0.1:%d" % closed_port()
+        self.addCleanup(os.environ.__setitem__, "PROOF_SERVER_URL", saved)
+        with self.assertRaises(ol.Aborted) as c:
+            self.run_both(lambda: self.cold("SEND").transfer(RECIPIENT, "1000000"))
+        self.assertIn("hot-failed", str(c.exception))
+        # The reason reaches the cold side as the hot side's last event, before the abort.
+        self.assertTrue(any("proof server is not reachable" in s and "could not connect" in s for s in self.cold_said), self.cold_said)
+        # Nothing was built or signed: no snapshot was asked for, no tx.hex exists on either side.
+        for root in (self.hot_dir, self.cold_dir):
+            for dirpath, _, files in os.walk(root):
+                self.assertNotIn("tx.hex", files, dirpath)
+        self.assertFalse(os.path.exists(os.path.join(self.hot_dir, "fake-submitted")))
+
+    def test_a_reachable_proof_server_is_named_with_its_version(self):
+        self.run_both(lambda: self.cold("SEND").transfer(RECIPIENT, "1000000"))
+        self.assertIn("Proof server: reachable (version 9.0.2).", self.hot_said)
 
     def test_without_a_transaction_list_the_hot_side_says_so(self):
         with self.assertRaises(ol.Aborted):

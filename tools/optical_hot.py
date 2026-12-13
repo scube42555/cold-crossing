@@ -484,6 +484,12 @@ class Hot:
             if goal in SPONSORED and not any(os.environ.get(n) for n in SPONSOR_SECRETS):
                 raise Step("SPONSOR_MNEMONIC is not set on the hot machine")
             if goal in SPONSORED:
+                ok, info = check_proof_server()
+                if not ok:
+                    raise Step("the proof server is not reachable on the hot machine (%s); sponsor-submit needs it for the DUST "
+                               "fee. Start it (or set PROOF_SERVER_URL) and start the goal again: nothing was built or "
+                               "signed" % info)
+                self.echo("Proof server: reachable (version %s)." % info)
                 self.sponsor_ahead()
             if goal in BRIDGE_GOALS:
                 receipt = self.bridge_goal(goal, folder)
@@ -523,6 +529,23 @@ def clock_text(now=None):
     now = time.time() if now is None else now
     return "%s.%03dZ local %s" % (time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)), int(now * 1000) % 1000,
                                   time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(now)))
+
+
+def check_proof_server(timeout=5.0):
+    """(True, version) if the proof server answers GET /version, else (False, why). As sponsor-submit's own check
+    (packages/hot/src/proofcheck.ts), but at the start of a session, before the cold side builds and proves: the sponsor
+    proves its DUST spend there only at the very end. The URL is never printed (it can name a LAN host)."""
+    import urllib.error
+    import urllib.request
+    base = (os.environ.get("PROOF_SERVER_URL") or "").strip() or "http://127.0.0.1:6300"
+    try:
+        with urllib.request.urlopen(base.rstrip("/") + "/version", timeout=timeout) as r:
+            version = r.read(64).decode("ascii", "replace").strip()
+        return True, version if re.fullmatch(r"[\w.+-]{1,40}", version) else "(unknown version)"
+    except urllib.error.HTTPError as e:
+        return False, "it answered HTTP %d" % e.code
+    except (OSError, ValueError) as e:
+        return False, "no answer within %d s" % timeout if "timed out" in str(e) else "could not connect"
 
 
 def other_sponsor_syncs(folder, own=None):

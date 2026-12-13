@@ -128,6 +128,21 @@ copied to the cold machine and checked by SHA-256; `recv` opened read-only on th
 - Found here: the receipt carried the id cut to 64 hex (`optical_hot.py` matched exactly 64; Midnight ids are 66).
   Fixed the same day; the stand-in sponsor-submit now prints a 66-hex id.
 
+**G2 over light** (a shielded wNIGHT transfer, proved on Tails, 38400 baud):
+- 2026-12-13, session eb178b1b: 1 wNIGHT from the cold wallet's shielded address to another wallet's. The zswap feed
+  (13 listed transactions, 10 collapsed updates, tree root checked against the tip; 26,120 bytes) hot→cold; the cold
+  side found 40 wNIGHT in 2 coins (token `ad9a26ef…78656707`), **SEND**, proved 1 spend and 1 output in **4 min 48 s**
+  with the ledger's verifier accepting them; `tx.hex` (10,369 bytes, 20,738 hex characters) cold→hot in about 9 s;
+  `sponsor-submit` (fee 0.665 DUST) submitted `0082a697884e0b2e60561d12a949bc7bb2c5e8f925dc67da4588cb8018915ebac0`
+  and added it to `cold-shielded-txs.txt`; the whole 66-hex id reached the cold side. About 6 min 15 s in all.
+  **G2 over light done.**
+- **Ledger 9 proving baseline on this Tails machine** (for ledger 10): `cold-shielded-transfer` peak memory (VmHWM)
+  **265 MB**; the machine has 3,232 MB, of which `free -m` showed 978 MB available and 1,103 MB of swap in use before
+  proving (swap the size of RAM: zram, compressed RAM, if `swapon --show` says `/dev/zram0`; to confirm).
+- The first try stopped at the end, after proving: `PROOF_SERVER_URL` was not set on the hot machine (the proof
+  server runs on a LAN Docker host). `optical_hot.py` now checks the proof server as a sponsored goal opens, before
+  the cold side builds or proves, and stops the session at once with the reason.
+
 **Hardware milestones** (each measured with `serial_test.py`):
 
 | | Setup | Command |
