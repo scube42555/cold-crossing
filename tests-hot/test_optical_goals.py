@@ -140,13 +140,13 @@ class GoalTest(GoalBase):
 
     def test_a_transfer_goes_through_with_send_on_the_cold_side(self):
         receipt = self.run_both(lambda: self.cold("SEND").transfer(RECIPIENT, "1000000"))
-        self.assertEqual(receipt, {"result": "submitted", "tx": "ab" * 32})
+        self.assertEqual(receipt, {"result": "submitted", "tx": "00" + "ab" * 32})
         self.assertTrue(os.path.exists(os.path.join(self.hot_dir, "fake-submitted")))
         hot_session, cold_session = self.sessions(self.hot_dir), self.sessions(self.cold_dir)
         self.assertEqual(slurp(os.path.join(hot_session, "tx.hex")), slurp(os.path.join(cold_session, "tx.hex")))
         self.assertEqual(json.loads(slurp(os.path.join(cold_session, "receipt.json")))["result"], "submitted")
         self.assertTrue(any("answered SUBMIT" in s for s in self.hot_said))
-        self.assertTrue(any(s.startswith("SUBMITTED: transaction " + "ab" * 32) for s in self.cold_said), self.cold_said)
+        self.assertTrue(any(s.startswith("SUBMITTED: transaction 00" + "ab" * 32) for s in self.cold_said), self.cold_said)
         # The hot script got this session's own files, and the secret reached it only through the environment.
         self.assertTrue(any(hot_session in s and "ARGS" in s for s in self.hot_said), self.hot_said)
         self.assertTrue(any("Sponsor secret in the environment: yes" in s for s in self.hot_said))
@@ -685,7 +685,7 @@ class G6BridgeTest(GoalBase):
 
     def test_mint_with_the_operator_phrase_only(self):
         receipt = self.run_bridge(lambda: self.cold("SHARE\nMINT").mint())
-        self.assertEqual(receipt, {"result": "submitted", "tx": "ab" * 32})
+        self.assertEqual(receipt, {"result": "submitted", "tx": "00" + "ab" * 32})
         self.assertEqual(self.logged(), ["bridge-mint operator=yes cold=no cardano=no network=preview"])
         self.assertTrue(os.path.exists("bridge-operator.json"))
         self.assertTrue(self.hot_file("bridge-pending.json"))

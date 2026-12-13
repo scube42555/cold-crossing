@@ -402,7 +402,7 @@ try {
     await type('confirm', 'SUBMIT');
     await click('confirmBtn');
     await until(`!document.getElementById('submitDone').hidden`, 'the result');
-    assert.ok((await text('submitDone')).includes(`Transaction ${'ab'.repeat(32)}`));
+    assert.ok((await text('submitDone')).includes(`Transaction 00${'ab'.repeat(32)}`));
     assert.equal(await banner('submitErr'), '');
     assert.equal(existsSync(inFolder('fake-submitted')), true);
     assert.equal(await locked('s5'), false);

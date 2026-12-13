@@ -64,7 +64,7 @@ PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question (as 
 CARDANO_PROMPT = "Type SUBMIT:"  # the end of cardano-submit's
 CARDANO_SUBMITTED = re.compile(r"Submitted ([0-9a-f]{64})\b")  # cardano-submit's and bridge-payout-submit's
 UNSIGNED, WITNESS = "cardano-unsigned.json", "cardano-witness.json"
-SUBMITTED = re.compile(r"Submitted transaction ([0-9a-f]{64})")
+SUBMITTED = re.compile(r"Submitted transaction ([0-9a-f]{64,66})\b")  # Midnight ids are 66 hex (a 00 prefix)
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 PUBLIC, SNAPSHOT, TX, FEED = "cold-public.json", "cold-unshielded.snapshot.json", "tx.hex", "cold-zswap.feed.json"
 CONTRACT = "cold-contract.feed.json"  # hot-contract-feed's default name; it runs in the session folder to write there
@@ -170,6 +170,12 @@ class Hot:
         if self.sync is None or self.sync.proc.poll() is not None:
             if self.sync is not None:
                 self.sync.wait()
+                self.sync = None
+            if other_sponsor_syncs(self.dir):
+                self.echo("Another sponsor-sync is running (the daily timer, or one started by hand): not starting a second one; "
+                          "sponsor-submit waits for it.")
+                self.link.event("sponsor", "syncing in another process on the hot machine")
+                return
             self.echo("Starting sponsor-sync in the background (the sponsor catches up while the cold side works)...")
             self.sync = self.run([self.script("sponsor-sync")], code=None, prefix="  sync | ")
             self.sync_started = time.strftime("%H:%M")
@@ -190,7 +196,15 @@ class Hot:
         self.echo("sponsor-sync has not said yet where it resumes from; going on.")
 
     def sponsor_done(self):
-        """Before sponsor-submit: let the background sync finish, so the two never share the state file."""
+        """Before sponsor-submit: let the background sync finish, so the two never share the state file; and any
+        sponsor-sync this helper did not start (the daily timer's)."""
+        others = other_sponsor_syncs(self.dir, own=self.sync.proc.pid if self.sync is not None else None)
+        if others:
+            self.echo("Waiting for another sponsor-sync to finish (the daily timer, or one started by hand)...")
+            self.link.event("step", "waiting for the sponsor's sync to finish")
+            while other_sponsor_syncs(self.dir, own=self.sync.proc.pid if self.sync is not None else None):
+                time.sleep(2)
+            self.echo("The other sponsor-sync has finished.")
         if self.sync is None:
             return
         if self.sync.proc.poll() is None:
@@ -509,6 +523,27 @@ def clock_text(now=None):
     now = time.time() if now is None else now
     return "%s.%03dZ local %s" % (time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)), int(now * 1000) % 1000,
                                   time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(now)))
+
+
+def other_sponsor_syncs(folder, own=None):
+    """Pids of sponsor-sync processes this helper did not start (the daily timer's, or one started by hand) running in
+    `folder`, where the sponsor's saved state is. Two writers of that state would clobber it, so the session waits for
+    them instead of starting its own."""
+    found = []
+    folder = os.path.realpath(folder)
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == own:
+            continue
+        try:
+            with open("/proc/%s/cmdline" % d, "rb") as f:
+                args = f.read().split(b"\0")
+            if os.path.realpath(os.readlink("/proc/%s/cwd" % d)) != folder:
+                continue
+        except OSError:
+            continue
+        if any(a.endswith(b"/sponsor-sync.js") or a == b"sponsor-sync.js" for a in args):
+            found.append(int(d))
+    return found
 
 
 def last_line(text):

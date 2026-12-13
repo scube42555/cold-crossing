@@ -29,6 +29,6 @@ if (dryRun) {
   console.log('Dry run complete: balanced and finalized, not submitted. The sponsor\'s DUST was released.');
 } else {
   writeFileSync('fake-submitted', '');
-  console.log(`Submitted transaction ${'ab'.repeat(32)}`);
+  console.log(`Submitted transaction 00${'ab'.repeat(32)}`);  // a Midnight id: 66 hex
 }
 process.exit(0);

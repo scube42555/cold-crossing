@@ -338,7 +338,7 @@ class ServerTest(ServerBase):
         job = self.wait_job(lambda j: not j["running"], "sponsor-submit to end")
         self.assertEqual(job["rc"], 0)
         self.assertEqual(job["answered"], "SUBMIT")
-        self.assertIn("Submitted transaction " + "ab" * 32, job["log"])
+        self.assertIn("Submitted transaction 00" + "ab" * 32, job["log"])
 
     def test_cancel_at_the_question_answers_no(self):
         self.put_files()
