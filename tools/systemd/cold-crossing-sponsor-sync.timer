@@ -1,0 +1,12 @@
+# Daily sponsor catch-up (tools/systemd/README.md).
+[Unit]
+Description=cold-crossing: daily sponsor-sync (Preprod)
+
+[Timer]
+OnCalendar=*-*-* 04:00
+# Missed while the laptop was off or asleep: run soon after it is back, but not in the first minutes.
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

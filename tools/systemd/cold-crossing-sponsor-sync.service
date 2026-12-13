@@ -1,0 +1,18 @@
+# Daily sponsor catch-up (tools/systemd/README.md). User unit: install into ~/.config/systemd/user/.
+[Unit]
+Description=cold-crossing: daily sponsor-sync (Preprod)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Edit this path if the repository lives elsewhere.
+ExecStart=%h/cardano/midnight/dev/cold-crossing/tools/sponsor-sync-daily.sh
+# Low priority: the sync is background work.
+Nice=10
+IOSchedulingClass=idle
+# A long gap (weeks) can take hours; a day's worth takes minutes.
+TimeoutStartSec=6h
+# Nothing of this service may be written to disk beyond the journal (it holds no secret: sponsor-sync redacts).
+PrivateTmp=yes
+NoNewPrivileges=yes
