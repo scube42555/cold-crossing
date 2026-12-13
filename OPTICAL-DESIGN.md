@@ -107,6 +107,16 @@ copied to the cold machine and checked by SHA-256; `recv` opened read-only on th
   (537/537) and 57600 (796/796), 100 % of the line rate. **H3 done; working speed 38400** (57600 is the highest
   speed tried, so the true ceiling may be higher). Next: a whole session across the machines (G0 status, then G1).
 
+**G0 over light** (the status goal across the two machines, 38400 baud; `optical_cold.py status` on Tails,
+`optical_hot.py` on Arch):
+- 2026-12-13, session cfbbb58f: the cold side's wallet panel (`COLD_MNEMONIC` set) showed both addresses and checked
+  `cold-public.json` against the phrase (it had been copied over by USB stick and checked by SHA-256); clocks within
+  2 s; `cold-public.json` cold→hot, `hot-watch` on Preprod (resumed from a saved state), the snapshot hot→cold
+  (3 coins, NIGHT 14896, the same totals on both screens). **G0 over light done.**
+- The first try stopped on the cold side with "no answer from the hot side", and `serial_test.py` cold→hot received
+  nothing: **the LEDs were not aligned** after the boards were moved for the session. When one direction goes
+  silent, check the aim first, then run `serial_test.py` in that direction.
+
 **Hardware milestones** (each measured with `serial_test.py`):
 
 | | Setup | Command |
@@ -411,6 +421,6 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L1 | `optical_link.py`: link layer and sessions, tested over pseudo-terminals | built: recovers 200 KB with 10 % lost / 5 % damaged / 5 % repeated, and 100 KB at 40 % lost / 10 % damaged; H2 (`optical_link.py pair`) waits for parts |
 | L2 | File transfer by command, both directions: `optical_file.py` `get` / `put` on the cold side, `serve` / `take` on the hot side | built: content checked (hex, JSON object, feed kind), output named on the command line only, written whole, never over a file without `--force`; tested over pseudo-terminals; waits for parts |
 | L3 | Consent in the cold scripts | **folded into L4** (2026-12-06): every cold script already asks for its word before signing; nothing to add |
-| L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts; G0 run by wire (2026-12-06). G4 (time and wallet checks) built 2026-12-07, tested over pseudo-terminals with stand-ins; the wallet panel also run offline with the real scripts and a throwaway key (11.7 s on the hot laptop). G5 (address book, recipient from the hot side) built 2026-12-07, tested over pseudo-terminals with stand-ins; the sealing tested in Node, and `derive` checked offline against `cold-export-public` and `cold-shielded-transfer --address` with a throwaway phrase. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
+| L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts; G0 run by wire (2026-12-06) and over light, Arch to Tails at 38400 (2026-12-13). G4 (time and wallet checks) built 2026-12-07, tested over pseudo-terminals with stand-ins; the wallet panel also run offline with the real scripts and a throwaway key (11.7 s on the hot laptop). G5 (address book, recipient from the hot side) built 2026-12-07, tested over pseudo-terminals with stand-ins; the sealing tested in Node, and `derive` checked offline against `cold-export-public` and `cold-shielded-transfer --address` with a throwaway phrase. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed |
 | L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light. `bridge` merged, `ada` and the bridge goals (lock, mint, burn, payout, mark-paid) built 2026-12-07, tested over pseudo-terminals with stand-ins; `cardano-sign --address`, `--expect-*` and `--expect-lock` with a real `bridge-seal` checked offline with throwaway keys; a recipient phrase's Cardano address (`address-add`) built and checked offline the same day |
 | L6 | Bundle: the lean `--optical` bundle; a reproducible build and its manifest; then updates over the link with staging and INSTALL | the manifest hash of a CI build matches a local build of the same commit |
