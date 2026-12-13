@@ -409,9 +409,21 @@ does for the hot page); then H2 wiring on one machine before any run across the 
    `optical_hot.py --confirm-submit` asks on the hot machine. **Consent words:** decided the same day: the
    scripts keep their own (SEND, MINT, BURN, PAY, MARK, SIGN), not one SIGN everywhere.
 2. **Speed:** the baud for each pair, from `serial_test.py` (suggested: the clean maximum, one step down).
+   **Measured 2026-12-10:** 38400 for the Arch/Tails pair (clean to 57600 both ways, H3; section 2).
 3. **Quiet timeout:** 2 minutes without any line from the other side (keepalives every 20 s) ends a session.
    A long step does not end it; a cut light path does.
 4. **Caps:** confirm the starting caps in section 5 against real file sizes.
+5. **The cold and hot pages:** **decided 2026-12-13: frozen.** The pages were for stepping through a goal and moving
+   files by QR; the light link does both (`optical_cold.py`, `optical_hot.py`). `dist/cold-page.html`,
+   `dist/hot-page.html`, `tools/hot_server.py`, the receiver page and the prover lab stay as they are, on ledger 9,
+   with their tests, and get no new features. They are **not ported to ledger 10**: at that hard fork they stop working
+   and are removed then. Ledger 10 work on the cold side covers the scripts and their Node proving only (measure time
+   and memory in Node on Tails, not in Tor Browser), and the lean `--optical` bundle (L6) leaves the pages out.
+   If ledger 10 needs more memory, run the bundle and the prover keys from the USB stick instead of copying them into
+   the home folder: Tails keeps the home folder in RAM, so that frees their size (hundreds of MB for the full bundle).
+   It does not lower the prover's own peak memory, and never add swap on the stick: proving memory holds secret keys.
+   Fallback when the light hardware is not at hand: the command-line QR path (`qr-send`, `tools/qr_scan.py`) or a
+   USB stick by hand.
 
 ## 9. Phases
 
