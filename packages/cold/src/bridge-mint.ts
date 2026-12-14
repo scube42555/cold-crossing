@@ -116,6 +116,7 @@ console.log(`Mint:      ${amount} units (${Number(amount) / 1e6} tUSDM) as a shi
 console.log(`To:        ${destAddress}`);
 console.log('           (the address sealed in the lock: check it is the one the lock was meant for)');
 console.log(`Expires:   ${localStamp(ttl)}  (TTL ${ttlMinutes} minutes)`);
+console.log('Proving:   here, in WebAssembly: about 4 minutes (3 min 43 s on Tails, 2026-12-14)');
 console.log("Fee:       paid by the hot machine's sponsor wallet");
 if (ageMinutes > 30) console.warn('WARNING:   the contract feed is over 30 minutes old. Any mint or burn since then makes this call fail (nothing is lost; make a new feed).');
 const rl = createInterface({ input: process.stdin, output: process.stdout });

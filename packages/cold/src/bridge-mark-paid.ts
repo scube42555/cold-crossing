@@ -82,6 +82,7 @@ const ttl = new Date(now.getTime() + 60 * 60_000);
 console.log(`Contract:  bridge ${index}, ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago)`);
 console.log(`Burn:      ${burn.id}  (${burn.amount} units), paid on Cardano preprod in ${paidOnCardano.get(burn.id)}`);
 console.log(`Expires:   ${localStamp(ttl)}`);
+console.log('Proving:   here, in WebAssembly: about 1 minute (58 s on Tails, 2026-12-14)');
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 const answer = await rl.question('Type MARK to build and prove markPaid for this burn: ');
 rl.close();

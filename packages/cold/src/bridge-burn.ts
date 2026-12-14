@@ -132,7 +132,7 @@ console.log(`Holds:     ${have?.total ?? 0n} units of the bridged token in ${hav
 console.log(`Burn:      ${amount} units (${sizeText} tUSDM); spends ${plan.inputs.length} coin(s) (${plan.inputs.map((c) => c.value).join(' + ')}), change ${plan.change} back to this wallet`);
 console.log(`Pay to:    ${cardanoAddress}  on Cardano preprod (sealed to the operator: only the operator reads it)`);
 console.log(`Expires:   ${localStamp(ttl)}  (the zswap feed's root is valid until ${localStamp(feedDeadline(zfeed))})`);
-console.log('Proving:   here, in WebAssembly: about 10 minutes on a fast laptop (as a wnight redeem)');
+console.log('Proving:   here, in WebAssembly: about 10 minutes on a fast laptop, 12 to 13 on Tails (12 min 39 s, 2026-12-14)');
 console.log("Fee:       paid by the hot machine's sponsor wallet; the operator pays the Cardano side");
 if (ageMinutes > 30) console.warn('WARNING:   the contract feed is over 30 minutes old. Any mint or burn since then makes this call fail (nothing is lost; make a new feed).');
 const rl = createInterface({ input: process.stdin, output: process.stdout });
