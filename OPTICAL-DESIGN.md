@@ -143,6 +143,17 @@ copied to the cold machine and checked by SHA-256; `recv` opened read-only on th
   server runs on a LAN Docker host). `optical_hot.py` now checks the proof server as a sponsored goal opens, before
   the cold side builds or proves, and stops the session at once with the reason.
 
+**G6 ADA over light** (a Cardano Preprod transfer, signed on Tails, 38400 baud):
+- 2026-12-14 (UTC), session efbb3880, from a cold bundle rebuilt from commit 784a59d (the stick's bundle of
+  2026-12-01 had no `cardano-sign` and no Cardano library). The cold Cardano wallet's address from its phrase,
+  `cold-cardano.json` saved on **SHARE**; the payment asked for (1 ADA) cold→hot; `cardano-build` through Demeter, the
+  unsigned transfer (841 bytes) hot→cold; `cardano-sign` checked it was exactly that payment, showed spends, change
+  and fee (0.168581 ADA), **SIGN**; the signature only (379 bytes) cold→hot; `cardano-submit` (signature verifies and
+  covers every input; its SUBMIT answered by SIGN) submitted
+  `beaf1c4f9422449071e3933c00696dbe80ef420b6fd3bee4241a2d959e2b104c`, on chain in block 5526263 (checked again
+  through Demeter: valid, fee 168581 lovelace). About 1 minute in all. **G6 ADA over light done**: half of L5's "done
+  when"; the other half is a bridge lock-to-mint round trip.
+
 **Hardware milestones** (each measured with `serial_test.py`):
 
 | | Setup | Command |

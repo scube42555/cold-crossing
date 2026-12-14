@@ -603,7 +603,7 @@ def main(argv=None):
             raise SystemExit("--recipient: %s" % e)
     hot = Hot(link, a.dir, a.node, a.dist, a.confirm_submit, recipient=a.recipient, bridge=a.bridge)
     print("Hot side on %s at %d baud, network %s, goals: %s. SUBMIT: %s. Waiting for the cold machine (Ctrl-C stops)."
-          % (a.port, a.baud, hot.network, ", ".join(sorted(BASE_GOALS if a.bridge else BASE_GOALS - BRIDGE_GOALS)), "asked here" if a.confirm_submit else "answered by the cold side's SEND"))
+          % (a.port, a.baud, hot.network, ", ".join(sorted(BASE_GOALS if a.bridge else BASE_GOALS - BRIDGE_GOALS)), "asked here" if a.confirm_submit else "answered by the cold side's own word (SEND, SIGN, MINT, BURN, PAY or MARK)"))
     try:
         while True:
             goal = link.wait_hello()
