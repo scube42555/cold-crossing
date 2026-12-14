@@ -305,7 +305,7 @@ class Hot:
         self.echo("Proposing to the cold side: %s" % addr.text)
         self.link.send("recipient", json.dumps({"kind": kind, "address": addr.text}).encode())
 
-    def submit(self, folder):
+    def submit(self, folder, word="SEND"):
         self.echo("Waiting for the cold side to build and sign (it asks for SEND there)...")
         self.clock()  # again, just before the cold side builds: what it checks expiries against
         self.link.event("step", "waiting for tx.hex")
@@ -318,7 +318,7 @@ class Hot:
         self.link.event("step", "sponsor-submit: sync, checks, fee, submit")
         r = self.run([self.script("sponsor-submit"), tx],
                      {"SNAPSHOT_FILE": os.path.join(folder, SNAPSHOT), "COLD_PUBLIC_FILE": os.path.join(folder, PUBLIC)})
-        answered = self.answer_submit(r, PROMPT, "SEND")
+        answered = self.answer_submit(r, PROMPT, word)
         rc = r.wait()
         m = SUBMITTED.search(r.output())
         if rc == 0 and m:
@@ -462,7 +462,7 @@ class Hot:
             payout = os.path.join(folder, PAYOUT)
             return self.signed_submit(folder, [self.script("bridge-payout-submit"), payout, "--config", os.path.join(self.dir, BRIDGE_CONFIG)],
                                       "signed payout", "bpayout", PAYOUT, hot_share=True)
-        return self.submit(folder)
+        return self.submit(folder, {"mint": "MINT", "burn": "BURN", "mark-paid": "MARK"}.get(goal, "SEND"))
 
     def session(self, goal):
         asked = goal.endswith(ASK)

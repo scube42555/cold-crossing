@@ -154,6 +154,27 @@ copied to the cold machine and checked by SHA-256; `recv` opened read-only on th
   through Demeter: valid, fee 168581 lovelace). About 1 minute in all. **G6 ADA over light done**: half of L5's "done
   when"; the other half is a bridge lock-to-mint round trip.
 
+**Bridge lock → mint over light** (bridge 0: Cardano Preprod → Midnight Preview, 38400 baud):
+- 2026-12-14 (UTC). Hot side `optical_hot.py --bridge` in a bridge folder of its own (`bridge-work/`: `bridge-config.json`,
+  the Preview sponsor's saved state, the Preview transaction list, copied from the repo folder where the 2026-12-05
+  bridge tests ran); cold side in `bridge-work/` inside a clean unpack of the rebuilt bundle.
+- **Lock**, session ee6ffdfb: the Preview wallet panel (its own `cold-public.json`, SHARE), the destination (the cold
+  wallet's Preview shielded address) sealed on Tails by `bridge-seal`; `bridge-lock --sealed` through Demeter;
+  `cardano-sign --expect-lock` (1 tUSDM to the 2-of-2 address, label 8545, change back), **SIGN**; the signature over
+  light; `cardano-submit`: `d9f55ee7748e1c566c111d46e5b9e46453f5a7d8a05ab73151f19bc22dea7ec3`, block 5526498 (checked
+  through Demeter: valid, fee 0.186753 ADA). About 1 minute.
+- **Mint**, session e7924102, 9 minutes later: proof server checked; background sponsor-sync (Preview) resumed and
+  done in 6 s; `bridge-scan` (2 locks; the cold side skipped the one minted on 2026-12-05) and the bridge contract feed
+  (22 KB) hot→cold; `bridge-mint` with the operator phrase showed the lock and the destination opened from the seal,
+  **MINT**, proved in **3 min 43 s**; `tx.hex` (24 KB of hex) cold→hot in about 10 s; `sponsor-submit` (fee 0.873
+  DUST) submitted `004d62ffd1f49544e262997d4ea6f143ba849b3efe5eafb06737c847cd6a736366`: block 532084 on Preview,
+  status SUCCESS (checked on the Preview indexer). About 5 minutes. **L5's "done when" met** (with G6 ADA).
+- Found on the way: (1) the hot side was first started with the Preprod sponsor's phrase, which has no Preview state
+  (a sync from scratch): the Preview sponsor is another wallet; (2) `bridge-seal` failed with "Uint8Array expected":
+  the new bundle had been unpacked over the old one, which left a stale `@noble/curves/node_modules/@noble/hashes`
+  behind. **Unpack a bundle into an empty folder**, never over an old one; (3) the hot side's log said "the cold side's
+  SEND is the consent" for a mint: it now names the goal's own word (MINT, BURN, MARK).
+
 **Hardware milestones** (each measured with `serial_test.py`):
 
 | | Setup | Command |
@@ -471,5 +492,5 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L2 | File transfer by command, both directions: `optical_file.py` `get` / `put` on the cold side, `serve` / `take` on the hot side | built: content checked (hex, JSON object, feed kind), output named on the command line only, written whole, never over a file without `--force`; tested over pseudo-terminals; waits for parts |
 | L3 | Consent in the cold scripts | **folded into L4** (2026-12-06): every cold script already asks for its word before signing; nothing to add |
 | L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts; G0 run by wire (2026-12-06) and over light, Arch to Tails at 38400 (2026-12-13). G4 (time and wallet checks) built 2026-12-07, tested over pseudo-terminals with stand-ins; the wallet panel also run offline with the real scripts and a throwaway key (11.7 s on the hot laptop). G5 (address book, recipient from the hot side) built 2026-12-07, tested over pseudo-terminals with stand-ins; the sealing tested in Node, and `derive` checked offline against `cold-export-public` and `cold-shielded-transfer --address` with a throwaway phrase. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed. **Done 2026-12-13** over light (G1, section 2) |
-| L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light. `bridge` merged, `ada` and the bridge goals (lock, mint, burn, payout, mark-paid) built 2026-12-07, tested over pseudo-terminals with stand-ins; `cardano-sign --address`, `--expect-*` and `--expect-lock` with a real `bridge-seal` checked offline with throwaway keys; a recipient phrase's Cardano address (`address-add`) built and checked offline the same day |
+| L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light. **Done 2026-12-14** (both, Tails to Arch; section 2). `bridge` merged, `ada` and the bridge goals (lock, mint, burn, payout, mark-paid) built 2026-12-07, tested over pseudo-terminals with stand-ins; `cardano-sign --address`, `--expect-*` and `--expect-lock` with a real `bridge-seal` checked offline with throwaway keys; a recipient phrase's Cardano address (`address-add`) built and checked offline the same day |
 | L6 | Bundle: the lean `--optical` bundle; a reproducible build and its manifest; then updates over the link with staging and INSTALL | the manifest hash of a CI build matches a local build of the same commit |
