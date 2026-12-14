@@ -209,6 +209,44 @@ copied to the cold machine and checked by SHA-256; `recv` opened read-only on th
   behind. **Unpack a bundle into an empty folder**, never over an old one; (3) the hot side's log said "the cold side's
   SEND is the consent" for a mint: it now names the goal's own word (MINT, BURN, MARK).
 
+**Bridge burn over light** (the way back, step 1 of 3: Midnight Preview, 38400 baud):
+- 2026-12-14, session ca61766c, from `bridge-work/` on both sides. The Preview zswap feed (3 listed transactions:
+  the 2026-12-05 mint and burn and the 2026-12-14 mint; root checked; 6,073 bytes) and the bridge contract's feed
+  hot→cold; `bridge-burn` found 1,000,000 units of the bridged token in 1 coin (the 12-14 mint), showed 1 tUSDM burned,
+  no change, paid out to the cold Cardano wallet `addr_test1qqyzn87k…` (sealed to the operator), **BURN**, proved in
+  **12 min 39 s**; `tx.hex` (26,858 bytes) cold→hot in about 23 s; `sponsor-submit` showed the bridge burn, fee 1.206
+  DUST, submitted `00a65ede2c80227d5f2eaf5388394a45c803c15216cd2a1e9e868218ae97e3c7da`: block 544481, status SUCCESS
+  (Preview indexer), and listed it as "bridge burn". About 14 min in all.
+- **Proving memory:** `bridge-burn` peak resident **1,590 MB** and up to **367 MB** swapped (zram): about 1.95 GB, the
+  most of any goal so far (the redeem: about 1.75 GB); 1,421 MB available before.
+- Found on the way: (1) **`sponsor-submit` did not list a bridge mint** in `cold-shielded-txs.txt` (only spends and
+  wnight deposits), so the 12-14 mint was missing from the burn's feed; it was added by hand (as the 12-05 one had
+  been), and `sponsor-submit` now lists a mint with a shielded output as "bridge mint" and labels burns "bridge burn"
+  (before: "cold wnight redeem"); (2) the hot side's "it asks for SEND there" line now names the goal's word (BURN).
+
+**Bridge payout over light** (step 2 of 3: Cardano Preprod, 38400 baud):
+- 2026-12-14, session f267f6e1, 14 minutes after the burn. Hot side with the Preview sponsor, `BRIDGE_HOT_MNEMONIC`
+  and Demeter; cold side with the operator phrase only. `bridge-payout-prep` (the lock address's one coin, the fee
+  wallet's 2 coins, 1 payout so far) and the contract feed hot→cold; `bridge-payout` read 1 burn waiting (id
+  `14edb9dc…`; the 12-05 one already paid), opened its sealed destination, showed 1 tUSDM with 1.18 ADA to the cold
+  Cardano wallet `addr_test1qqyzn87k…` and the fee (0.195 ADA) from the fee wallet, **PAY**, signed with the cold
+  share; `bridge-payout.json` cold→hot; `bridge-payout-submit` added the hot share, checked both signatures, submitted
+  `2b50cabd50d7be86773fb5d04bb16c1567c3abdca647e50fb3778986acbda51d`: block 5529888 (checked through Demeter: valid,
+  fee 0.195069 ADA). About 1 minute, no proof. The lock address now holds nothing: 0 lock coins = 0 units outstanding
+  + 0 pending mints + 0 pending payouts (the burn is paid, marked or not).
+
+**Bridge mark-paid over light** (step 3 of 3: Midnight Preview, 38400 baud):
+- 2026-12-14, session abd05914, 3 minutes after the payout, same terminals. `bridge-payout-prep` (2 payouts so far, the
+  lock address empty) and the contract feed hot→cold; `bridge-mark-paid` matched burn `14edb9dc…` to payout
+  `2b50cabd…` by opening the payouts' sealed burn ids, **MARK**, proved in **58 s**; `tx.hex` (6,065 bytes) cold→hot in
+  about 5 s; `sponsor-submit` (fee 0.511 DUST) submitted
+  `0054ab939fff25c2dd299e5f616144f7911eb29b387b3f9bb3dea1a166672c40ab`: block 544678, status SUCCESS (Preview
+  indexer). About 2 minutes. The contract: 2 mints, 2 burns, both paid and marked, 0 units out.
+- **The full bridge cycle over light is done:** lock → mint (2026-12-13/14) → burn → payout → mark-paid (2026-12-14),
+  every signature and proof made on Tails, every file across the light link, only the five words typed (SIGN, MINT,
+  BURN, PAY, MARK). The bridge scripts now say how long they prove (`Proving:` line: mint about 4 min, burn 12–13 on
+  Tails, mark about 1).
+
 **Hardware milestones** (each measured with `serial_test.py`):
 
 | | Setup | Command |
