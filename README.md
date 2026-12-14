@@ -468,6 +468,7 @@ Rebuild and re-hash the bundle whenever the code changes.
 ```bash
 cd ~
 sha256sum cold-bundle.tar.gz            # must match the number on your paper
+test -e cold-bundle && mv cold-bundle cold-bundle.old   # never unpack over an older bundle (below)
 tar -xzf cold-bundle.tar.gz && cd cold-bundle
 tar -xzf node-v22.23.4-linux-x64.tar.gz
 export PATH="$PWD/node-v22.23.4-linux-x64/bin:$PATH"
@@ -481,6 +482,13 @@ PYTHONPATH=pylibs python3 -c "import cv2, numpy; print(cv2.__version__)"
 # for wnight: every file must say OK
 (cd wnight && sha256sum -c SHA256SUMS)
 ```
+
+**Unpack into an empty place, never over an older bundle.** `tar` replaces the files the new bundle has but leaves every
+file the old one had and the new one does not, and Node may load those: on 2026-12-13 a stale
+`node_modules/@noble/curves/node_modules/@noble/hashes` from the 2026-12-01 bundle made `bridge-seal` fail with
+"Uint8Array expected", although every script in `dist/` matched the new build. Move the old folder aside (above), bring
+your wallet files over (`cold-public.json`, `cold-cardano.json`, `address-book.enc`, and a bridge folder's
+`bridge-config.json`, `bridge-operator.json` and its own `cold-public.json`), and delete the old folder once the new one works.
 
 Run everything from your home folder. On Tails it is in RAM, so you copy the bundle again after each reboot unless you use
 Persistent Storage. The `ledger loads` line is the check that matters for an older CPU: if it fails, keep the exact error.
