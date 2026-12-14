@@ -40,6 +40,7 @@ import codecs
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -521,6 +522,17 @@ class Hot:
         except ol.LinkError as e:
             self.echo("Session %s ended: %s" % (sid, e))
             self.link.end()
+        finally:
+            self.echo("")
+            self.echo(divider())
+            self.echo("")
+
+
+def divider(columns=None):
+    """The line between two sessions in the hot side's log: asterisks from the left margin to the middle."""
+    if columns is None:
+        columns = shutil.get_terminal_size((80, 24)).columns
+    return "*" * max(20, columns // 2)
 
 
 def clock_text(now=None):

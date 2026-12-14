@@ -173,6 +173,9 @@ class GoalTest(GoalBase):
         self.assertEqual(json.loads(slurp(os.path.join(folder, oc.SNAPSHOT))), snapshot())
         self.assertIn("  NIGHT 5.000000  ", self.cold_said)
         self.assertTrue(any("Session" in s and "done" in s for s in self.hot_said), self.hot_said)
+        # A line of asterisks closes the session in the hot log, after its last line.
+        done = max(i for i, s in enumerate(self.hot_said) if "Session" in s and "done" in s)
+        self.assertTrue(any(set(s) == {"*"} and len(s) >= 20 for s in self.hot_said[done:]), self.hot_said[done:])
 
     def test_a_transfer_goes_through_with_send_on_the_cold_side(self):
         receipt = self.run_both(lambda: self.cold("SEND").transfer(RECIPIENT, "1000000"))
@@ -234,6 +237,7 @@ class GoalTest(GoalBase):
         self.assertIn("hot-failed", str(c.exception))
         # The reason reaches the cold side as the hot side's last event, before the abort.
         self.assertTrue(any("proof server is not reachable" in s and "could not connect" in s for s in self.cold_said), self.cold_said)
+        self.assertTrue(any(set(s) == {"*"} for s in self.hot_said), "a stopped session is closed by the divider too")
         # Nothing was built or signed: no snapshot was asked for, no tx.hex exists on either side.
         for root in (self.hot_dir, self.cold_dir):
             for dirpath, _, files in os.walk(root):
