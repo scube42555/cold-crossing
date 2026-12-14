@@ -747,6 +747,7 @@ class G6BridgeTest(GoalBase):
         self.assertEqual(receipt, {"result": "submitted", "tx": "00" + "ab" * 32})
         self.assertEqual(self.logged(), ["bridge-mint operator=yes cold=no cardano=no network=preview"])
         self.assertTrue(any("cold side's MINT is the consent" in s for s in self.hot_said), self.hot_said)
+        self.assertTrue(any("it asks for MINT there" in s for s in self.hot_said), self.hot_said)
         self.assertTrue(os.path.exists("bridge-operator.json"))
         self.assertTrue(self.hot_file("bridge-pending.json"))
         self.assertTrue(any('ARGS ["%s"]' % ("f6" * 32) in s for s in self.hot_said), "the feed is the bridge contract's")

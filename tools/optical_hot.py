@@ -307,7 +307,7 @@ class Hot:
         self.link.send("recipient", json.dumps({"kind": kind, "address": addr.text}).encode())
 
     def submit(self, folder, word="SEND"):
-        self.echo("Waiting for the cold side to build and sign (it asks for SEND there)...")
+        self.echo("Waiting for the cold side to build and sign (it asks for %s there)..." % word)
         self.clock()  # again, just before the cold side builds: what it checks expiries against
         self.link.event("step", "waiting for tx.hex")
         _, data = self.link.receive({"tx"})

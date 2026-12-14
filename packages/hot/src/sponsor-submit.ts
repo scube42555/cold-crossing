@@ -357,13 +357,17 @@ if (dryRun) {
 } else {
   const txId = await submitWithRetry(wallet, finalized);
   console.log(`Submitted transaction ${txId}`);
-  // A cold shielded spend leaves change for the cold wallet, and a cold wnight deposit mints its new wNIGHT: either way the
-  // next zswap feed must include this transaction.
-  const deposit = calls.some((c) => c.entryPoint === 'deposit') && shielded.outputs > 0;
-  if (shielded.spends > 0 || deposit) {
-    const what = deposit ? 'cold wnight deposit' : calls.length > 0 ? 'cold wnight redeem' : 'cold shielded spend';
+  // A cold shielded spend leaves change for the cold wallet; a wnight deposit mints its new wNIGHT; a bridge mint creates the
+  // bridged coin for the destination (in the bridge's folder, the cold wallet's): the next zswap feed must include each.
+  // (A bridge mint was not listed before 2026-12-14: the 2026-12-05 one was added by hand.)
+  const entry = (e: string): boolean => calls.some((c) => c.entryPoint === e);
+  const deposit = entry('deposit') && shielded.outputs > 0;
+  const bridgeMint = entry('mint') && shielded.outputs > 0;
+  if (shielded.spends > 0 || deposit || bridgeMint) {
+    const what = deposit ? 'cold wnight deposit' : bridgeMint ? `bridge mint (Midnight ${NETWORK})` : entry('burn') ? 'bridge burn'
+      : entry('redeem') ? 'cold wnight redeem' : calls.length > 0 ? 'cold contract call' : 'cold shielded spend';
     appendFileSync(coldTxList, `# ${new Date().toISOString()} ${what} (sponsor-submit)\n${txId}\n`, { mode: 0o600 });
-    console.log(`Added it to ${coldTxList}: hot-zswap-feed includes it next time, so the cold wallet sees its ${deposit ? 'new wNIGHT' : 'change'}.`);
+    console.log(`Added it to ${coldTxList}: hot-zswap-feed includes it next time, so the cold wallet sees its ${deposit ? 'new wNIGHT' : bridgeMint ? 'minted coin (if it is the destination)' : 'change'}.`);
   }
 }
 
