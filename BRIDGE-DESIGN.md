@@ -203,6 +203,34 @@ Limits:
   needs many transfers of the same size.
 - **The shielded part is the gain.** Between mint and burn, holdings and transfers are shielded, as with wNIGHT.
 
+**One asset, one size (the owner's direction, 2026-12-14; the size itself not chosen yet).** The full-cycle bridge
+carries a single token at a single size S. Until S is chosen the bridge keeps 1, 10 and 100. With one size every
+unit is like every other, so the bridge is a pool of identical units: a lock puts one in from a public Cardano
+address A, a payout takes one out to a public address B.
+
+- **What is left to link is A with B,** by totals and timing. Amount is gone as a fingerprint, and so is transaction
+  size (every mint, burn and payout has the same shape). Which lock coin a payout spends reveals nothing either:
+  any unit pays any burn.
+- **Totals stay public.** Everyone sees "A locked N units" and, with one payout address, "B received N units".
+  Shielding cuts the path, not the sums: with one A and one B, the totals match unless the pool holds others' units
+  and the exit is long and irregular, or the exit total differs (some units kept and spent shielded).
+- **Where units wait, and who controls it:** pending mint (operator, about 10 Cardano confirmations; helps little, a
+  mint reveals nothing the lock did not); **outstanding, shielded (the holder: the main lever**, the gap between A
+  and B that lets other locks be the source); pending payout (operator; some blur after the burn, whose time is
+  public). The operator's rounds run on its own schedule in random order (G7 `settle` in `OPTICAL-DESIGN.md`).
+- **One unit per action, time varied, amount never.** Several units: lock as convenient (A and its total are public
+  anyway), hold, then burn one unit at a time at irregular times (G8 tranches). Bursts are the fingerprint that is
+  left. Extra shielded transfers between one's own addresses add nothing: a burn does not show which coin it spends.
+- **Payout addresses:** all addresses of one Cardano account share its stake key and are linked at a glance; separate
+  accounts (own stake keys) are separate. Not pursued for now (the owner, 2026-12-14).
+- **Cost per size:** each unit is its own mint (about 4 min of proving), burn (10–14 min), payout and mark (about
+  1 min). 1000 tokens are 100 burns at S = 10 (about 20 h on Tails), 10 at S = 100, 1 at S = 1000; a size few others
+  use hides nothing. A size where a typical amount is a handful of units is the balance.
+- **Changes when S is chosen:** the cold and hot checks accept only S; `cardano-sign --expect-lock` requires exactly
+  the minimum ADA beside the unit (today up to 5 ADA, which would tell locks apart); `settle` checks the books
+  first: lock coins held = units outstanding + pending mints + pending payouts.
+- **Limit unchanged:** none of this hides anything with one user on a test network; it is for a bridge with others.
+
 ## 8. What crosses between the machines
 
 | File | Direction | Content |

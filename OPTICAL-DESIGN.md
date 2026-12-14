@@ -143,6 +143,24 @@ copied to the cold machine and checked by SHA-256; `recv` opened read-only on th
   server runs on a LAN Docker host). `optical_hot.py` now checks the proof server as a sponsored goal opens, before
   the cold side builds or proves, and stops the session at once with the reason.
 
+**G3 wrap over light** (1 NIGHT into wnight, 1 wNIGHT out, proved on Tails, 38400 baud):
+- 2026-12-14, session ad7edc0d, from a clean unpack of the rebuilt bundle (its `wnight/` added from the hot machine's
+  copy: the rebuild had skipped `npm run copy:wnight`; the pins are unchanged since phase 5 and `cold-deposit` accepts
+  the files by their pinned hashes only). The snapshot (3 coins, 14,895 NIGHT) and the pinned wnight contract's feed
+  (22,040 bytes) hot→cold; `cold-deposit` showed 1 NIGHT locked and 1 wNIGHT minted to the wallet's own shielded key
+  (token `ad9a26ef…78656707`), **SEND**, proved in **3 min 38 s** (3 min 19 s on 2026-11-30, T51), added and signed
+  the NIGHT inputs offline; `tx.hex` (12,241 bytes) cold→hot in about 10 s; `sponsor-submit` showed the wnight call
+  (one 4,837 NIGHT coin spent, 4,836 back as change), fee 0.897 DUST, submitted
+  `00bea3f201eda474b6bd22512aa0e2a675bf725c033ab5c712e327c4c91c0cca3c` and listed it in `cold-shielded-txs.txt`.
+  About 5 min in all. On the Preprod indexer: block 3844375, status SUCCESS. The next zswap feed should show the
+  cold wallet 41 wNIGHT.
+  **G3 wrap over light done.**
+- **Ledger 9 proving baseline, a contract call:** `cold-deposit` peak memory (VmHWM) **907 MB**, against 265 MB for
+  G2's zswap spend; `free -m` before proving: 3,232 MB total, 1,144 MB available, 618 MB of swap in use. The redeem
+  (README section 15 gives about 1.6 GiB for it in the page; not yet measured in Node) is the one to watch here.
+- The sponsor this time was the Preprod address of the bridge sponsor's phrase (`…aqmvcg8l`, 5,000 DUST), not
+  `…3q222lwj`: either works, each with its own saved state.
+
 **G6 ADA over light** (a Cardano Preprod transfer, signed on Tails, 38400 baud):
 - 2026-12-14 (UTC), session efbb3880, from a cold bundle rebuilt from commit 784a59d (the stick's bundle of
   2026-12-01 had no `cardano-sign` and no Cardano library). The cold Cardano wallet's address from its phrase,
@@ -432,6 +450,97 @@ on SHARE the same way. One phrase for both chains is possible (set both variable
     `bridge-payout-prep` and `bridge-payout-submit`.
   The Cardano address of a recipient phrase: `address-add <name>` with `RECIPIENT_MNEMONIC` (G5, above).
 
+**G7. Settle: one operator round** (phase L5b, planned 2026-12-14; not built). The bridge goals are one act each,
+because in a real bridge the user and the operator are different people. The operator's three acts (mint, payout,
+mark-paid) are grouped by **role**, not by direction, into one goal: `optical_cold.py settle`, with the operator phrase
+only on the cold side and `BRIDGE_HOT_MNEMONIC` on the hot side. It does whatever is pending, in this order:
+  1. **mint** every lock with enough Cardano confirmations (the scan's rule) and not yet minted;
+  2. **pay** every burn waiting in the contract and not yet paid on Cardano (`bridge-payout`'s check of earlier
+     payouts' sealed burn ids);
+  3. **mark** every burn paid on Cardano and not yet marked, including the payouts step 2 just made, once the hot side
+     sees them on chain.
+- Each act keeps its own word (MINT, PAY, MARK), its own summary and its own check, exactly as the single goals do:
+  settle is a loop over them, not a new consent. The cold side shows the round's plan first (n mints, n payouts,
+  n marks) and the hot side never adds work to it after that.
+- **One call at a time:** every mint and mark changes the bridge contract's state, so each is submitted and the hot side
+  sends a fresh contract feed before the next is built (about 4 min of proving per mint, 1 per mark).
+- **Stopping halfway is safe** and needs no new recovery: the next settle skips minted locks, paid burns (it reports
+  "paid on Cardano, not marked yet") and marked ones, as the single goals already do.
+- **Mixed order:** within a round the pending mints and payouts are taken in random order, not oldest first, so the
+  order of the work does not repeat the order of the locks and burns (`BRIDGE-DESIGN.md` section 7, timing).
+- **No settle on demand:** a round is run on the operator's own schedule, never triggered by a lock or a burn. On a real
+  network a lock followed by a settle minutes later links the two; for the tests on Preprod and Preview it is harmless.
+- **Not combined with the user's acts:** `lock` and `burn` stay goals of their own with the user's phrases only, so the
+  operator phrase is never in the same terminal as a user wallet's.
+- **The books first:** before any work the round checks, with one bridged size (`BRIDGE-DESIGN.md` section 7),
+  **lock coins held on Cardano = units outstanding + pending mints + pending payouts** (the scan gives the left side, the
+  contract's counts and the two queues the right) and stops if they differ: a lost lock, a double mint or a payout
+  never marked shows here first.
+- **At most n payouts per round** (`--max-payouts n`, default all): with n = 1 and rounds on the operator's schedule,
+  the pending-payout queue becomes the user's delay without another cold step (for the operator who also burns, G8).
+- Done when: over light, one settle round that pays and marks a burn, and one that mints a lock (or one doing both).
+
+**G8. Tranche: a scheduled unbridge** (phase L5c, planned 2026-12-14; not built). For moving many units of the one
+bridged size out with the timing spread (`BRIDGE-DESIGN.md` section 7: hold, then burn one unit at a time; the
+amount never varies, the time does). Burns and Cardano payouts cannot be built ahead and kept: a burn refers to a
+coin-tree root the ledger accepts for one hour (`past_roots`) and to the contract state, which every burn changes; a
+payout spends particular coins. So the work comes in **tranches**:
+  1. **Schedule (hot, no secret):** the hot side proposes a random plan, for example 10 units as tranches of 3, 2, 3, 2
+     on random days, each payout at a random time in the days after its tranche. The person accepts it or asks for
+     another; the plan is kept in a file on the hot side (which tranche is next, which burns wait), so neither side has
+     to stay running.
+  2. **Tranche, part 1: `tranche-burn` (cold, `COLD_MNEMONIC` only):** one summary for the tranche ("3 burns of one
+     unit, paid out to B") and **BURN once**; then a pipeline with nobody typing: fresh zswap feed and contract feed →
+     prove the burn (10–14 min) → `tx.hex` → the hot side submits and waits for the block → the next burn. Sequential
+     by necessity (each burn's proof covers the state after the last). A failed burn is retried with fresh feeds; the
+     ones on chain stay done. Its own session; the link may close after it.
+  3. **Tranche, part 2: `tranche-pay` (cold, operator phrase only), any time later** (the burns wait in the contract;
+     nothing expires; part 2 reads everything fresh): **pre-signed payouts** (below), one summary of every payout
+     (burn, B, window) and **PAY once**.
+  4. **The hot side alone** submits each payout when its window opens, adding the hot share's signature then.
+  5. **Later, `settle`** marks every payout made (mark-paid is a contract call: it cannot be built ahead either, and a
+     late mark is harmless because payouts are checked against Cardano's record, not the mark).
+- **Pre-signed payouts:** a Cardano transaction can carry a validity window (not before slot X, not after slot Y), and
+  the 2-of-2 is a native script, so no Plutus time limit applies. `bridge-payout` gains a start time (today its window
+  starts now, `--valid-min 120`). Safe to hold on the hot side: it can pay only B, only that amount, and is useless
+  without the hot share, which the hot side holds anyway. Each payout uses **its own lock coins and fee-wallet coins**,
+  which the hot side reserves; if one is spent elsewhere, or a protocol change lands before the window, that payout
+  fails harmlessly and is signed again. **To be verified on Preprod before it is relied on.**
+- **Reminders:** when part 1's last burn is in a block, the hot side shows a desktop notification once (`notify-send`,
+  if there is a notification daemon) and rings the terminal bell every 5 minutes for the first hour, then stays quiet
+  (`--remind 5m,1h`); the cold side rings when its part ends (proving takes long enough to walk away); a failure rings
+  with a different pattern.
+- **Two parts, two phrases:** the user's phrase and the operator's are never in one terminal (G7). With `--secrets`
+  (G9) each goal takes only the one it needs.
+- Done when: over light on Preprod and Preview, one tranche of at least 2 burns, its payouts pre-signed, one of them
+  submitted by the hot side alone at the opening of its window, then marked by a settle.
+
+**G9. Secrets on the cold machine** (phase L7, planned 2026-12-14; not built).
+- **`--secrets <file>`** (every goal): the goal reads the named lines itself (`COLD_MNEMONIC`, `COLD_PASSPHRASE`,
+  `COLD_CARDANO_MNEMONIC`, `COLD_CARDANO_PASSPHRASE`, `BRIDGE_OPERATOR_MNEMONIC`; never `source`d), hands each script
+  only its own (as `only_env` does now), and nothing is exported, so a program started by hand in that terminal never
+  sees a phrase. It refuses a file holding `BRIDGE_HOT_MNEMONIC` (the hot share never on the cold machine), and warns
+  if the file is inside the bundle folder or readable by others. The owner's routine: create `~/cold.env` in RAM at
+  each boot (`umask 077`, `read -rs`, `printf` to the file), outside the bundle folder; gone at shutdown. What remains:
+  while the session runs, any program of the `amnesia` user can read it; on an offline Tails running only the bundle
+  that is the trust already given to `node_modules`.
+- **`cold-keys.enc`** (later, an owner decision): the same named lines encrypted on the stick next to the address book
+  (which is sealed with the Midnight wallet's key and so cannot hold that phrase), with its **own passphrase**: scrypt
+  or Argon2 and ChaCha20-Poly1305 from `@noble`, already in the bundle. `--secrets cold-keys.enc` asks for the
+  passphrase once per goal and decrypts in memory only. One passphrase then guards every key, the operator's too:
+  a conscious trade; the paper stays the backup.
+- **`COLD_CARDANO_PASSPHRASE`** (the "25th word"), for `cardano-sign` only: the passphrase's **UTF-8 bytes**, the
+  trailing newline dropped and nothing else changed (spaces count; no Unicode normalization), passed to
+  `Bip32PrivateKey.from_bip39_entropy` where `packages/core/src/cardano.ts` passes an empty one now. Checked
+  2026-12-14 with a throwaway phrase and passphrase: `cardano-address` 4.0.2 and `cardano-wallet` v2026-09-16
+  (`key from-recovery-phrase Shelley --passphrase from-utf8`, phrase and passphrase on two lines of stdin, or
+  `--from-file`) give the same payment key hash as CSL given the UTF-8 bytes; without `--passphrase` a second line is
+  refused ("Invalid number of words"). The other formats (`from-mnemonic`, `from-hex`, …) give other bytes and are
+  added only if needed. A unit test keeps throwaway reference hashes from `cardano-address`. Before any use:
+  `cardano-sign --address` must print the wallet's known first address.
+- **Cardano mainnet:** the cold Cardano code has a mainnet switch but runs on Preprod only; mainnet gets its own
+  explicit opt-in (as `ALLOW_MAINNET` on the Midnight side) and its own test.
+
 ## 7. Software
 
 | Piece | Where | What |
@@ -493,4 +602,7 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L3 | Consent in the cold scripts | **folded into L4** (2026-12-06): every cold script already asks for its word before signing; nothing to add |
 | L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts; G0 run by wire (2026-12-06) and over light, Arch to Tails at 38400 (2026-12-13). G4 (time and wallet checks) built 2026-12-07, tested over pseudo-terminals with stand-ins; the wallet panel also run offline with the real scripts and a throwaway key (11.7 s on the hot laptop). G5 (address book, recipient from the hot side) built 2026-12-07, tested over pseudo-terminals with stand-ins; the sealing tested in Node, and `derive` checked offline against `cold-export-public` and `cold-shielded-transfer --address` with a throwaway phrase. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed. **Done 2026-12-13** over light (G1, section 2) |
 | L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light. **Done 2026-12-14** (both, Tails to Arch; section 2). `bridge` merged, `ada` and the bridge goals (lock, mint, burn, payout, mark-paid) built 2026-12-07, tested over pseudo-terminals with stand-ins; `cardano-sign --address`, `--expect-*` and `--expect-lock` with a real `bridge-seal` checked offline with throwaway keys; a recipient phrase's Cardano address (`address-add`) built and checked offline the same day |
+| L5b | G7 `settle`: the operator's mint, payout and mark-paid as one round (section 6), after the burn → payout → mark-paid goals have run over light one by one | one settle round over light that pays and marks a burn (and one that mints a lock) |
+| L5c | G8 tranche: the hot side's schedule, `tranche-burn` (pipelined, BURN once), `tranche-pay` with pre-signed payouts (validity windows, reserved coins, PAY once), reminders | one tranche over light: at least 2 burns, a pre-signed payout submitted by the hot side alone when its window opens, then marked |
+| L7 | G9 secrets: `--secrets <file>` for every goal, `COLD_CARDANO_PASSPHRASE` (UTF-8, as `cardano-address --passphrase from-utf8`), later `cold-keys.enc`; Cardano mainnet as its own opt-in | a goal run with `--secrets ~/cold.env` and nothing exported; `cardano-sign --address` with a passphrase matching `cardano-address` for a throwaway phrase |
 | L6 | Bundle: the lean `--optical` bundle; a reproducible build and its manifest; then updates over the link with staging and INSTALL | the manifest hash of a CI build matches a local build of the same commit |
