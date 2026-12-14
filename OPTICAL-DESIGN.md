@@ -152,12 +152,28 @@ copied to the cold machine and checked by SHA-256; `recv` opened read-only on th
   the NIGHT inputs offline; `tx.hex` (12,241 bytes) cold→hot in about 10 s; `sponsor-submit` showed the wnight call
   (one 4,837 NIGHT coin spent, 4,836 back as change), fee 0.897 DUST, submitted
   `00bea3f201eda474b6bd22512aa0e2a675bf725c033ab5c712e327c4c91c0cca3c` and listed it in `cold-shielded-txs.txt`.
-  About 5 min in all. On the Preprod indexer: block 3844375, status SUCCESS. The next zswap feed should show the
-  cold wallet 41 wNIGHT.
+  About 5 min in all. On the Preprod indexer: block 3844375, status SUCCESS. The redeem's zswap feed then showed
+  the cold wallet 40 wNIGHT in 2 coins (39 after G2 sent 1 away, plus this 1), and the redeem spent this very coin.
   **G3 wrap over light done.**
 - **Ledger 9 proving baseline, a contract call:** `cold-deposit` peak memory (VmHWM) **907 MB**, against 265 MB for
   G2's zswap spend; `free -m` before proving: 3,232 MB total, 1,144 MB available, 618 MB of swap in use. The redeem
   (README section 15 gives about 1.6 GiB for it in the page; not yet measured in Node) is the one to watch here.
+**G3 redeem over light** (1 wNIGHT burned, 1 NIGHT paid out, proved on Tails, 38400 baud):
+- 2026-12-14, session 1c946dcc, 8 minutes after the wrap. The zswap feed (15 listed transactions, the wrap's
+  included; 11 collapsed updates; root checked against the tip; 28,635 bytes) and the contract feed (22,304 bytes)
+  hot→cold; `cold-redeem` found 40 wNIGHT in 2 coins, showed 1 wNIGHT burned from one coin of exactly 1 (the wrap's;
+  no change) and 1 NIGHT paid to the wallet's own unshielded address, **SEND**, proved in **12 min 36 s** (README
+  estimate for an old laptop: 11½–13); `tx.hex` (27,262 bytes, 54,524 hex characters, the largest yet) cold→hot in
+  about 23 s; `sponsor-submit` showed the redeem call, fee 1.235 DUST, submitted
+  `00761e42eeb212b76bcd29f47f49384c0887c87557a1e740d34650eb278a5029b0`: block 3844584, status SUCCESS (Preprod
+  indexer). About 14 min in all. **G3 over light done** (wrap and redeem).
+- **Ledger 9 proving baseline, the heaviest call:** `cold-redeem` peak resident memory (VmHWM) **1,552 MB**, and at
+  most **215 MB** of it swapped out at once: about 1.75 GB in all, on a 3,232 MB machine that had 1,319 MB available
+  and 561 MB of swap in use before. Tails' swap is **zram** (`/proc/swaps`: `/dev/zram0`): compressed RAM, so the
+  proof's memory, which holds secret keys, never reached a disk or the stick. Close everything else on Tails before a
+  redeem. For ledger 10 this is the number to compare (`swapon` is in `/sbin`, not on the user's PATH; `/proc/swaps`
+  needs no root).
+
 - The sponsor this time was the Preprod address of the bridge sponsor's phrase (`…aqmvcg8l`, 5,000 DUST), not
   `…3q222lwj`: either works, each with its own saved state.
 
