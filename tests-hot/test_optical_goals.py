@@ -645,6 +645,7 @@ class G9SecretsTest(GoalBase):
         self.load("COLD_MNEMONIC=cold-marker-77\r\n")  # allow-secret: a CRLF line too
         receipt = self.run_both(lambda: self.cold("SEND").transfer(RECIPIENT, "1000000"))
         self.assertEqual(receipt["result"], "submitted")
+        self.assertIn("Wallet (from COLD_MNEMONIC in %s), network preprod:" % os.path.join(self.tmp.name, "cold.env"), self.cold_said)
         for said in (self.hot_said, self.cold_said):
             self.assertFalse(any("marker-77" in x for x in said), "a secret was printed")
 
@@ -751,6 +752,24 @@ class G6AdaTest(GoalBase):
         receipt = self.run_both(lambda: self.cold("SHARE\nSIGN").ada("carol", "3"))
         self.assertEqual(receipt["result"], "submitted")
         self.assertIn("Recipient: carol, from the address book: %s" % CARDANO_TO, self.cold_said)
+
+    def test_the_panel_names_the_phrase_s_source_and_the_passphrase(self):
+        self.assertIn("Cardano wallet (from COLD_CARDANO_MNEMONIC in this terminal; no passphrase), preprod:",
+                      self.cold_said_after(lambda: self.cold("no").ada(CARDANO_TO, "2")))
+        del os.environ["COLD_CARDANO_MNEMONIC"]
+        path = os.path.join(self.tmp.name, "cold.env")
+        with open(path, "w") as f:
+            f.write("COLD_CARDANO_MNEMONIC=cardano-marker-77\nCOLD_CARDANO_PASSPHRASE=pass-marker-77\n")  # allow-secret
+        os.chmod(path, 0o600)
+        oc.load_secrets(path, say=lambda t: None)
+        said = self.cold_said_after(lambda: self.cold("no").ada(CARDANO_TO, "2"))
+        self.assertIn("Cardano wallet (from COLD_CARDANO_MNEMONIC in %s; passphrase set: the address depends on it), preprod:" % path, said)
+        self.assertFalse(any("marker-77" in x for x in said), "a secret was printed")
+
+    def cold_said_after(self, fn):
+        self.cold_said.clear()
+        self.no_hot(fn)
+        return list(self.cold_said)
 
     def test_the_midnight_scripts_never_get_the_cardano_phrase(self):
         c = oc.Cold(None, dist=FAKE)

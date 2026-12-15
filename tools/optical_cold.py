@@ -247,7 +247,7 @@ class Cold:
         if codes[1] != 0 or not m:
             raise Stop("cold-shielded-transfer --address failed: %s" % last_line(out2))
         self.wallet = {"network": pub["network"], "unshielded": pub["address"], "shielded": m.group(1)}
-        self.say("Wallet (from the phrase in this terminal), network %s:" % pub["network"])
+        self.say("Wallet (from %s), network %s:" % (source("COLD_MNEMONIC", "COLD_SEED"), pub["network"]))
         self.say("  unshielded: %s" % pub["address"])
         self.say("  shielded:   %s" % m.group(1))
         if not os.path.isfile(self.public):
@@ -261,7 +261,7 @@ class Cold:
             return
         _, have = self.read_public()
         if (have["address"], have["network"]) != (pub["address"], pub["network"]):
-            raise Stop("%s is for %s on %s, but the phrase in this terminal is %s on %s. A mistyped phrase or the wrong folder? "
+            raise Stop("%s is for %s on %s, but the phrase given is %s on %s. A mistyped phrase or the wrong folder? "
                        "Move the file aside if you mean to switch wallets. Nothing was sent."
                        % (self.public, have["address"], have["network"], pub["address"], pub["network"]))
         self.say("%s matches this phrase." % self.public)
@@ -639,7 +639,8 @@ class Cold:
         if p.returncode != 0 or not m:
             raise Stop("cardano-sign --address failed: %s" % last_line(p.stdout))
         address = m.group(1)
-        self.say("Cardano wallet (from COLD_CARDANO_MNEMONIC), preprod:")
+        self.say("Cardano wallet (from %s; %s), preprod:" % (source("COLD_CARDANO_MNEMONIC"),
+                 "passphrase set: the address depends on it" if is_set("COLD_CARDANO_PASSPHRASE") else "no passphrase"))
         self.say("  %s" % address)
         if not os.path.isfile(CARDANO_PUBLIC):
             self.say("No %s here: the first time for this Cardano wallet in this folder. Compare the address with the one "
@@ -655,7 +656,7 @@ class Cold:
         except (ValueError, KeyError, TypeError, OSError):
             raise Stop("%s is not readable; move it aside to make it again" % CARDANO_PUBLIC)
         if have != address:
-            raise Stop("%s is for %s, but the phrase in this terminal is %s. A mistyped phrase or the wrong folder? Move the "
+            raise Stop("%s is for %s, but the phrase given is %s. A mistyped phrase or the wrong folder? Move the "
                        "file aside if you mean to switch wallets. Nothing was sent." % (CARDANO_PUBLIC, have, address))
         self.say("%s matches this phrase." % CARDANO_PUBLIC)
         return address
@@ -933,6 +934,19 @@ def is_set(name):
     return bool(os.environ.get(name) or FILE_SECRETS.get(name))
 
 
+def source(*names):
+    """Where a secret came from, for the wallet panels: its name and the --secrets file or this terminal (no value)."""
+    for n in names:
+        if FILE_SECRETS.get(n):
+            return "%s in %s" % (n, SECRETS_PATH[0])
+        if os.environ.get(n):
+            return "%s in this terminal" % n
+    return names[0]
+
+
+SECRETS_PATH = [""]
+
+
 def load_secrets(path, say=print):
     """G9: read the named lines of a secrets file into FILE_SECRETS. Never sourced, never exported, no value printed.
     Lines: NAME=value (an `export ` in front is allowed), # comments, blank lines. The value is everything after `=`,
@@ -969,6 +983,7 @@ def load_secrets(path, say=print):
         if os.environ.get(name):
             raise Stop("%s is set both in this terminal and in %s: unset %s here, or remove its line" % (name, path, name))
         found[name] = value
+    SECRETS_PATH[0] = path
     FILE_SECRETS.clear()
     FILE_SECRETS.update({n: v for n, v in found.items() if v})
     where = os.path.realpath(path)
