@@ -588,7 +588,8 @@ payout spends particular coins. So the work comes in **tranches**:
 - Done when: over light on Preprod and Preview, one tranche of at least 2 burns, its payouts pre-signed, one of them
   submitted by the hot side alone at the opening of its window, then marked by a settle.
 
-**G9. Secrets on the cold machine** (phase L7, planned 2026-12-14; not built).
+**G9. Secrets on the cold machine** (phase L7, planned 2026-12-14; **`--secrets` and `COLD_CARDANO_PASSPHRASE` built
+2026-12-15**, tested with stand-ins and reference keys, not yet run on Tails; `cold-keys.enc` not built).
 - **`--secrets <file>`** (every goal): the goal reads the named lines itself (`COLD_MNEMONIC`, `COLD_PASSPHRASE`,
   `COLD_CARDANO_MNEMONIC`, `COLD_CARDANO_PASSPHRASE`, `BRIDGE_OPERATOR_MNEMONIC`; never `source`d), hands each script
   only its own (as `only_env` does now), and nothing is exported, so a program started by hand in that terminal never
@@ -677,5 +678,5 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light. **Done 2026-12-14** (both, Tails to Arch; section 2). `bridge` merged, `ada` and the bridge goals (lock, mint, burn, payout, mark-paid) built 2026-12-07, tested over pseudo-terminals with stand-ins; `cardano-sign --address`, `--expect-*` and `--expect-lock` with a real `bridge-seal` checked offline with throwaway keys; a recipient phrase's Cardano address (`address-add`) built and checked offline the same day |
 | L5b | G7 `settle`: the operator's mint, payout and mark-paid as one round (section 6), after the burn → payout → mark-paid goals have run over light one by one | one settle round over light that pays and marks a burn (and one that mints a lock) |
 | L5c | G8 tranche: the hot side's schedule, `tranche-burn` (pipelined, BURN once), `tranche-pay` with pre-signed payouts (validity windows, reserved coins, PAY once), reminders | one tranche over light: at least 2 burns, a pre-signed payout submitted by the hot side alone when its window opens, then marked |
-| L7 | G9 secrets: `--secrets <file>` for every goal, `COLD_CARDANO_PASSPHRASE` (UTF-8, as `cardano-address --passphrase from-utf8`), later `cold-keys.enc`; Cardano mainnet as its own opt-in | a goal run with `--secrets ~/cold.env` and nothing exported; `cardano-sign --address` with a passphrase matching `cardano-address` for a throwaway phrase |
+| L7 | **(built 2026-12-15, not yet run on Tails: `--secrets`, `COLD_CARDANO_PASSPHRASE`)** G9 secrets: `--secrets <file>` for every goal, `COLD_CARDANO_PASSPHRASE` (UTF-8, as `cardano-address --passphrase from-utf8`), later `cold-keys.enc`; Cardano mainnet as its own opt-in | a goal run with `--secrets ~/cold.env` and nothing exported; `cardano-sign --address` with a passphrase matching `cardano-address` for a throwaway phrase |
 | L6 | Bundle: the lean `--optical` bundle; a reproducible build and its manifest; then updates over the link with staging and INSTALL | the manifest hash of a CI build matches a local build of the same commit |

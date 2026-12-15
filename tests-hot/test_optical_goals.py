@@ -107,6 +107,7 @@ class GoalBase(unittest.TestCase):
         os.chdir(self.cwd)
         os.environ.clear()
         os.environ.update(self.saved_env)
+        oc.FILE_SECRETS.clear()  # what a --secrets test loaded
         self.tmp.cleanup()
 
     def write_snapshot(self, value):
@@ -594,6 +595,92 @@ class G5Test(GoalBase):
         self.assertIn("bad-recipient", heard.get("abort", ""))
 
 
+class G9SecretsTest(GoalBase):
+    """--secrets <file> (OPTICAL-DESIGN.md, G9): the goal reads the named lines itself; nothing is exported, each script
+    gets only its own phrase, the hot share and unknown names are refused, and no value is ever printed."""
+
+    NAMES = ("COLD_MNEMONIC", "COLD_CARDANO_MNEMONIC", "COLD_CARDANO_PASSPHRASE", "BRIDGE_OPERATOR_MNEMONIC")
+
+    def write(self, text, mode=0o600):
+        path = os.path.join(self.tmp.name, "cold.env")
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, mode)
+        return path
+
+    def load(self, text, mode=0o600):
+        said = []
+        oc.load_secrets(self.write(text, mode), say=said.append)
+        return said
+
+    def refused(self, text):
+        with self.assertRaises(oc.Stop) as c:
+            self.load(text)
+        self.assertNotIn("marker-77", str(c.exception), "a secret was shown")
+        return str(c.exception)
+
+    def setUp(self):
+        super().setUp()
+        for n in self.NAMES:
+            os.environ.pop(n, None)
+
+    def test_each_script_gets_only_its_own_and_nothing_is_exported(self):
+        said = self.load("# made at boot\nCOLD_MNEMONIC=cold-marker-77\nexport COLD_CARDANO_MNEMONIC='cardano-marker-77'\n"  # allow-secret
+                         "COLD_CARDANO_PASSPHRASE= pass marker-77 \nBRIDGE_OPERATOR_MNEMONIC=\"operator-marker-77\"\n")  # allow-secret
+        self.assertEqual(said, ["Secrets from %s: BRIDGE_OPERATOR_MNEMONIC, COLD_CARDANO_MNEMONIC, COLD_CARDANO_PASSPHRASE, "
+                                "COLD_MNEMONIC (read here, never exported; each script gets only its own)." % os.path.join(self.tmp.name, "cold.env")])
+        for n in self.NAMES:
+            self.assertNotIn(n, os.environ, "exported")
+        c = oc.Cold(None, dist=FAKE)
+        cold, cardano, operator = c.cold_env(), c.cardano_env(), c.operator_env()
+        self.assertEqual(cold["COLD_MNEMONIC"], "cold-marker-77")  # allow-secret
+        self.assertEqual([n for n in self.NAMES if n in cold], ["COLD_MNEMONIC"])
+        self.assertEqual(cardano["COLD_CARDANO_MNEMONIC"], "cardano-marker-77")  # allow-secret: quotes taken off
+        self.assertEqual(cardano["COLD_CARDANO_PASSPHRASE"], " pass marker-77 ", "a passphrase keeps its spaces")  # allow-secret
+        self.assertEqual([n for n in self.NAMES if n in cardano], ["COLD_CARDANO_MNEMONIC", "COLD_CARDANO_PASSPHRASE"])
+        self.assertEqual([n for n in self.NAMES if n in operator], ["BRIDGE_OPERATOR_MNEMONIC"])
+        self.assertEqual([n for n in self.NAMES if n in oc.only_env(())], [])
+
+    def test_a_transfer_with_the_phrase_from_the_file_only(self):
+        self.load("COLD_MNEMONIC=cold-marker-77\r\n")  # allow-secret: a CRLF line too
+        receipt = self.run_both(lambda: self.cold("SEND").transfer(RECIPIENT, "1000000"))
+        self.assertEqual(receipt["result"], "submitted")
+        for said in (self.hot_said, self.cold_said):
+            self.assertFalse(any("marker-77" in x for x in said), "a secret was printed")
+
+    def test_refusals_name_the_line_never_the_value(self):
+        self.assertIn("hot share", self.refused("COLD_MNEMONIC=cold-marker-77\nBRIDGE_HOT_MNEMONIC=hot-marker-77\n"))  # allow-secret
+        self.assertIn("SPONSOR_MNEMONIC is not a name", self.refused("SPONSOR_MNEMONIC=sponsor-marker-77\n"))  # allow-secret
+        self.assertIn("RECIPIENT_MNEMONIC is not a name", self.refused("RECIPIENT_MNEMONIC=r-marker-77\n"))  # allow-secret
+        self.assertIn("line 2: COLD_MNEMONIC is given twice", self.refused("COLD_MNEMONIC=a-marker-77\nCOLD_MNEMONIC=b-marker-77\n"))  # allow-secret
+        self.assertIn("line 1: not NAME=value", self.refused("word marker-77 word\n"))
+        os.environ["COLD_MNEMONIC"] = "env-marker-77"  # allow-secret
+        self.assertIn("set both in this terminal and in", self.refused("COLD_MNEMONIC=file-marker-77\n"))  # allow-secret
+        self.assertEqual(oc.FILE_SECRETS, {}, "nothing is kept from a refused file")
+
+    def test_warnings_and_empty_values(self):
+        said = self.load("COLD_MNEMONIC=cold-marker-77\nCOLD_PASSPHRASE=\n", mode=0o644)  # allow-secret
+        self.assertTrue(any("can be read by others: chmod 600" in x for x in said), said)
+        self.assertNotIn("COLD_PASSPHRASE", oc.FILE_SECRETS, "an empty value is not set")
+        inside = tempfile.NamedTemporaryFile("w", dir=oc.REPO, suffix=".env", delete=False)
+        self.addCleanup(os.remove, inside.name)
+        inside.write("COLD_MNEMONIC=cold-marker-77\n")  # allow-secret
+        inside.close()
+        os.chmod(inside.name, 0o600)
+        said = []
+        oc.load_secrets(inside.name, say=said.append)
+        self.assertTrue(any("inside the bundle folder" in x for x in said), said)
+        with self.assertRaises(oc.Stop):
+            oc.load_secrets(os.path.join(self.tmp.name, "missing.env"))
+
+    def test_the_cardano_passphrase_reaches_cardano_sign_only(self):
+        os.environ["COLD_CARDANO_PASSPHRASE"] = "pass-marker-77"  # allow-secret
+        c = oc.Cold(None, dist=FAKE)
+        self.assertIn("COLD_CARDANO_PASSPHRASE", c.cardano_env())
+        for env in (c.cold_env(), c.operator_env(), oc.only_env(oc.RECIPIENT_NAMES)):
+            self.assertNotIn("COLD_CARDANO_PASSPHRASE", env)
+
+
 class G6AdaTest(GoalBase):
     """The ada goal (OPTICAL-DESIGN.md, G6): a Cardano preprod transfer the cold side asks for, built hot, signed cold
     with SIGN, submitted hot. Stand-ins for cardano-build, cardano-sign and cardano-submit. A clean relay."""
@@ -882,7 +969,7 @@ class SourceTest(unittest.TestCase):
             uses = re.findall(r"[A-Z]+_(?:MNEMONIC|SEED|PASSPHRASE)", code.split('"""', 2)[2])
             allowed = {"COLD_MNEMONIC", "COLD_SEED", "COLD_PASSPHRASE", "SPONSOR_MNEMONIC", "SPONSOR_SEED",
                        "RECIPIENT_MNEMONIC", "RECIPIENT_SEED", "RECIPIENT_PASSPHRASE", "CARDANO_MNEMONIC",
-                       "OPERATOR_MNEMONIC", "HOT_MNEMONIC"}
+                       "CARDANO_PASSPHRASE", "OPERATOR_MNEMONIC", "HOT_MNEMONIC"}  # CARDANO_PASSPHRASE: G9, 2026-12-15
             self.assertTrue(set(uses) <= allowed, (name, uses))
             for line in code.split("\n"):
                 if re.search(r"_(MNEMONIC|SEED|PASSPHRASE)", line) and "SECRETS = (" not in line and '"""' not in line:

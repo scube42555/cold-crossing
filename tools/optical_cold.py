@@ -33,7 +33,10 @@ the hot side runs optical_hot.py --bridge in its bridge folder. Each script gets
     python3 tools/optical_cold.py burn <1|10|100> <addr_test1... or name>   (COLD_MNEMONIC) bridge-burn (BURN)
     python3 tools/optical_cold.py payout      the first burn not yet paid (bridge-payout: PAY); the hot share signs too
     python3 tools/optical_cold.py mark-paid   (bridge-mark-paid: MARK); the sponsor submits
-    common options: --node node, --dist <folder with the built scripts>, --book address-book.enc
+    common options: --node node, --dist <folder with the built scripts>, --book address-book.enc,
+        --secrets <file>: the phrases from a file of NAME=value lines (COLD_MNEMONIC, COLD_PASSPHRASE, COLD_CARDANO_MNEMONIC,
+        COLD_CARDANO_PASSPHRASE, BRIDGE_OPERATOR_MNEMONIC), read here and never exported: each script gets only its
+        own. Keep it outside the bundle folder, mode 600 (for example ~/cold.env, made at each boot in RAM)
 
 The address book (G5), sealed with this wallet's key by cold-address-book (COLD_MNEMONIC set; kept on the stick):
     python3 tools/optical_cold.py address-add <name> <address> --network preprod
@@ -86,8 +89,14 @@ RECIPIENT_SECRETS = ("RECIPIENT_MNEMONIC", "RECIPIENT_SEED")  # address-add: ano
 COLD_NAMES = COLD_SECRETS + ("COLD_PASSPHRASE",)  # removed from the environment cold-address-book derive gets
 RECIPIENT_NAMES = RECIPIENT_SECRETS + ("RECIPIENT_PASSPHRASE",)  # removed from the environment every other script gets
 CARDANO_SECRETS = ("COLD_CARDANO_MNEMONIC",)  # the cold Cardano wallet (G6): only cardano-sign gets it
+CARDANO_NAMES = CARDANO_SECRETS + ("COLD_CARDANO_PASSPHRASE",)  # with its "25th word", if it has one (G9)
 OPERATOR_SECRETS = ("BRIDGE_OPERATOR_MNEMONIC",)  # the bridge operator (G6): only its scripts get it
 HOT_SHARE_SECRETS = ("BRIDGE_HOT_MNEMONIC",)  # the hot share: never on this machine, never passed on if it is
+# G9 --secrets <file>: the names such a file may hold. Read here, kept in FILE_SECRETS (never in os.environ, so a program
+# started by hand in this terminal never sees them), and given to a script only in the environment of its own run.
+SECRETS_FILE_NAMES = COLD_NAMES + CARDANO_NAMES + OPERATOR_SECRETS
+FILE_SECRETS = {}
+SECRET_LINE = re.compile(r"^(?:export\s+)?([A-Z][A-Z0-9_]*)=(.*)$")
 BRIDGE_CONFIG, OPERATOR_PUBLIC = "bridge-config.json", "bridge-operator.json"  # in the cold bridge folder
 BRIDGE_SIZES = ("1", "10", "100")
 SEALED = re.compile(r"^SEALED ((?:[0-9a-f]{2}){128})$", re.M)
@@ -210,7 +219,7 @@ class Cold:
         return line.decode(errors="replace").strip()
 
     def have_secret(self):
-        return any(os.environ.get(n) for n in COLD_SECRETS)
+        return any(is_set(n) for n in COLD_SECRETS)
 
     def panel(self, goal):
         """Before the hot side is contacted: this wallet's network and addresses, from the phrase (by the cold scripts),
@@ -270,8 +279,8 @@ class Cold:
         return only_env(COLD_NAMES)
 
     def cardano_env(self):
-        """cardano-sign's environment: the Cardano phrase only."""
-        return only_env(CARDANO_SECRETS)
+        """cardano-sign's environment: the Cardano phrase only (and its passphrase, if set)."""
+        return only_env(CARDANO_NAMES)
 
     def operator_env(self):
         """The operator's scripts' environment: the operator's phrase only."""
@@ -426,9 +435,7 @@ class Cold:
         """Every Midnight address of the phrase in RECIPIENT_MNEMONIC on each of `networks`, and its Cardano address on
         preprod and mainnet (read by the script, never here). Returns the items and, when the script gave no Cardano
         address (a passphrase, or a seed and not a phrase), why."""
-        env = dict(os.environ)
-        for n in COLD_NAMES:
-            env.pop(n, None)
+        env = only_env(RECIPIENT_NAMES)  # the recipient's phrase only: not this wallet's, the Cardano one or the operator's
         env.pop("MIDNIGHT_NETWORK", None)  # derive works for every network at once; it contacts none
         rc, out, err = self.book_script(["derive", "--networks", ",".join(networks)], env=env)
         line = next((x for x in out.split("\n") if x.startswith("DERIVED ")), None)
@@ -549,7 +556,7 @@ class Cold:
         return folder
 
     def need_secret(self):
-        if not any(os.environ.get(n) for n in COLD_SECRETS):
+        if not any(is_set(n) for n in COLD_SECRETS):
             raise Stop("COLD_MNEMONIC is not set in this terminal: read -rs COLD_MNEMONIC; export COLD_MNEMONIC")
 
     def transfer(self, recipient, amount, token=None):
@@ -620,7 +627,7 @@ class Cold:
     # -- G6: Cardano --
 
     def need_cardano(self):
-        if not any(os.environ.get(n) for n in CARDANO_SECRETS):
+        if not any(is_set(n) for n in CARDANO_SECRETS):
             raise Stop("COLD_CARDANO_MNEMONIC is not set in this terminal: read -rs COLD_CARDANO_MNEMONIC; export COLD_CARDANO_MNEMONIC")
 
     def cardano_panel(self):
@@ -717,7 +724,7 @@ class Cold:
         return c
 
     def need_operator(self):
-        if not any(os.environ.get(n) for n in OPERATOR_SECRETS):
+        if not any(is_set(n) for n in OPERATOR_SECRETS):
             raise Stop("BRIDGE_OPERATOR_MNEMONIC is not set in this terminal: read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC")
 
     def operator_panel(self, config):
@@ -909,12 +916,69 @@ class Cold:
 
 
 def only_env(keep):
-    """This environment without any phrase but the ones in `keep`: each cold script gets only its own."""
+    """This environment without any phrase but the ones in `keep`: each cold script gets only its own, from this
+    terminal or from the --secrets file."""
     env = dict(os.environ)
-    for n in COLD_NAMES + RECIPIENT_NAMES + CARDANO_SECRETS + OPERATOR_SECRETS + HOT_SHARE_SECRETS:
+    for n in COLD_NAMES + RECIPIENT_NAMES + CARDANO_NAMES + OPERATOR_SECRETS + HOT_SHARE_SECRETS:
         if n not in keep:
             env.pop(n, None)
+    for n in keep:
+        if FILE_SECRETS.get(n):
+            env[n] = FILE_SECRETS[n]
     return env
+
+
+def is_set(name):
+    """Whether a secret is given, in this terminal or in the --secrets file (its value is never looked at here)."""
+    return bool(os.environ.get(name) or FILE_SECRETS.get(name))
+
+
+def load_secrets(path, say=print):
+    """G9: read the named lines of a secrets file into FILE_SECRETS. Never sourced, never exported, no value printed.
+    Lines: NAME=value (an `export ` in front is allowed), # comments, blank lines. The value is everything after `=`,
+    as written (spaces count: a passphrase may have them), or between a pair of matching quotes."""
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        raise Stop("--secrets %s: %s" % (path, e.strerror))
+    if not os.path.isfile(path):
+        raise Stop("--secrets %s is not a file" % path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except (OSError, UnicodeDecodeError) as e:
+        raise Stop("--secrets %s cannot be read as UTF-8 text (%s)" % (path, type(e).__name__))
+    found = {}
+    for no, raw in enumerate(lines, 1):
+        line = raw[:-1] if raw.endswith("\r") else raw
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = SECRET_LINE.match(line)
+        if not m:
+            raise Stop("--secrets %s, line %d: not NAME=value (the line is not shown: it may hold a secret)" % (path, no))
+        name, value = m.group(1), m.group(2)
+        if name in HOT_SHARE_SECRETS:
+            raise Stop("--secrets %s, line %d: %s is the bridge's hot share, which never belongs on the cold machine. "
+                       "Remove that line (and wipe the file if it ever was on a machine that is online)" % (path, no, name))
+        if name not in SECRETS_FILE_NAMES:
+            raise Stop("--secrets %s, line %d: %s is not a name a goal uses here (%s)" % (path, no, name, ", ".join(SECRETS_FILE_NAMES)))
+        if name in found:
+            raise Stop("--secrets %s, line %d: %s is given twice" % (path, no, name))
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        if os.environ.get(name):
+            raise Stop("%s is set both in this terminal and in %s: unset %s here, or remove its line" % (name, path, name))
+        found[name] = value
+    FILE_SECRETS.clear()
+    FILE_SECRETS.update({n: v for n, v in found.items() if v})
+    where = os.path.realpath(path)
+    if where == REPO or where.startswith(REPO + os.sep):
+        say("WARNING: %s is inside the bundle folder: keep it outside (for example ~/cold.env), so it is never packed or "
+            "copied with the bundle." % path)
+    if st.st_mode & 0o077:
+        say("WARNING: %s can be read by others: chmod 600 %s" % (path, path))
+    say("Secrets from %s: %s (read here, never exported; each script gets only its own)."
+        % (path, ", ".join(sorted(FILE_SECRETS)) or "none set"))
 
 
 def book_lookup(book, name, place, kind):
@@ -1019,10 +1083,18 @@ def main(argv=None):
                        help="address-add: required with an address (it must agree); with RECIPIENT_MNEMONIC and no address, "
                             "only this network (default: preview, preprod and mainnet). Otherwise: only this network")
     for p in sub.choices.values():
+        p.add_argument("--secrets", metavar="FILE",
+                       help="read the phrases from this file (NAME=value lines) instead of the environment; nothing is exported")
         p.add_argument("--book", default=BOOK, help="the sealed address book (default: %s here)" % BOOK)
         p.add_argument("--node", default="node", help="path to Node 22")
         p.add_argument("--dist", default=None, help="folder with the built scripts (default: dist/ next to tools/)")
     a = ap.parse_args(argv)
+    if a.secrets:
+        try:
+            load_secrets(a.secrets)
+        except Stop as e:
+            print("STOPPED: %s" % e)
+            return 1
     if a.goal.startswith("address-"):
         cold = Cold(None, node=a.node, dist=a.dist, book=a.book)
         try:
