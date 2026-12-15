@@ -188,6 +188,25 @@ copied to the cold machine and checked by SHA-256; `recv` opened read-only on th
   through Demeter: valid, fee 168581 lovelace). About 1 minute in all. **G6 ADA over light done**: half of L5's "done
   when"; the other half is a bridge lock-to-mint round trip.
 
+**G5 over light** (a recipient proposed by the hot side, the address book; Preprod, 38400 baud):
+- 2026-12-14/15, from a clean unpack of a bundle rebuilt from `dd8ccd2` (with `wnight/`, `bridge/` and `tools/`;
+  the wallet files and `bridge-work/` carried over through a small `~/keep` folder, since Tails had no room for two
+  bundles at once). Hot side: `optical_hot.py --recipient mn_addr_preprod1zrcljm…aqmvcg8l`.
+- **Run 1, session 31d1ad3c:** `transfer --to-from-hot 1000000`; the hot side proposed the address, the cold side
+  checked form, checksum and network and showed **NEW ADDRESS** whole and in groups with the warning to compare it
+  with the recipient's own wallet; named `bob`, `address-book.enc` written (1 name, sealed with the wallet's key);
+  `cold-transfer` **SEND** (it spent the 1 NIGHT coin from the G3 redeem); `00ff80c21cd291953025b419cd7064cf2f7d9ffd5c37dab5edeb683311aa1b77c9`,
+  block 3845587, SUCCESS (Preprod indexer).
+- **Run 2, session c6eebc83:** the same command; the cold side found the address in the book: "Recipient from the
+  hot machine: bob, in the address book", no prompt; **SEND**;
+  `0063378e7865beac769eff43e41934dae282b5bf52af805f1a9bf6ec92b0f56bba`, block 3845654, SUCCESS. About 1 minute.
+  `address-list --network preprod` showed `bob`, `midnight-preprod unshielded`, "added 2026-12-14, hot".
+  **G5 over light done.**
+- Found on the way: (1) the first try reached a hot side still running in `bridge-work/` on Preview without
+  `--recipient` (it asked for a Preview address; stopped with an empty answer, nothing built): start the hot side
+  afresh for each network; (2) the name prompt ("Type a name to keep it in the address book, once to use it this time
+  only, or nothing to stop") hid that `once` is a word to type: it now lists the three choices on lines of their own.
+
 **Bridge lock → mint over light** (bridge 0: Cardano Preprod → Midnight Preview, 38400 baud):
 - 2026-12-14 (UTC). Hot side `optical_hot.py --bridge` in a bridge folder of its own (`bridge-work/`: `bridge-config.json`,
   the Preview sponsor's saved state, the Preview transaction list, copied from the repo folder where the 2026-12-05
