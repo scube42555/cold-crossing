@@ -1,5 +1,7 @@
 // Cold: check and sign a Cardano preprod transfer built by the hot machine (BRIDGE-DESIGN.md phase B2). Offline.
 //   read -rs COLD_CARDANO_MNEMONIC; export COLD_CARDANO_MNEMONIC
+//   read -rs COLD_CARDANO_PASSPHRASE; export COLD_CARDANO_PASSPHRASE   only if the wallet has a "25th word" (cardano-address
+//                                                                       --passphrase from-utf8); compare the address first
 //   node dist/cardano-sign.js [cardano-unsigned.json] [--out cardano-witness.json] [--expect-to <addr_test1...> --expect-ada <amount>]
 //   node dist/cardano-sign.js --address        prints this wallet's Cardano preprod address and signs nothing
 // --expect-to/--expect-ada (the optical `ada` goal, where the cold side asked for the payment): refused unless the
@@ -70,7 +72,10 @@ if ('--expect-lock' in opts || '--expect-size' in opts || '--expect-sealed' in o
 }
 
 const phrase = process.env.COLD_CARDANO_MNEMONIC?.trim().split(/\s+/).join(' ');
+// The "25th word", if the wallet has one: taken exactly (spaces count), as cardano-address --passphrase from-utf8 does.
+const passphrase = process.env.COLD_CARDANO_PASSPHRASE ?? '';
 delete process.env.COLD_CARDANO_MNEMONIC;
+delete process.env.COLD_CARDANO_PASSPHRASE;
 if (!phrase) {
   console.error('COLD_CARDANO_MNEMONIC is not set. Set it with: read -rs COLD_CARDANO_MNEMONIC; export COLD_CARDANO_MNEMONIC');
   process.exit(2);
@@ -79,7 +84,9 @@ if (!validateMnemonic(phrase, wordlist)) {
   console.error('COLD_CARDANO_MNEMONIC is not a valid recovery phrase (a word or the checksum is wrong).');
   process.exit(2);
 }
-const me = deriveCardanoAccount(CSL, mnemonicToEntropy(phrase, wordlist));
+const me = deriveCardanoAccount(CSL, mnemonicToEntropy(phrase, wordlist), false, 0, passphrase);
+// Said either way, never the value: a wrong or missing passphrase gives another wallet, with another address.
+console.log(passphrase ? 'Cardano passphrase: set (COLD_CARDANO_PASSPHRASE; the address depends on it)' : 'Cardano passphrase: none');
 if (args.includes('--address')) {
   console.log(`Cardano address: ${me.address}`);
   process.exit(0);

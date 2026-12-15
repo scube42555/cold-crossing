@@ -51,6 +51,28 @@ test('derives the published CIP-1852 test vector address', () => {
   assert.equal(m.paymentKeyHashHex, a.paymentKeyHashHex);
 });
 
+// A throwaway phrase and its payment key hashes as cardano-address 4.0.2 gives them (key from-recovery-phrase Shelley,
+// --passphrase from-utf8 --from-file, child 1852H/1815H/0H/0/0), made 2026-12-14 for this test only.
+const REF_PHRASE = 'breeze occur need plunge empower host bulk warrior patient quarter woman minor bottom history fatal time purchase ankle plastic deer guitar face canoe mandate';
+const REF: [string, string][] = [
+  ['', 'addr_vkh1u9xg69ryjqv3npnqel35vtnq5vve9c6m9mdren3qqzf5k4awwn8'],
+  ['throwaway pass 123', 'addr_vkh1fqlyyu9yvcfzqxd2adrrar6zwx0s20ns0llm38njqqpx68xpvgn'],
+  [' sp ace ', 'addr_vkh1zs9tkf0ey9jzcgaqt0z9whqlwpfudm72q2lg6frrvu0wwvdqg39'],
+  ['caf\u00e9 \u00fcn\u00ef', 'addr_vkh14n230hmaykcgcty0a9cg388lpg64xw5l5nqvdukpdul7u9k4qtw'],
+];
+
+test('a "25th word" passphrase gives the keys cardano-address gives (UTF-8, spaces and accents kept as they are)', () => {
+  const entropy = mnemonicToEntropy(REF_PHRASE, wordlist);
+  for (const [passphrase, vkh] of REF) {
+    const hash = CSL.Ed25519KeyHash.from_hex(deriveCardanoAccount(CSL, entropy, false, 0, passphrase).paymentKeyHashHex);
+    assert.equal(hash.to_bech32('addr_vkh'), vkh, `passphrase ${JSON.stringify(passphrase)}`);
+  }
+  // No passphrase is the default, and it is the same wallet as an empty one.
+  assert.equal(deriveCardanoAccount(CSL, entropy).address, deriveCardanoAccount(CSL, entropy, false, 0, '').address);
+  // Unicode is not normalized: the decomposed form of the same text is another wallet.
+  assert.notEqual(deriveCardanoAccount(CSL, entropy, false, 0, 'caf\u0065\u0301').address, deriveCardanoAccount(CSL, entropy, false, 0, 'caf\u00e9').address);
+});
+
 test('a transfer: built, checked, signed and put together; the witness covers the input', () => {
   const me = account();
   const you = account();

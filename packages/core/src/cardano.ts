@@ -41,14 +41,17 @@ export type CardanoAccount = {
 };
 
 /**
- * CIP-1852 keys and base address from BIP-39 entropy (an empty BIP-39 passphrase, as wallets use). The address is a
+ * CIP-1852 keys and base address from BIP-39 entropy. `passphrase` is the "25th word" (empty by default, as most
+ * wallets use): its UTF-8 bytes, exactly as given (spaces count, no Unicode normalization), as `cardano-address key
+ * from-recovery-phrase Shelley --passphrase from-utf8` takes them (checked 2026-12-14 with a throwaway phrase against
+ * cardano-address 4.0.2 and cardano-wallet v2026-09-16; tests/cardano.test.ts keeps the reference). The address is a
  * test-network one unless `mainnet` is asked for: that is only for writing another wallet's address in the address book
  * (cold-address-book derive); nothing here signs for mainnet, and checkTransfer refuses any mainnet output. `accountIndex`
  * is the CIP-1852 account (hardened), as a wallet's "account 2" is; the bridge uses one per bridge (bridgeops.ts).
  */
-export const deriveCardanoAccount = (csl: CSL, entropy: Uint8Array, mainnet = false, accountIndex = 0): CardanoAccount => {
+export const deriveCardanoAccount = (csl: CSL, entropy: Uint8Array, mainnet = false, accountIndex = 0, passphrase = ''): CardanoAccount => {
   if (!Number.isInteger(accountIndex) || accountIndex < 0 || accountIndex >= 0x80000000) throw new Error('A CIP-1852 account index is a whole number below 2^31.');
-  const root = csl.Bip32PrivateKey.from_bip39_entropy(entropy, new Uint8Array());
+  const root = csl.Bip32PrivateKey.from_bip39_entropy(entropy, new TextEncoder().encode(passphrase));
   const account = root.derive(harden(1852)).derive(harden(1815)).derive(harden(accountIndex));
   const payment = account.derive(0).derive(0);
   const stake = account.derive(2).derive(0);

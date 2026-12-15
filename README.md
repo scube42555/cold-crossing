@@ -1249,6 +1249,7 @@ only for the step that needs it:
 | `BRIDGE_OPERATOR_MNEMONIC` | cold | bridge-operator, bridge-mint, bridge-payout, bridge-mark-paid |
 | `BRIDGE_HOT_MNEMONIC` (the hot share; its own address is the fee wallet) | hot | bridge-config, bridge-fee-wallet, bridge-payout-prep, bridge-payout-submit, bridge-relay |
 | `COLD_CARDANO_MNEMONIC` (your Cardano wallet) | cold | cardano-sign |
+| `COLD_CARDANO_PASSPHRASE` (only if that wallet has a "25th word"; its UTF-8 bytes exactly, as `cardano-address key from-recovery-phrase Shelley --passphrase from-utf8`; compare `cardano-sign --address` with the wallet's own first address before using it) | cold | cardano-sign |
 | `COLD_MNEMONIC` (your Midnight wallet) | cold | bridge-burn, cold-shielded-transfer |
 | `SPONSOR_MNEMONIC` (pays Midnight fees) | hot | sponsor-submit |
 
