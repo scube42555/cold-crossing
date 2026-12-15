@@ -311,7 +311,7 @@ that; they do not close it. The defence remains a cold machine that only ever ru
 
 ### 4.1 Link layer
 
-Raw 8N1, no flow control, the speed fixed per pair (`--baud`). Text lines, so a receiver that
+Raw 8N1, no flow control, the speed fixed per pair (`--baud`, default 38400 since 2026-12-15, the working speed of H1 and every goal run; it was 9600). Text lines, so a receiver that
 missed bytes finds the next line by its start and newline:
 
 ```

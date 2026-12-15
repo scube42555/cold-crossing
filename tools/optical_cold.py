@@ -2,13 +2,13 @@
 """Optical link, cold side of the goals (OPTICAL-DESIGN.md section 6, phase L4). Starts a session with the hot machine
 and runs the cold scripts with fixed arguments; it never touches a key and never answers a script's question.
 
-    python3 tools/optical_cold.py status   [--port <p>] [--baud 9600] [--public cold-public.json]
+    python3 tools/optical_cold.py status   [--port <p>] [--baud 38400] [--public cold-public.json]
         the hot side reads the wallet's coins (hot-watch); the balances are shown here
     read -rs COLD_MNEMONIC; export COLD_MNEMONIC                 (for transfer; the cold script reads it, this never does)
-    python3 tools/optical_cold.py transfer [--port <p>] <recipient> <amount in STAR> [--token <64 hex>] [--baud 9600]
+    python3 tools/optical_cold.py transfer [--port <p>] <recipient> <amount in STAR> [--token <64 hex>] [--baud 38400]
         snapshot from the hot side, then cold-transfer here: it shows its summary and asks for SEND on this terminal;
         only then is tx.hex sent; the hot side submits it and sends back a receipt
-    python3 tools/optical_cold.py shielded [--port <p>] <recipient mn_shield-addr_...> <amount> --token <64 hex> [--baud 9600]
+    python3 tools/optical_cold.py shielded [--port <p>] <recipient mn_shield-addr_...> <amount> --token <64 hex> [--baud 38400]
         the zswap feed from the hot side (its cold-shielded-txs.txt), then cold-shielded-transfer here (SEND, then it
         proves for minutes, from prover-keys/ in this folder); then as transfer
     python3 tools/optical_cold.py wrap   [--port <p>] <amount in STAR>
@@ -1051,14 +1051,14 @@ def main(argv=None):
         if name in ("transfer", "shielded", "redeem"):
             p.add_argument("--to-from-hot", action="store_true",
                            help="the hot machine proposes the recipient; a new one is compared by you and named or used once")
-        p.add_argument("--baud", type=int, default=9600)
+        p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
         p.add_argument("--public", default="cold-public.json")
     p = sub.add_parser("ada", usage="%(prog)s [options] <recipient> <amount>",
                        help="an ADA transfer on Cardano preprod (COLD_CARDANO_MNEMONIC)")
     p.add_argument("recipient", help="addr_test1... or a name in the address book with a Cardano preprod address")
     p.add_argument("amount", help="in ADA, at least 1, up to 6 decimals")
     p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
-    p.add_argument("--baud", type=int, default=9600)
+    p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
     p.add_argument("--public", default="cold-public.json")
     bridge_usage = {"lock": "<size 1|10|100> [--to <mn_shield-addr_preview... or name>]", "mint": "", "burn": "<size 1|10|100> <addr_test1... or name>",
                     "payout": "", "mark-paid": ""}
@@ -1071,7 +1071,7 @@ def main(argv=None):
         if name == "burn":
             p.add_argument("recipient", help="the Cardano preprod address to be paid (addr_test1...) or a name in the address book")
         p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
-        p.add_argument("--baud", type=int, default=9600)
+        p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
         p.add_argument("--public", default="cold-public.json")
     for name in ("address-add", "address-list", "address-remove"):
         p = sub.add_parser(name)

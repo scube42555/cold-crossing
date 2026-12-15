@@ -15,7 +15,7 @@ command says which side you are, and the kind says which way the file goes:
     python3 tools/optical_file.py get   --port /dev/ttyUSB0 snapshot cold-unshielded.snapshot.json     (cold)
     python3 tools/optical_file.py take  --port /dev/ttyUSB0 tx tx.hex                                  (hot)
     python3 tools/optical_file.py put   --port /dev/ttyUSB0 tx tx.hex                                  (cold)
-    options: --baud 9600 (both sides the same), --force (replace an existing output file)
+    options: --baud 38400 (the default; both sides the same), --force (replace an existing output file)
     python3 tools/optical_file.py selftest       all four over pseudo-terminals, with lines lost and damaged
 
 What a received file must pass before it is written (the receiver checks, whatever the sender did):
@@ -342,7 +342,7 @@ def main(argv=None):
         p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
         p.add_argument("kind")
         p.add_argument("file")
-        p.add_argument("--baud", type=int, default=9600)
+        p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
         if name in ("get", "take"):
             p.add_argument("--force", action="store_true", help="replace an existing output file")
     sub.add_parser("selftest", help="all of it over pseudo-terminals: no hardware")

@@ -23,7 +23,7 @@ session and answers it by running the hot scripts, the same ones the hot page ru
             one with the recipient's own wallet (OPTICAL-DESIGN.md, G5)
 
     read -rs SPONSOR_MNEMONIC; export SPONSOR_MNEMONIC          (for transfer; the scripts read it, this never does)
-    python3 tools/optical_hot.py [--port /dev/ttyUSB0] [--baud 9600] [--dir .] [--confirm-submit] [--recipient <addr>] [--node node] [--dist dist]
+    python3 tools/optical_hot.py [--port /dev/ttyUSB0] [--baud 38400] [--dir .] [--confirm-submit] [--recipient <addr>] [--node node] [--dist dist]
 
 The cold side's typed word (SEND) is the consent; sponsor-submit's own "Type SUBMIT" question is answered here,
 after its checks have passed, unless --confirm-submit asks you instead. sponsor-submit still checks everything it
@@ -589,7 +589,7 @@ def last_line(text):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Hot side of the optical link: answers the cold machine's sessions.")
     ap.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
-    ap.add_argument("--baud", type=int, default=9600)
+    ap.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
     ap.add_argument("--dir", default=".", help="the hot working folder (the sponsor's saved state is here)")
     ap.add_argument("--confirm-submit", action="store_true", help="ask here before submitting (default: the cold side's SEND is the consent)")
     ap.add_argument("--node", default="node", help="path to Node 22")

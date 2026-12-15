@@ -7,7 +7,7 @@ program: it moves bytes of a declared kind, within that kind's cap, and hands th
 
     python3 tools/optical_link.py selftest [--loss 0.1] [--damage 0.05] [--dup 0.05] [--size 200000]
         a cold and a hot side over two pseudo-terminals joined by a relay that drops, damages and repeats lines
-    python3 tools/optical_link.py pair <cold port> <hot port> [--baud 9600] [--size 20000]
+    python3 tools/optical_link.py pair <cold port> <hot port> [--baud 38400] [--size 20000]
         milestone H2: two adapters on ONE machine, each one's TX shining into the other's RX. A session in both
         directions, with the time and the resends. Never across two machines with a wire.
 
@@ -762,7 +762,7 @@ def main(argv=None):
     p = sub.add_parser("pair", help="milestone H2: two adapters on one machine, lit both ways")
     p.add_argument("cold")
     p.add_argument("hot")
-    p.add_argument("--baud", type=int, default=9600)
+    p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
     p.add_argument("--size", type=int, default=20000)
     a = ap.parse_args(argv)
     return {"selftest": cmd_selftest, "pair": cmd_pair}[a.cmd](a)
