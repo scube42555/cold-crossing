@@ -467,8 +467,13 @@ Rebuild and re-hash the bundle whenever the code changes.
 
 ```bash
 cd ~
+# A rebuild: keep your small files first, then remove the old bundle (below). Skip this on a first install.
+mkdir -p ~/keep; O=~/cold-bundle/cold-crossing
+for f in cold-public.json cold-cardano.json address-book.enc; do [ -e "$O/$f" ] && cp -a "$O/$f" ~/keep/; done
+[ -d "$O/bridge-work" ] && cp -a "$O/bridge-work" ~/keep/ && rm -rf ~/keep/bridge-work/optical-sessions
+rm -rf ~/cold-bundle                    # never unpack over an older bundle (below)
+
 sha256sum cold-bundle.tar.gz            # must match the number on your paper
-test -e cold-bundle && mv cold-bundle cold-bundle.old   # never unpack over an older bundle (below)
 tar -xzf cold-bundle.tar.gz && cd cold-bundle
 tar -xzf node-v22.23.4-linux-x64.tar.gz
 export PATH="$PWD/node-v22.23.4-linux-x64/bin:$PATH"
@@ -481,14 +486,20 @@ PYTHONPATH=pylibs python3 -c "import cv2, numpy; print(cv2.__version__)"
 (cd prover-keys && sha256sum -c SHA256SUMS)
 # for wnight: every file must say OK
 (cd wnight && sha256sum -c SHA256SUMS)
+# A rebuild: put your small files back, then check that no stale nested package is left (prints "clean")
+cp -a ~/keep/*.json ~/keep/address-book.enc . 2>/dev/null; [ -d ~/keep/bridge-work ] && cp -a ~/keep/bridge-work .
+ls node_modules/@noble/curves/node_modules 2>/dev/null || echo clean
 ```
 
 **Unpack into an empty place, never over an older bundle.** `tar` replaces the files the new bundle has but leaves every
 file the old one had and the new one does not, and Node may load those: on 2026-12-13 a stale
 `node_modules/@noble/curves/node_modules/@noble/hashes` from the 2026-12-01 bundle made `bridge-seal` fail with
-"Uint8Array expected", although every script in `dist/` matched the new build. Move the old folder aside (above), bring
-your wallet files over (`cold-public.json`, `cold-cardano.json`, `address-book.enc`, and a bridge folder's
-`bridge-config.json`, `bridge-operator.json` and its own `cold-public.json`), and delete the old folder once the new one works.
+"Uint8Array expected", although every script in `dist/` matched the new build. Tails' RAM has no room for two unpacked
+bundles, so keep only the small files in `~/keep` (above): `cold-public.json`, `cold-cardano.json`, `address-book.enc`
+and the bridge folder (`bridge-config.json`, `bridge-operator.json`, its own `cold-public.json` and the books; its old
+session folders are left behind). Remove the old bundle, unpack the new one straight into your home folder, put the files
+back, and delete `~/keep` once the new bundle works. Keep `~/keep` and a `--secrets` file (`OPTICAL-DESIGN.md`, G9) outside the
+bundle folder, so they are never packed or replaced with it.
 
 Run everything from your home folder. On Tails it is in RAM, so you copy the bundle again after each reboot unless you use
 Persistent Storage. The `ledger loads` line is the check that matters for an older CPU: if it fails, keep the exact error.
