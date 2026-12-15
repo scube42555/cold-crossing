@@ -1,0 +1,386 @@
+# Own Midnight Preprod endpoints: the node box
+
+Blockfrost, our Preprod indexer and node, is shutting down; Midnight no longer hosts Preprod. This box replaces it for
+the hot side: a Midnight node (archive) and the Midnight indexer, with the Cardano Preprod node and db-sync the Midnight
+node needs. Nothing here touches the cold machine. Not yet built (2026-12-15).
+
+**Where each piece comes from.** Every download is the project's own: GitHub releases of IntersectMBO (Cardano node,
+db-sync), Input Output (Mithril) and midnightntwrk (Midnight node), PostgreSQL's own apt repository, and Docker Hub for
+the indexer. Check each one as the steps say: a checksum file from the release, a signed apt repository, or an image
+pinned by digest. A checksum from the same release page catches a damaged or swapped download, not a compromised
+release.
+
+| Piece | Source | Check |
+|---|---|---|
+| cardano-node 11.0.1 | `github.com/IntersectMBO/cardano-node/releases` | `cardano-node-11.0.1-sha256sums.txt` |
+| Mithril client 2650.0 | `github.com/input-output-hk/mithril/releases` | `CHECKSUM.asc` (signed) |
+| Mithril Preprod snapshot | `aggregator.release-preprod.api.mithril.network` | verified by the client against Mithril's genesis key |
+| PostgreSQL 17 | `apt.postgresql.org` (PGDG) | apt signature, key `ACCC4CF8` |
+| cardano-db-sync 13.7.1.0 | `github.com/IntersectMBO/cardano-db-sync/releases` | **no checksum file**: GitHub's HTTPS only; or its image, pinned below |
+| db-sync config | `book.world.dev.cardano.org/environments/preprod/` | none: a small JSON, read it |
+| midnight-node 2.1.300 | `github.com/midnightntwrk/midnight-node/releases` | `SHA256SUMS` |
+| indexer 4.4.101 | Docker Hub `midnightntwrk/indexer-standalone` | digest `sha256:40932f15…92372d7` |
+| Docker | Docker's apt repository (`download.docker.com`) or the distribution's `docker.io` with the compose plugin | apt signature |
+
+Sources, read 2026-12-15: Midnight's [Cardano node](https://docs.midnight.network/nodes/cardano-node.md),
+[db-sync](https://docs.midnight.network/nodes/cardano-db-sync.md), [full node](https://docs.midnight.network/nodes/full-node),
+[RPC node](https://docs.midnight.network/nodes/rpc-node.md), [indexer](https://docs.midnight.network/nodes/run-an-indexer.md)
+and [support matrix](https://docs.midnight.network/relnotes/support-matrix.md) pages, and the
+[node 2.1.300 release](https://github.com/midnightntwrk/midnight-node/releases/tag/node-2.1.300). Lines marked
+**(ours)** are not from those pages: they fill a gap the docs leave, and are untested.
+
+## Versions
+
+| Part | Version | Why this one |
+|---|---|---|
+| cardano-node (Preprod) | 11.0.1 | Midnight's docs pair db-sync 13.7.1.0 with it. The owner's other box runs 11.1.2; no doc says db-sync 13.7.1.0 supports it, so this box runs its own 11.0.1 |
+| cardano-db-sync | 13.7.1.0 | as above |
+| PostgreSQL | 17 | the db-sync page |
+| midnight-node | **2.1.300** | the support matrix; its runtime (spec 2001300) is enacted on Preprod since block 3,762,640, and a 2.1.101 node stops importing there. The full-node page still names 2.1.101: out of date |
+| midnight-indexer | 4.4.101 (`midnightntwrk/indexer-standalone`) | the support matrix |
+
+The 3.0 node pre-releases (alpha, beta) are a separate line, presumably for ledger 10: not for this box.
+
+## Hardware and system
+
+- 8 cores, 32 GB RAM, 1-2 TB NVMe with good random I/O, wired network, always on.
+  The docs give numbers only for the Cardano Preprod node (16 GB RAM, 4 cores, 40 GB NVMe, 30,000 IOPS); none for
+  db-sync, the Midnight node or the indexer. An archive Midnight node is larger than a pruned one. The disk headroom
+  is also for a ledger 10 re-index, which last time (ledger 9) meant building the index again from genesis.
+- Ubuntu 24.04+ or Debian 13+ (GLIBC 2.39 or newer: `ldd --version`).
+- A user `midnight` (every path below assumes `/home/midnight`):
+  ```
+  sudo adduser midnight
+  sudo usermod -aG sudo midnight
+  su - midnight
+  ```
+- `~/.local/bin` on the PATH (**ours**): `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc`
+
+## 1. Cardano Preprod node 11.0.1
+
+**Install** (downloaded once and checked before unpacking, **ours**; the docs pipe `curl` into `tar`):
+```
+VERSION="11.0.1"
+ARCH="linux-amd64"
+BASE="https://github.com/IntersectMBO/cardano-node/releases/download/${VERSION}"
+mkdir -p ~/tmp ~/.local/bin ~/.local/share && cd ~/tmp
+curl -L -O "$BASE/cardano-node-${VERSION}-${ARCH}.tar.gz"
+curl -L -O "$BASE/cardano-node-${VERSION}-sha256sums.txt"
+sha256sum -c --ignore-missing cardano-node-${VERSION}-sha256sums.txt      # cardano-node-11.0.1-linux-amd64.tar.gz: OK
+tar -xzf cardano-node-${VERSION}-${ARCH}.tar.gz -C ~/.local/bin --strip-components=2 ./bin
+tar -xzf cardano-node-${VERSION}-${ARCH}.tar.gz -C ~/.local/share --strip-components=1 ./share
+chmod +x ~/.local/bin/cardano-*
+cardano-node --version            # cardano-node 11.0.1 - linux-x86_64 - ghc-9.6
+ls ~/.local/share/preprod         # config.json, topology.json, ...
+```
+
+**Fast start with a Mithril snapshot** (minutes instead of days). Only the client is needed. The docs install it with
+a script from Mithril's `main` branch and its "unstable" build; this takes the stable release 2650.0 (2026-12-10)
+instead, checked against its signed checksum file (**ours**):
+```
+mkdir -p ~/tmp/mithril && cd ~/tmp/mithril
+M=2650.0
+curl -L -O https://github.com/input-output-hk/mithril/releases/download/$M/mithril-$M-linux-x64.tar.gz
+curl -L -O https://github.com/input-output-hk/mithril/releases/download/$M/CHECKSUM.asc
+grep "mithril-$M-linux-x64.tar.gz" CHECKSUM.asc | sha256sum -c -      # OK
+tar -tzf mithril-$M-linux-x64.tar.gz | head                          # where mithril-client sits in it
+tar -xzf mithril-$M-linux-x64.tar.gz && chmod +x mithril-client && ./mithril-client --version
+export CARDANO_NETWORK=preprod
+export AGGREGATOR_ENDPOINT=https://aggregator.release-preprod.api.mithril.network/aggregator
+export GENESIS_VERIFICATION_KEY=$(wget -q -O - https://raw.githubusercontent.com/input-output-hk/mithril/main/mithril-infra/configuration/release-preprod/genesis.vkey)
+export ANCILLARY_VERIFICATION_KEY=$(wget -q -O - https://raw.githubusercontent.com/input-output-hk/mithril/main/mithril-infra/configuration/release-preprod/ancillary.vkey)
+export SNAPSHOT_DIGEST=latest
+./mithril-client cardano-db snapshot show $SNAPSHOT_DIGEST
+./mithril-client cardano-db download --include-ancillary $SNAPSHOT_DIGEST
+mkdir -p ~/cardano-data && mv ~/tmp/mithril/db ~/cardano-data/
+```
+`CHECKSUM.asc` is also signed: `gpg --verify CHECKSUM.asc` checks it once Mithril's release key (named in its
+releases' notes) is imported. If `grep … | sha256sum -c -` finds no line, read the file: its format is what counts.
+
+**Run it as a service**, `/etc/systemd/system/cardano-node.service`:
+```
+[Unit]
+Description=Cardano Preprod node
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=midnight
+Type=simple
+WorkingDirectory=/home/midnight/cardano-data
+ExecStart=/home/midnight/.local/bin/cardano-node run \
+  --topology /home/midnight/.local/share/preprod/topology.json \
+  --database-path /home/midnight/cardano-data/db \
+  --socket-path /home/midnight/cardano-data/db/node.socket \
+  --host-addr 0.0.0.0 --port 3001 \
+  --config /home/midnight/.local/share/preprod/config.json
+KillSignal=SIGINT
+Restart=always
+RestartSec=5
+LimitNOFILE=32768
+
+[Install]
+WantedBy=multi-user.target
+```
+```
+sudo systemctl daemon-reload && sudo systemctl enable --now cardano-node
+journalctl -fu cardano-node
+export CARDANO_NODE_SOCKET_PATH="$HOME/cardano-data/db/node.socket"
+cardano-cli query tip --testnet-magic 1      # "syncProgress": "100.00" when caught up
+```
+
+## 2. PostgreSQL 17
+
+```
+sudo apt install curl ca-certificates -y
+sudo install -d /usr/share/postgresql-common/pgdg
+sudo curl -s -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
+sudo sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+sudo apt update && sudo apt -y install postgresql-17 postgresql-server-dev-17
+```
+
+**The database and its user.** Pick a new password for this box only (it is no wallet secret, but keep it off the hot
+machine and out of any repo):
+```
+sudo -i -u postgres psql
+  CREATE USER midnight WITH PASSWORD '<password>';
+  ALTER ROLE midnight WITH SUPERUSER CREATEDB;
+  CREATE DATABASE cexplorer;
+  \q
+read -rs POSTGRES_PASSWORD
+printf '/var/run/postgresql:5432:cexplorer:midnight:%s\nlocalhost:5432:cexplorer:midnight:%s\n' "$POSTGRES_PASSWORD" "$POSTGRES_PASSWORD" > ~/.pgpass
+chmod 600 ~/.pgpass
+psql -h /var/run/postgresql -U midnight -d cexplorer -c "SELECT current_user, now();"
+```
+(The `localhost` line is **ours**: the Midnight node connects over TCP, see step 4.)
+
+**Tuning**, in `/etc/postgresql/17/main/postgresql.conf`. The docs' example (`shared_buffers = 16GB`,
+`effective_cache_size = 48GB`, `maintenance_work_mem = 4GB`, `max_parallel_maintenance_workers = 4`) is for mainnet on
+a large host. For Preprod on 32 GB (**ours**): `shared_buffers = 8GB`, `effective_cache_size = 20GB`,
+`maintenance_work_mem = 2GB`, `max_parallel_maintenance_workers = 4`. Then `sudo systemctl restart postgresql`.
+
+**TLS.** Node 2.x reaches db-sync's database "over TLS only"; the docs give no steps. On Debian and Ubuntu the
+PostgreSQL packages usually turn TLS on already, with the system's self-signed certificate (**ours**, check it):
+```
+psql "host=localhost dbname=cexplorer user=midnight sslmode=require" -c "SHOW ssl;"     # on
+```
+If it says `off`: set `ssl = on` with `ssl_cert_file` and `ssl_key_file` in `postgresql.conf` (for example the
+`ssl-cert` package's `/etc/ssl/certs/ssl-cert-snakeoil.pem` and `/etc/ssl/private/ssl-cert-snakeoil.key`), restart, and
+check again. Whether the node accepts a self-signed certificate is not documented: step 4's log tells.
+
+## 3. Cardano db-sync 13.7.1.0
+
+The release has **no checksum file**: this download rests on GitHub's HTTPS alone. Write down its SHA-256
+(`sha256sum cardano-db-sync-13.7.1.0-linux.tar.gz`) so a later download can be compared. The release also links an
+official image, `ghcr.io/intersectmbo/cardano-db-sync:13.7.1.0` (digest
+`sha256:b84a0b8b281fa36da1f137668d2079d5758718ae8c1f36ebf5d11063ad915af9`, read 2026-12-15), if you prefer Docker
+for it as for the indexer; the steps below are the docs' tarball way.
+```
+mkdir -p ~/tmp && cd ~/tmp
+curl -L -O https://github.com/IntersectMBO/cardano-db-sync/releases/download/13.7.1.0/cardano-db-sync-13.7.1.0-linux.tar.gz
+tar -xzf cardano-db-sync-13.7.1.0-linux.tar.gz
+cp bin/* ~/.local/bin/ && chmod +x ~/.local/bin/cardano-db-sync*
+cardano-db-sync --version
+mv ~/tmp/schema ~/cardano-data/
+cd ~/cardano-data
+curl -O https://book.world.dev.cardano.org/environments/preprod/db-sync-config.json
+sed -i 's|"NodeConfigFile": "config.json"|"NodeConfigFile": "/home/midnight/.local/share/preprod/config.json"|' db-sync-config.json
+```
+
+`/etc/systemd/system/cardano-db-sync.service`:
+```
+[Unit]
+Description=Cardano db-sync (Preprod)
+After=cardano-node.service postgresql.service
+Requires=cardano-node.service
+
+[Service]
+User=midnight
+Type=simple
+Environment="PGPASSFILE=/home/midnight/.pgpass"
+WorkingDirectory=/home/midnight/cardano-data
+ExecStart=/home/midnight/.local/bin/cardano-db-sync \
+  --config /home/midnight/cardano-data/db-sync-config.json \
+  --socket-path /home/midnight/cardano-data/db/node.socket \
+  --schema-dir /home/midnight/cardano-data/schema \
+  --state-dir /home/midnight/cardano-data/db-sync-state
+KillSignal=SIGINT
+Restart=always
+RestartSec=10
+LimitNOFILE=32768
+
+[Install]
+WantedBy=multi-user.target
+```
+```
+sudo systemctl daemon-reload && sudo systemctl enable --now cardano-db-sync
+journalctl -fu cardano-db-sync        # may sit 5-20 minutes initializing
+psql -d cexplorer -c "SELECT block_no, slot_no, time FROM block ORDER BY id DESC LIMIT 1;"
+psql -d cexplorer -c "SELECT 100 * (EXTRACT(epoch FROM (MAX(time) AT TIME ZONE 'UTC')) - EXTRACT(epoch FROM (MIN(time) AT TIME ZONE 'UTC'))) / (EXTRACT(epoch FROM (NOW() AT TIME ZONE 'UTC')) - EXTRACT(epoch FROM (MIN(time) AT TIME ZONE 'UTC'))) AS sync_percent FROM block;"
+```
+db-sync has no snapshot to start from here: it reads Preprod from genesis, which can take many hours. **Wait for at
+least 99 %** before step 4.
+
+## 4. Midnight node 2.1.300, archive
+
+**Install:**
+```
+mkdir -p ~/data ~/res ~/tmp && cd ~/tmp
+curl -L -O https://github.com/midnightntwrk/midnight-node/releases/download/node-2.1.300/midnight-node-2.1.300-linux-amd64.tar.gz
+curl -L -O https://github.com/midnightntwrk/midnight-node/releases/download/node-2.1.300/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS       # midnight-node-2.1.300-linux-amd64.tar.gz: OK
+tar -xvzf midnight-node-2.1.300-linux-amd64.tar.gz
+mv ~/tmp/midnight-node ~/.local/bin/ && mv ~/tmp/res/* ~/res/
+ls ~/res/preprod/chain-spec-raw.json
+```
+(The URL follows the 2.1.101 page's pattern; the 2.1.300 release lists that file name. If the tarball's layout
+differs, `tar -tzf` shows it.)
+
+**Its settings**, `/home/midnight/midnight-node.env`, mode 600. This is systemd's format: no `export`, no quotes
+(**ours**):
+```
+CFG_PRESET=preprod
+CARDANO_SECURITY_PARAMETER=2160
+DB_SYNC_POSTGRES_CONNECTION_STRING=postgresql://midnight:<password>@localhost:5432/cexplorer
+```
+
+`/etc/systemd/system/midnight-node.service` (**ours**: the docs give only the command):
+```
+[Unit]
+Description=Midnight node (Preprod, archive)
+After=cardano-db-sync.service postgresql.service
+Wants=network-online.target
+
+[Service]
+User=midnight
+Type=simple
+EnvironmentFile=/home/midnight/midnight-node.env
+WorkingDirectory=/home/midnight
+ExecStart=/home/midnight/.local/bin/midnight-node \
+  --chain /home/midnight/res/preprod/chain-spec-raw.json \
+  --base-path /home/midnight/data \
+  --state-pruning archive --blocks-pruning archive \
+  --rpc-port 9944 --rpc-methods Safe \
+  --rpc-external --rpc-cors all
+KillSignal=SIGINT
+Restart=always
+RestartSec=10
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+- **Archive from the very first start.** The pruning mode is fixed when `~/data` is created; the indexer refuses a
+  pruned node ("State already discarded"), and changing it later means deleting `~/data` and syncing again.
+- **`--rpc-external --rpc-cors all`** let the hot machine reach port 9944 over the LAN: without them the node listens on
+  localhost only, and answers 403 to a request whose `Host` is the box's address. `all` turns that check off, so the
+  firewall below must limit 9944 to the hot machine. `--rpc-methods Safe` keeps the unsafe methods off.
+
+```
+sudo systemctl daemon-reload && sudo systemctl enable --now midnight-node
+journalctl -fu midnight-node
+```
+In the log: `Using candidate data source configuration` (it reached db-sync's database); a peer count above 0; `best: #`
+climbing. `Could not connect to database` means the connection string, the password or TLS (step 2). A repeating
+`Verification failed for block` means db-sync is not caught up yet. `Idle (0 peers)`: the docs list no Preprod boot
+nodes on that page; the chain spec should carry them, and Midnight's boot-node page has them if not.
+```
+curl -s -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"system_syncState","params":[]}' http://127.0.0.1:9944
+curl -s -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"state_getRuntimeVersion","params":[]}' http://127.0.0.1:9944 | grep -o '"specVersion":[0-9]*'   # 2001300
+```
+(`system_syncState` shows `currentBlock` against `highestBlock`, **ours**.)
+
+## 5. Midnight indexer 4.4.101
+
+Docker with Compose 2.40 or newer (`docker compose version`).
+```
+mkdir -p ~/indexer && cd ~/indexer
+printf 'NETWORK_ID=preprod\nNODE_URL=ws://localhost:9944\nINDEXER_SECRET=%s\n' "$(openssl rand -hex 32)" > .env
+chmod 600 .env        # keep a copy: the secret encrypts what the indexer stores
+```
+`compose.yaml` (the docs' file, except `APP__INFRA__API__ADDRESS`, so the hot machine can reach it, and the image pinned
+by its digest, read from Docker Hub on 2026-12-15, so a re-pushed tag cannot change what runs):
+```
+services:
+  indexer:
+    image: midnightntwrk/indexer-standalone:4.4.101@sha256:40932f157a1a5b6067017022395ee322c2b79b65966a11a86c8166f4692372d7
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - indexer_data:/data
+    secrets:
+      - source: indexer_secret
+        target: indexer_secret
+        uid: "10001"
+        mode: 0400
+    environment:
+      APP__APPLICATION__NETWORK_ID: "${NETWORK_ID:?set NETWORK_ID in .env}"
+      APP__INFRA__NODE__URL: "${NODE_URL:?set NODE_URL in .env}"
+      APP__INFRA__SPO_NODE__URL: "${NODE_URL:?set NODE_URL in .env}"
+      APP__INFRA__SPO_NODE__BLOCKFROST_ID: "${BLOCKFROST_ID:-not-using-spo}"
+      APP__INFRA__SECRET_FILE: "/run/secrets/indexer_secret"
+      APP__INFRA__API__ADDRESS: "0.0.0.0"
+      APP__TELEMETRY__METRICS__ENABLED: "true"
+      APP__TELEMETRY__METRICS__ADDRESS: "127.0.0.1"
+
+secrets:
+  indexer_secret:
+    environment: INDEXER_SECRET
+
+volumes:
+  indexer_data:
+```
+The stake-pool part wants a Blockfrost ID; the placeholder `not-using-spo` is the docs' own, and we use no stake data.
+```
+docker compose up -d
+docker compose logs -f indexer
+curl -s -w '%{http_code}\n' http://127.0.0.1:8088/ready          # 503 while catching up, 200 when caught up
+curl -s http://127.0.0.1:9000/metrics | grep -E '^indexer_(block_height|node_block_height|caught_up)'
+curl -s -X POST http://127.0.0.1:8088/api/v4/graphql -H 'content-type: application/json' -d '{"query":"{ block { height hash } }"}'
+```
+The indexer can start once the node is running; it follows the node as it syncs.
+
+## 6. Firewall (ours)
+
+Only the hot machine may reach the node's RPC and the indexer; Cardano and Midnight peers need only outgoing
+connections.
+```
+sudo ufw default deny incoming
+sudo ufw allow from <hot machine's IP> to any port 9944,8088 proto tcp
+sudo ufw allow ssh        # if you manage the box over SSH: better, from your own machine's IP only
+sudo ufw enable
+```
+
+## 7. Disk to watch
+
+```
+du -sh ~/cardano-data/db ~/data /var/lib/postgresql /var/lib/docker/volumes/indexer_indexer_data
+df -h /
+```
+Note the sizes once everything has caught up: they are the first real numbers for this setup.
+
+## 8. Pointing the hot side at the box
+
+On the hot machine, before `optical_hot.py` (or any hot script), with the box's LAN address:
+```
+export INDEXER_HTTP_URL=http://<box>:8088/api/v4/graphql
+export INDEXER_WS_URL=ws://<box>:8088/api/v4/graphql/ws
+export NODE_URL=http://<box>:9944
+```
+`NODE_URL` is turned into `ws://` for the wallet's connection. With all three set, no Blockfrost token is needed
+(`config.ts`, since 2026-12-15); with only some set, the rest still come from Blockfrost and the token is asked for.
+
+First checks, read-only, in this order:
+1. The box's indexer and Blockfrost give the same block hash at the same height, and the box is at the tip.
+2. `hot-watch` for the cold address through the box: its snapshot's SHA-256 equals one taken through Blockfrost the
+   same minute.
+3. `sponsor-sync` through the box, from the saved state.
+4. Then a goal over light: `status`, then a 1-NIGHT `transfer`, then a shielded send (the zswap feed reads the indexer).
+
+## 9. Upkeep
+
+- **Before any node upgrade, copy `~/data`:** a node release can be one-way (2.1.101 left 1.0.400 unable to open its
+  data folder).
+- **A cardano-node upgrade** means replaying db-sync's database, not just swapping the binary.
+- **Ledger 10** (no versions or dates published yet; the 3.0 node is in beta): expect a new node and indexer, and a
+  re-index from genesis (`docker compose down -v && docker compose up -d`). Watch the support matrix.

@@ -60,7 +60,10 @@ const withToken = (url: string, projectId: string): string =>
 /** Preprod and mainnet are served by Blockfrost, which needs a project token for that network. */
 const blockfrost = (net: 'preprod' | 'mainnet'): Omit<Endpoints, 'proofServer'> => {
   const projectId = process.env.BLOCKFROST_PROJECT_ID?.trim();
-  if (!projectId) throw new Error(`BLOCKFROST_PROJECT_ID is not set. ${net} needs a Blockfrost Midnight ${net} project token.`);
+  if (!projectId) {
+    throw new Error(`BLOCKFROST_PROJECT_ID is not set. ${net} needs a Blockfrost Midnight ${net} project token, or all three of ` +
+      'INDEXER_HTTP_URL, INDEXER_WS_URL and NODE_URL set to your own indexer and node (NODE-BOX.md).');
+  }
   if (!projectId.startsWith(`night${net}`)) {
     throw new Error(`BLOCKFROST_PROJECT_ID does not look like a Midnight ${net} project ID (those start with "night${net}").`);
   }
@@ -94,14 +97,16 @@ const defaultEndpoints = (net: NetworkName): Omit<Endpoints, 'proofServer'> => {
 /**
  * Hot machine endpoints, from the docs' environment reference. Override any of them with
  * INDEXER_HTTP_URL, INDEXER_WS_URL, NODE_URL or PROOF_SERVER_URL. The URLs on preprod and mainnet
- * contain your Blockfrost token: never print or log them.
+ * contain your Blockfrost token: never print or log them. With all three of the first set (your own
+ * node and indexer, NODE-BOX.md) no default is used, so preprod and mainnet need no Blockfrost token.
  */
 export const hotEndpoints = (): Endpoints => {
-  const d = defaultEndpoints(NETWORK);
+  const own = { indexerHttpUrl: override('INDEXER_HTTP_URL'), indexerWsUrl: override('INDEXER_WS_URL'), node: override('NODE_URL') };
+  const d = own.indexerHttpUrl && own.indexerWsUrl && own.node ? undefined : defaultEndpoints(NETWORK);
   return {
-    indexerHttpUrl: override('INDEXER_HTTP_URL') ?? d.indexerHttpUrl,
-    indexerWsUrl: override('INDEXER_WS_URL') ?? d.indexerWsUrl,
-    node: override('NODE_URL') ?? d.node,
+    indexerHttpUrl: own.indexerHttpUrl ?? d!.indexerHttpUrl,
+    indexerWsUrl: own.indexerWsUrl ?? d!.indexerWsUrl,
+    node: own.node ?? d!.node,
     // The proof server is always local, on every network, because it handles private data. It receives the
     // sponsor's DUST secret key inside each proof request. See the README before pointing this at a LAN host.
     proofServer: override('PROOF_SERVER_URL') ?? 'http://127.0.0.1:6300',
