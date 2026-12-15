@@ -354,7 +354,11 @@ class Cold:
         self.say("  in groups: %s" % ad.groups(addr.text))
         self.say(NEW_ADDRESS)
         while True:
-            word = self.ask("Type a name to keep it in the address book, once to use it this time only, or nothing to stop: ")
+            self.say("What now? Type one of:")
+            self.say("  a name (for example savings)  to save it in the address book under that name and use it")
+            self.say("  the word once                 to use it for this transfer only, without saving it")
+            self.say("  nothing (just Enter)          to stop here; nothing is signed")
+            word = self.ask("Name, once, or Enter: ")
             if word == "once":
                 return addr.text
             if not word:
