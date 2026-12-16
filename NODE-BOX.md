@@ -176,16 +176,21 @@ export AGGREGATOR_ENDPOINT=https://aggregator.release-preprod.api.mithril.networ
 export GENESIS_VERIFICATION_KEY=$(curl -fsSL https://raw.githubusercontent.com/input-output-hk/mithril/main/mithril-infra/configuration/release-preprod/genesis.vkey)
 export ANCILLARY_VERIFICATION_KEY=$(curl -fsSL https://raw.githubusercontent.com/input-output-hk/mithril/main/mithril-infra/configuration/release-preprod/ancillary.vkey)
 ./mithril-client cardano-db download --include-ancillary --download-dir . latest
+rm -rf db/ledger                          # the 11.1.3 ledger state: 11.0.1 rebuilds its own from the chain files
 cd ~/midnight-preprod
 docker compose create                     # makes the volumes, starts nothing
-docker run --rm -v "$PWD/mithril/db:/src:ro" -v midnight-preprod_cardano-db:/data alpine sh -c 'cp -a /src /data/db'
-docker compose up -d
-docker compose logs -f cardano-node       # a replay from the snapshot, not from genesis
+docker run --rm -v "$HOME/midnight-preprod/mithril/db:/src:ro" -v midnight-preprod_cardano-db:/data alpine sh -c 'cp -a /src /data/db'
+docker run --rm -v midnight-preprod_cardano-db:/data alpine du -sh /data/db      # about 20G, not 4.0K
+docker compose up -d cardano-node postgres cardano-db-sync ogmios proof-server   # the Midnight node after its data
+docker compose logs -f cardano-node       # replaying the ledger from the snapshot's blocks, not syncing from genesis
 rm -rf ~/midnight-preprod/mithril         # once the node runs
 ```
-The snapshot's nodes ran 11.1.3; this project runs 11.0.1. The chain files are the same for any version; if 11.0.1
-cannot read the ancillary ledger state, it drops it and rebuilds the ledger from the downloaded blocks (hours, not a
-day). db-sync has no such shortcut: it reads the chain from genesis through the node (about a day on tela), and the
+The snapshot's nodes ran 11.1.3 (the client says so, and offers a `snapshot-converter` for 11.1.3: not for this
+project); this project runs 11.0.1, which Midnight pairs with db-sync 13.7.1.0 and Ogmios v7.0.0. The chain files
+(`immutable/`) are the same for any version; the ledger state (`ledger/`) is left out and 11.0.1 rebuilds it from the
+blocks. On magenta2 (2026-12-16) the node was at 100% about an hour after `up`. Give the copy a full path: `$PWD` is
+wherever the shell stands, and a missing source folder is created empty by Docker and copied as such. db-sync has no
+such shortcut: it reads the chain from genesis through the node (about a day on tela), and the
 Midnight node waits for it.
 `NODE_KEY` is the node's peer-to-peer identity, not a wallet key; a fresh one per box, so two boxes never share one.
 The secrets stay in `.env` (mode 600) and in the containers' environment: nothing a hot-side user should see.

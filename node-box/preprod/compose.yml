@@ -69,9 +69,10 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       cardano-node: { condition: service_started }
-    # The node's own config (copied from its image into ./cardano-config), so db-sync and the node agree.
-    command: ["run", "--config", "/config/db-sync-config.json", "--socket-path", "/node-ipc/node.socket"]
+    # NETWORK makes the image's entrypoint use its built-in Preprod config and the socket at /node-ipc/node.socket,
+    # as on tela. Without it the entrypoint passes the command straight to db-sync, which refuses `run`.
     environment:
+      NETWORK: preprod
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: cexplorer
