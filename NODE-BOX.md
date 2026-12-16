@@ -2,7 +2,11 @@
 
 Blockfrost, our Preprod indexer and node, is shutting down; Midnight no longer hosts Preprod. This box replaces it for
 the hot side: a Midnight node (archive) and the Midnight indexer, with the Cardano Preprod node and db-sync the Midnight
-node needs. Nothing here touches the cold machine. Not yet built (2026-12-15).
+node needs. Nothing here touches the cold machine.
+
+**Built 2026-12-16 on `tela`** (`192.168.42.110`, also named `docker`), **with Docker**: see "As built" below.
+Steps 1-5 are the docs' native way, written first (2026-12-15) and not used; they stay as the reference for each
+piece's settings. Not yet compared with Blockfrost or used by the hot side (still syncing, 2026-12-16).
 
 **Where each piece comes from.** Every download is the project's own: GitHub releases of IntersectMBO (Cardano node,
 db-sync), Input Output (Mithril) and midnightntwrk (Midnight node), PostgreSQL's own apt repository, and Docker Hub for
@@ -40,6 +44,72 @@ and [support matrix](https://docs.midnight.network/relnotes/support-matrix.md) p
 | midnight-indexer | 4.4.101 (`midnightntwrk/indexer-standalone`) | the support matrix |
 
 The 3.0 node pre-releases (alpha, beta) are a separate line, presumably for ledger 10: not for this box.
+
+On `tela`, db-sync 13.7.1.0 runs against the owner's own cardano-node **11.1.2** (not 11.0.1) and reached the tip
+on 2026-12-16 with no errors seen: one data point, not a support statement.
+
+## As built: `tela` with Docker (2026-12-16)
+
+The hot machine is `192.168.42.30`. Its `docker` CLI uses the context `docker_tela` (`ssh://docker`), so **every
+`docker` command typed on the hot machine runs on tela**; the hot machine has no Docker daemon of its own.
+
+The node, Postgres, db-sync and Ogmios come from Midnight's compose project in `~/midnight-node-docker` on tela
+(`compose.yml`, `compose-partner-chains.yml` and the owner's `compose-local.yml`, network
+`midnight-node-docker_default`). The indexer and the proof server were started by hand with `docker run`.
+
+| Container | Image | Published on tela | Notes |
+|---|---|---|---|
+| cardano node | none (native) | 3001 | The owner's host cardano-node 11.1.2, Preprod config and socket in `/ada/preprod`. The compose services `cardano-node` and `ogmios` are `alpine` placeholders (`sleep infinity`) |
+| `db-sync-postgres` | `postgres:17` | not published | TLS on (`--ssl=on`, self-signed cert in `./certs`); user **`midnight`**, database `cexplorer` |
+| `cardano-db-sync` | `ghcr.io/intersectmbo/cardano-db-sync:13.7.1.0` | none | reads the host socket `/ada/preprod/db/node.socket` |
+| `cardano-ogmios` | `cardanosolutions/ogmios:latest` | 1337 | `--host 0.0.0.0`; **pin a tagged release** (it reports a nightly build) |
+| `midnight-node` | `midnightntwrk/midnight-node:2.1.300` | 9944, 9615, 30333 | `--state-pruning archive --blocks-pruning archive`; `APPEND_ARGS` adds `--rpc-external --rpc-cors all --prometheus-external`. Connects to `postgres:5432/cexplorer?sslmode=require` |
+| `midnight-indexer` | `midnightntwrk/indexer-standalone:4.4.101` | `192.168.42.110:8088` | see below |
+| `proof-server` | `midnightntwrk/proof-server:9.0.2` | `192.168.42.110:6300` | see below |
+| `portainer` | `portainer/portainer-ce:latest` | 9443 | management UI; holds the Docker socket |
+
+Image digests pulled (2026-12-16): node `sha256:7d9c59e6…56803aad`, indexer `sha256:119f35db…bd54499d` (the
+multi-arch index; its amd64 image is step 5's `40932f15…92372d7`, the same build), proof server
+`sha256:787ef99d…bda63dc64`, db-sync `sha256:b84a0b8b…ad915af9` (as step 3), postgres `sha256:97fb5337…9a455af1a9`.
+`docker image inspect <image> --format '{{.RepoDigests}}'` shows them in full.
+
+**The indexer.** It must be on the node's network and be told where the node is: its built-in config
+(`/opt/indexer-standalone/config.yaml`) points `node` and `spo_node` at `ws://localhost:9944`, which inside its own
+container is itself. Started that way (default `bridge` network, no URL, restart policy `no`) it retried for about five
+minutes, exited, and stayed down. As run now:
+```
+docker rm midnight-indexer
+export APP__INFRA__SECRET=$(openssl rand -hex 32)
+docker run -d --name midnight-indexer --restart unless-stopped \
+  --network midnight-node-docker_default \
+  -p 192.168.42.110:8088:8088 \
+  -v indexer-data:/data \
+  -e APP__APPLICATION__NETWORK_ID=preprod \
+  -e APP__INFRA__NODE__URL=ws://midnight-node:9944 \
+  -e APP__INFRA__SPO_NODE__URL=ws://midnight-node:9944 \
+  -e APP__INFRA__SPO_NODE__BLOCKFROST_ID=dummy-not-using-spo \
+  -e APP__INFRA__SECRET \
+  midnightntwrk/indexer-standalone:4.4.101
+unset APP__INFRA__SECRET
+```
+The secret only encrypts what the indexer stores; a new random one is fine while its database is empty. The image's
+config accepts a placeholder Blockfrost ID when the stake-pool features are not used, so the indexer does not depend on
+Blockfrost.
+
+**The proof server.** It receives the sponsor's DUST secret key in every proof request, so it is reachable from the
+hot machine only (firewall, step 6), and those requests cross the LAN unencrypted (the owner's choice, 2026-12-16,
+over running it on the hot machine at `127.0.0.1`):
+```
+docker run -d --name proof-server --restart unless-stopped \
+  -p 192.168.42.110:6300:6300 midnightntwrk/proof-server:9.0.2
+curl -s http://192.168.42.110:6300/version          # 9.0.2
+```
+`-p 127.0.0.1:6300:6300` publishes it to tela itself only; a `docker restart` keeps the old mapping, so changing it
+means `docker rm -f` and a new `docker run`. Its log ends with `listening on: 0.0.0.0:6300` once its parameters are
+loaded (it fetches them from `srs.midnight.network` and verifies them).
+
+**Progress seen.** db-sync was at about 34 % on 2026-12-15 and at the tip by 16:56 UTC on 2026-12-16. The Midnight
+node was then at block 946,235 of 3,868,337, about 24 blocks a second: roughly 34 hours to go if that rate holds.
 
 ## Hardware and system
 
@@ -342,8 +412,32 @@ The indexer can start once the node is running; it follows the node as it syncs.
 
 ## 6. Firewall (ours)
 
-Only the hot machine may reach the node's RPC and the indexer; Cardano and Midnight peers need only outgoing
-connections.
+Only the hot machine may reach the node's RPC, the indexer, Ogmios and the proof server; Cardano and Midnight peers
+need only outgoing connections, plus 30333 (Midnight) and 3001 (Cardano) incoming if the box should accept peers.
+
+**With Docker, ufw does not filter published ports.** Docker forwards their traffic to the containers through its own
+chains, which accept it before ufw's rules see it: on tela, 6300 and 8088 answered the whole LAN with ufw active. Two
+things limit them:
+- publish on one address (`-p 192.168.42.110:8088:8088`, or `127.0.0.1:` for something only tela itself uses: Postgres
+  is not published at all, and 9615 and 9443 should be `127.0.0.1` too);
+- a rule in Docker's `DOCKER-USER` chain, which ufw loads when it is put at the **end** of `/etc/ufw/after.rules`,
+  after the existing `COMMIT` (replace `<lan-if>` with tela's LAN interface, `ip -br addr`):
+  ```
+  # Docker-published ports: only the hot machine
+  *filter
+  :DOCKER-USER - [0:0]
+  -A DOCKER-USER -i <lan-if> -p tcp -m multiport --dports 6300,8088,1337,9944 ! -s 192.168.42.30 -j DROP
+  COMMIT
+  ```
+  ```
+  sudo ufw reload
+  sudo iptables -L DOCKER-USER -n -v --line-numbers     # one DROP line; remove a duplicate with iptables -D DOCKER-USER <n>
+  ```
+  `-i <lan-if>` keeps container-to-container traffic out of the rule. The `ufw-docker` helper is no shortcut here: its
+  standard rules let every private address (all of `192.168.x.x`) through. Check from a third LAN machine that
+  `curl -m 5 http://192.168.42.110:6300/version` times out, and from the hot machine that it still answers.
+
+Without Docker (steps 1-5), plain ufw is enough:
 ```
 sudo ufw default deny incoming
 sudo ufw allow from <hot machine's IP> to any port 9944,8088 proto tcp
@@ -356,16 +450,22 @@ sudo ufw enable
 ```
 du -sh ~/cardano-data/db ~/data /var/lib/postgresql /var/lib/docker/volumes/indexer_indexer_data
 df -h /
+docker system df -v        # with Docker: each volume's size
 ```
-Note the sizes once everything has caught up: they are the first real numbers for this setup.
+On tela, 2026-12-16 (node at about 24 %): `midnight-node-docker_midnight-data-testnet` (the archive node) **99.8 GB**,
+`midnight-node-docker_postgres-data` (db-sync, at the tip) 42.3 GB, `midnight-node-docker_db-sync-data` 3.3 GB,
+`indexer-data` 0.2 GB (just started). The node's share grows with its height; if it grew in proportion it would pass
+350 GB, so watch `df -h` while it syncs. Note the sizes again once everything has caught up.
 
 ## 8. Pointing the hot side at the box
 
-On the hot machine, before `optical_hot.py` (or any hot script), with the box's LAN address:
+On the hot machine, before `optical_hot.py` (or any hot script), with the box's LAN address (`<box>` is `docker` or
+`192.168.42.110` for tela):
 ```
 export INDEXER_HTTP_URL=http://<box>:8088/api/v4/graphql
 export INDEXER_WS_URL=ws://<box>:8088/api/v4/graphql/ws
 export NODE_URL=http://<box>:9944
+export PROOF_SERVER_URL=http://<box>:6300
 ```
 `NODE_URL` is turned into `ws://` for the wallet's connection. With all three set, no Blockfrost token is needed
 (`config.ts`, since 2026-12-15); with only some set, the rest still come from Blockfrost and the token is asked for.
@@ -383,4 +483,8 @@ First checks, read-only, in this order:
   data folder).
 - **A cardano-node upgrade** means replaying db-sync's database, not just swapping the binary.
 - **Ledger 10** (no versions or dates published yet; the 3.0 node is in beta): expect a new node and indexer, and a
-  re-index from genesis (`docker compose down -v && docker compose up -d`). Watch the support matrix.
+  re-index from genesis (`docker compose down -v && docker compose up -d`; on tela, where the indexer was started by
+  hand: `docker rm -f midnight-indexer && docker volume rm indexer-data`, then step "As built"'s `docker run` with the
+  new tag). Watch the support matrix.
+- **Pin by digest** when re-creating a container (`image@sha256:…`), so a re-pushed tag cannot change what runs; the
+  `latest` tags (Ogmios, Portainer) especially.
