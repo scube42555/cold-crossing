@@ -111,6 +111,116 @@ loaded (it fetches them from `srs.midnight.network` and verifies them).
 **Progress seen.** db-sync was at about 34 % on 2026-12-15 and at the tip by 16:56 UTC on 2026-12-16. The Midnight
 node was then at block 946,235 of 3,868,337, about 24 blocks a second: roughly 34 hours to go if that rate holds.
 
+## New box: Preprod with `node-box/preprod/compose.yml` (written 2026-12-16, not yet run)
+
+Tela's replacement runs everything in one compose project, `midnight-preprod`, from `node-box/preprod/`:
+Cardano node 11.0.1, Postgres 17 (TLS), db-sync 13.7.1.0, Ogmios v7.0.0 (built against node 11.0.1), Midnight node
+2.1.300 (archive), indexer 4.4.101 and proof server 9.0.2, every image pinned by digest. It differs from tela on
+purpose: the Cardano node runs in the project too (the image's own Preprod config, shared with db-sync and Ogmios),
+the indexer is a compose service on the node's network with its node URL set, and nothing is started by hand.
+
+**Host ports: Preprod's own, so a mainnet project can use the standard ones later.**
+
+| Service | Preprod (this file) | Mainnet (later) | Published on |
+|---|---|---|---|
+| Midnight node RPC | 9945 | 9944 | `BOX_IP` |
+| Indexer | 8089 | 8088 | `BOX_IP` |
+| Proof server | 6301 | 6300 | `BOX_IP` |
+| Ogmios | 1338 | 1337 | `BOX_IP` |
+| Midnight p2p | 30334 | 30333 | all addresses |
+| Midnight metrics | 9616 | 9615 | `127.0.0.1` |
+| Postgres, Cardano p2p | not published | not published | |
+
+**Before the first pull** (once per box): Docker from Docker's apt repository with the compose plugin, its data on
+the NVMe and log limits (`/etc/docker/daemon.json`, then `sudo systemctl restart docker`):
+```json
+{ "data-root": "/<nvme mount>/docker",
+  "log-driver": "json-file", "log-opts": { "max-size": "50m", "max-file": "3" } }
+```
+
+**Set up** (on the box, in a folder holding `compose.yml` and `.env.example` from `node-box/preprod/`):
+```
+cd ~/midnight-preprod
+cp .env.example .env && chmod 600 .env
+sed -i "s/^BOX_IP=.*/BOX_IP=<the box's LAN address>/" .env
+sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/; s/^NODE_KEY=.*/NODE_KEY=$(openssl rand -hex 32)/; s/^INDEXER_SECRET=.*/INDEXER_SECRET=$(openssl rand -hex 32)/" .env
+
+# Postgres TLS: a self-signed certificate; its key must belong to the container's postgres user (uid 999)
+mkdir certs
+openssl req -new -x509 -days 3650 -nodes -subj "/CN=postgres" -keyout certs/server.key -out certs/server.crt
+sudo chown 999:999 certs/server.key && sudo chmod 600 certs/server.key
+
+# The node's own Preprod config, for db-sync and Ogmios
+mkdir cardano-config
+docker run --rm --entrypoint sh -v "$PWD/cardano-config:/out" \
+  ghcr.io/intersectmbo/cardano-node:11.0.1@sha256:007da778998d0bdb043fb834c62b9da1c95e33610f31f6f9cccab29a945e2b99 \
+  -c 'cp -L /opt/cardano/config/preprod/* /out/'
+ls cardano-config            # config.json, db-sync-config.json, topology.json, the four *-genesis.json, ...
+
+docker compose config --quiet && docker compose up -d
+docker compose ps
+```
+
+**Cardano node from a Mithril snapshot** (optional, before the first `up`; saves the node about a day). Mithril
+publishes no client image for release 2650.0, so this uses the release's own binary, checked as in step 1. The
+Preprod snapshot was about 22 GB unpacked on 2026-12-16 (epoch 331).
+```
+cd ~/midnight-preprod && mkdir -p mithril && cd mithril
+M=2650.0
+curl -L -O https://github.com/input-output-hk/mithril/releases/download/$M/mithril-$M-linux-x64.tar.gz
+curl -L -O https://github.com/input-output-hk/mithril/releases/download/$M/CHECKSUM.asc
+grep "mithril-$M-linux-x64.tar.gz" CHECKSUM.asc | sha256sum -c -      # OK
+tar -xzf mithril-$M-linux-x64.tar.gz mithril-client && chmod +x mithril-client
+export CARDANO_NETWORK=preprod
+export AGGREGATOR_ENDPOINT=https://aggregator.release-preprod.api.mithril.network/aggregator
+export GENESIS_VERIFICATION_KEY=$(curl -fsSL https://raw.githubusercontent.com/input-output-hk/mithril/main/mithril-infra/configuration/release-preprod/genesis.vkey)
+export ANCILLARY_VERIFICATION_KEY=$(curl -fsSL https://raw.githubusercontent.com/input-output-hk/mithril/main/mithril-infra/configuration/release-preprod/ancillary.vkey)
+./mithril-client cardano-db download --include-ancillary --download-dir . latest
+cd ~/midnight-preprod
+docker compose create                     # makes the volumes, starts nothing
+docker run --rm -v "$PWD/mithril/db:/src:ro" -v midnight-preprod_cardano-db:/data alpine sh -c 'cp -a /src /data/db'
+docker compose up -d
+docker compose logs -f cardano-node       # a replay from the snapshot, not from genesis
+rm -rf ~/midnight-preprod/mithril         # once the node runs
+```
+The snapshot's nodes ran 11.1.3; this project runs 11.0.1. The chain files are the same for any version; if 11.0.1
+cannot read the ancillary ledger state, it drops it and rebuilds the ledger from the downloaded blocks (hours, not a
+day). db-sync has no such shortcut: it reads the chain from genesis through the node (about a day on tela), and the
+Midnight node waits for it.
+`NODE_KEY` is the node's peer-to-peer identity, not a wallet key; a fresh one per box, so two boxes never share one.
+The secrets stay in `.env` (mode 600) and in the containers' environment: nothing a hot-side user should see.
+
+**First checks** (on the box; the hot machine uses `BOX_IP` instead of `127.0.0.1` once the firewall allows it):
+```
+docker compose logs --tail 20 cardano-node cardano-db-sync midnight-node indexer
+docker compose exec cardano-node cardano-cli query tip --testnet-magic 1 --socket-path /ipc/node.socket
+docker compose exec postgres psql -U midnight -d cexplorer -At -c "select block_no, time from block order by id desc limit 1;"
+curl -s -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"system_syncState","params":[]}' http://<BOX_IP>:9945
+curl -s -w ' [%{http_code}]\n' http://<BOX_IP>:8089/ready
+curl -s http://<BOX_IP>:6301/version            # 9.0.2
+curl -s http://<BOX_IP>:1338/health
+```
+- The Midnight node waits at block 0 until db-sync is near the tip, then climbs; the indexer follows it (`/ready`
+  answers 503 until both are caught up).
+- If the node's log complains about TLS or the connection string, check `sslmode=require` reaches Postgres:
+  `docker compose exec postgres psql -U midnight -d cexplorer -c 'SHOW ssl;'` must say `on`.
+
+**Firewall.** Step 6's `DOCKER-USER` rule with this project's ports:
+`--dports 6301,8089,1338,9945` (and the mainnet set added when it exists).
+
+**Starting from tela's data instead of genesis** (saves the Midnight node's day and a half): once tela's Midnight
+node is at the tip (or as far as it got), copy its data volume into this project's before the Midnight node first
+starts here. On the new box, `docker compose create` makes the project's volumes without starting anything; then on
+tela (where `<newbox>` is the new box's SSH name):
+```
+docker stop midnight-indexer midnight-node
+docker run --rm -v midnight-node-docker_midnight-data-testnet:/v:ro alpine tar -C /v -cf - . \
+  | ssh <newbox> 'docker run --rm -i -v midnight-preprod_midnight-data:/v alpine tar -C /v -xf -'
+```
+then `docker compose up -d` on the new box. The indexer starts fresh (it catches up fast). Tela's Cardano
+database (node 11.1.2) and db-sync's Postgres are tied to that node version: start those from scratch here (db-sync
+took about a day on tela), or the Cardano node from a Mithril snapshot (step 1).
+
 ## Hardware and system
 
 - 8 cores, 32 GB RAM, 1-2 TB NVMe with good random I/O, wired network, always on.

@@ -1,0 +1,160 @@
+# Midnight Preprod endpoints for the hot machine: Cardano Preprod node, db-sync with Postgres, Ogmios,
+# Midnight node (archive), indexer and proof server. Setup and checks: NODE-BOX.md, "New box: Preprod".
+#
+# Host ports are Preprod's own, so a mainnet project can later use the standard ones on the same box:
+#   Midnight RPC 9945, indexer 8089, proof server 6301, Ogmios 1338 (on BOX_IP only),
+#   Midnight p2p 30334 (all addresses), Midnight metrics 9616 (127.0.0.1 only).
+# Not published: Postgres, Cardano p2p (the node needs outgoing connections only).
+# ufw does not filter Docker's published ports: limit them to the hot machine with the DOCKER-USER rule (NODE-BOX.md, step 6).
+#
+# Images are pinned by digest (read 2026-12-16); change a version by changing tag and digest together.
+
+name: midnight-preprod
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "50m", max-file: "3" }
+
+services:
+  cardano-node:
+    # 11.0.1: the version Midnight's docs pair with db-sync 13.7.1.0, and the one Ogmios v7.0.0 is built against.
+    image: ghcr.io/intersectmbo/cardano-node:11.0.1@sha256:007da778998d0bdb043fb834c62b9da1c95e33610f31f6f9cccab29a945e2b99
+    restart: unless-stopped
+    environment:
+      NETWORK: preprod                      # the image's own Preprod config; db in /data/db, socket /ipc/node.socket
+      CARDANO_NODE_SOCKET_PATH: /ipc/node.socket
+    volumes:
+      - cardano-db:/data
+      - cardano-ipc:/ipc
+    logging: *logging
+
+  postgres:
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    restart: unless-stopped
+    # TLS: the Midnight node connects only over TLS. Sized for a 32-48 GB box running Preprod alone.
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/certs/server.crt
+      - -c
+      - ssl_key_file=/certs/server.key
+      - -c
+      - shared_buffers=4GB
+      - -c
+      - effective_cache_size=12GB
+      - -c
+      - maintenance_work_mem=1GB
+      - -c
+      - max_parallel_maintenance_workers=4
+    shm_size: 1g
+    environment:
+      POSTGRES_USER: midnight
+      POSTGRES_DB: cexplorer
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./certs:/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U midnight -d cexplorer"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  cardano-db-sync:
+    image: ghcr.io/intersectmbo/cardano-db-sync:13.7.1.0@sha256:b84a0b8b281fa36da1f137668d2079d5758718ae8c1f36ebf5d11063ad915af9
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      cardano-node: { condition: service_started }
+    # The node's own config (copied from its image into ./cardano-config), so db-sync and the node agree.
+    command: ["run", "--config", "/config/db-sync-config.json", "--socket-path", "/node-ipc/node.socket"]
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: cexplorer
+      POSTGRES_USER: midnight
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - cardano-ipc:/node-ipc
+      - ./cardano-config:/config:ro
+      - db-sync-data:/var/lib
+    logging: *logging
+
+  ogmios:
+    image: cardanosolutions/ogmios:v7.0.0@sha256:8892ef5f77b94f1c95427cf9f2b40e6235a32b27a8b1e378db02289f3991617f
+    restart: unless-stopped
+    depends_on:
+      cardano-node: { condition: service_started }
+    command: ["--node-socket", "/ipc/node.socket", "--node-config", "/config/config.json", "--host", "0.0.0.0"]
+    ports:
+      - "${BOX_IP:?set BOX_IP in .env}:1338:1337"
+    volumes:
+      - cardano-ipc:/ipc
+      - ./cardano-config:/config:ro
+    logging: *logging
+
+  midnight-node:
+    image: midnightntwrk/midnight-node:2.1.300@sha256:7d9c59e647034e7ccca254327d06275a0ec587ab6e74d27f9e4a0e8d56803aad
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    # Archive from the very first start: the indexer refuses a pruned node, and the mode cannot be changed later.
+    command: ["--state-pruning", "archive", "--blocks-pruning", "archive"]
+    environment:
+      CFG_PRESET: preprod
+      CARDANO_SECURITY_PARAMETER: "2160"
+      BOOTNODES: /dns/bootnode-1.preprod.midnight.network/tcp/30333/ws/p2p/12D3KooWQxxUgq7ndPfAaCFNbAxtcKYxrAzTxDfRGNktF75SxdX5
+      NODE_KEY: ${NODE_KEY:?set NODE_KEY in .env}
+      DB_SYNC_POSTGRES_CONNECTION_STRING: postgresql://midnight:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/cexplorer?sslmode=require
+      APPEND_ARGS: --allow-private-ip --pool-limit 10 --trie-cache-size 0 --prometheus-external --rpc-external --rpc-cors all
+    ports:
+      - "${BOX_IP:?set BOX_IP in .env}:9945:9944"
+      - "30334:30333"
+      - "127.0.0.1:9616:9615"
+    volumes:
+      - midnight-data:/node
+      - midnight-extra:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9944/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+  indexer:
+    image: midnightntwrk/indexer-standalone:4.4.101@sha256:119f35db548ba1c390845f215bb1e928e73038bef7c315825aee0461bd54499d
+    restart: unless-stopped
+    depends_on:
+      midnight-node: { condition: service_started }
+    environment:
+      APP__APPLICATION__NETWORK_ID: preprod
+      # Its built-in default is ws://localhost:9944, which inside this container is the indexer itself.
+      APP__INFRA__NODE__URL: ws://midnight-node:9944
+      APP__INFRA__SPO_NODE__URL: ws://midnight-node:9944
+      APP__INFRA__SPO_NODE__BLOCKFROST_ID: dummy-not-using-spo    # placeholder: no stake-pool data used
+      APP__INFRA__SECRET: ${INDEXER_SECRET:?set INDEXER_SECRET in .env}
+    ports:
+      - "${BOX_IP:?set BOX_IP in .env}:8089:8088"
+    volumes:
+      - indexer-data:/data
+    logging: *logging
+
+  proof-server:
+    # Receives the sponsor's DUST secret key in every proof request: reachable from the hot machine only.
+    image: midnightntwrk/proof-server:9.0.2@sha256:787ef99db4b4706eb14d94ad389ca45f1c09bcdf740afecb01899bfbda63dc64
+    restart: unless-stopped
+    ports:
+      - "${BOX_IP:?set BOX_IP in .env}:6301:6300"
+    logging: *logging
+
+volumes:
+  cardano-db: {}
+  cardano-ipc: {}
+  postgres-data: {}
+  db-sync-data: {}
+  midnight-data: {}
+  midnight-extra: {}
+  indexer-data: {}
