@@ -571,6 +571,11 @@ parsing it.
   (2026-11-28); the change coin found in the next feed and spent from Tails, proved in 5 min 51 s on a 2011 2-CPU laptop
   (2026-11-30, T41, T42). Not run: mainnet, coins received before the ledger 9 fork
   (refused by design), more than one input coin.
+- **The operator's round: `bridge-plan`, `bridge-mint --lock`, `bridge-payout --burn`, `optical_cold.py settle` (section 16):
+  built 2026-12-16, not yet run on a network.** The books check is unit tested with made-up coins; the round over the
+  optical link is tested over pseudo-terminals with stand-in scripts (shuffled order, skips, the hot side's wait for a
+  call to land, the stops). Not run: any of it on Preview and Preprod, the books against a real lock address, a round
+  over light.
 - **Several bridges, `bridge-register`, `bridge-discover` (section 16): recovery of bridge 0 passed on Preprod (2026-12-08,
   T64)**: registered, found again from the two phrases, and its config rebuilt identical apart from `bridgeIndex` and
   `deployedAt`. Not run: a second bridge (N ≥ 1, its own account and labels), and a bridge step from a rebuilt config.
@@ -1257,7 +1262,7 @@ only for the step that needs it:
 
 | Phrase | Machine | Used by |
 |---|---|---|
-| `BRIDGE_OPERATOR_MNEMONIC` | cold | bridge-operator, bridge-mint, bridge-payout, bridge-mark-paid |
+| `BRIDGE_OPERATOR_MNEMONIC` | cold | bridge-operator, bridge-plan, bridge-mint, bridge-payout, bridge-mark-paid |
 | `BRIDGE_HOT_MNEMONIC` (the hot share; its own address is the fee wallet) | hot | bridge-config, bridge-fee-wallet, bridge-payout-prep, bridge-payout-submit, bridge-relay |
 | `COLD_CARDANO_MNEMONIC` (your Cardano wallet) | cold | cardano-sign |
 | `COLD_CARDANO_PASSPHRASE` (only if that wallet has a "25th word"; its UTF-8 bytes exactly, as `cardano-address key from-recovery-phrase Shelley --passphrase from-utf8`; compare `cardano-sign --address` with the wallet's own first address before using it) | cold | cardano-sign |
@@ -1304,6 +1309,14 @@ it shows; type MINT) → `sponsor-submit`.
 **Midnight → Cardano.** `hot:bridge-relay` → `cold:bridge-burn <size> <your addr_test1…>` (type BURN) → `sponsor-submit` →
 `hot:bridge-relay` (with `BRIDGE_HOT_MNEMONIC`) → `cold:bridge-payout` (check the address; type PAY) →
 `hot:bridge-payout-submit` (type SUBMIT) → `hot:bridge-relay` → `cold:bridge-mark-paid` (type MARK) → `sponsor-submit`.
+
+**The operator's round.** `cold:bridge-plan` (with the scan, a payout input and a contract feed; reads only) lists the
+locks to mint, the burns to pay and those to mark, and checks the books: the token held on the lock address must equal
+the units outstanding plus the pending mints plus the pending payouts, or it exits 4 and nothing should be minted or
+paid until the difference is understood. `cold:bridge-mint --lock <tx#i>` and `cold:bridge-payout --burn <id>` then take
+a given item instead of the first. Over the optical link, `optical_cold.py settle [--max-payouts n]` runs the whole round
+(OPTICAL-DESIGN.md, G7): the mints and payouts in random order, then the marks, each with its own word. Built
+2026-12-16, tested with stand-ins only; not yet run on a network.
 
 **What crosses between the machines**, as files or QR frames (`node dist/qr-send.js <kind> <file>`, any 1 to 12 lowercase
 letters as the kind):

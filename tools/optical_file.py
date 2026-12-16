@@ -41,7 +41,8 @@ COLD_TO_HOT = {"pubkey", "tx"}
 FEED_KINDS = {"zswapfeed": "midnight-zswap-feed", "contractfeed": "wnight-contract-feed",  # the files' own "kind"
               "cardanoreq": "cardano-request", "cunsigned": "cardano-unsigned", "cwitness": "cardano-witness",
               "lockreq": "bridge-lock-request", "bpending": "bridge-pending", "bpayin": "bridge-payout-input",
-              "bpayout": "bridge-payout"}
+              "bpayout": "bridge-payout", "settleplan": "bridge-settle-plan", "settlestep": "bridge-settle-step"}
+SETTLE_MAX = 100  # acts of one kind in one settle round: far more than a round needs, few enough to bound a session
 
 
 class FileError(Exception):
@@ -70,6 +71,10 @@ def check_content(kind, data):
     if kind == "lockreq" and not (all(isinstance(value.get(k), str) for k in ("from", "toShielded", "sealed"))
                                   and value.get("size") in ("1", "10", "100") and re.fullmatch(r"(?:[0-9a-f]{2}){128}", value["sealed"])):
         raise FileError('a lockreq must be {"kind": "bridge-lock-request", "from", "size": "1"|"10"|"100", "toShielded", "sealed"}')
+    if kind == "settleplan" and not all(type(value.get(k)) is int and 0 <= value[k] <= SETTLE_MAX for k in ("mint", "pay", "mark")):
+        raise FileError('a settleplan must be {"kind": "bridge-settle-plan", "mint", "pay", "mark": whole numbers 0 to %d}' % SETTLE_MAX)
+    if kind == "settlestep" and value.get("act") not in ("mint", "pay", "mark", "skip", "done"):
+        raise FileError('a settlestep must be {"kind": "bridge-settle-step", "act": "mint"|"pay"|"mark"|"skip"|"done"}')
     if kind in ("cunsigned", "cwitness") and value.get("network") != "preprod":
         raise FileError("a %s file must be for Cardano preprod" % kind)
 

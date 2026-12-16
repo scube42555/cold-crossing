@@ -66,6 +66,7 @@
     "hot:bridge-payout-submit": "node dist/bridge-payout-submit.js",
     "cold:bridge-mark-paid": "node dist/bridge-mark-paid.js",
     "cold:bridge-mint": "node dist/bridge-mint.js",
+    "cold:bridge-plan": "node dist/bridge-plan.js",
     "cold:bridge-burn": "node dist/bridge-burn.js",
     "wnight:wallets": "npm run -s -w @cold-crossing/wnight-cli wallets --",
     "wnight:deploy": "npm run -s -w @cold-crossing/wnight-cli deploy --",

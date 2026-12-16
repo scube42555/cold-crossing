@@ -1,0 +1,105 @@
+// Cold: the operator's round, planned (OPTICAL-DESIGN.md G7 `settle`). Offline; reads only, signs nothing, asks nothing.
+// From the relay's scan, the payout input and the contract feed, with the operator's keys: the locks not minted yet,
+// the burns not paid on Cardano yet, the burns paid but not marked yet, and the books (core/bridgesettle.ts). Writes
+// bridge-settle-plan.json for the cold helper, which runs bridge-mint, bridge-payout and bridge-mark-paid one act at a
+// time, each with its own word.
+//   MIDNIGHT_NETWORK=preview
+//   read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC
+//   node dist/bridge-plan.js [--config bridge-config.json] [--pending bridge-pending.json] [--input bridge-payout-input.json]
+//                            [--feed cold-contract.feed.json] [--bridge <folder with the bridge contract's files>]
+//                            [--out bridge-settle-plan.json]
+// Exit 0: planned, the books balance. Exit 4: planned, the books do not balance (the plan is written; the round must
+// not start). Exit 1: an input is not for this bridge, or the phrase is not its operator's.
+import { readFileSync, writeFileSync } from 'node:fs';
+import CSL from '@emurgo/cardano-serialization-lib-nodejs';
+import * as R from '@midnight-ntwrk/compact-runtime';
+import { validateMnemonic } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { bridgePinsFor } from './bridgecontracts.js';
+import { type BridgePending, bridgeIndexOf, deriveOperatorKeys, lockKey, openAsOperator, operatorCommitmentOf } from './bridgeops.js';
+import type { PayoutInput } from './bridgepayout.js';
+import { booksLines, heldOnCardano, lockId, makePlan } from './bridgesettle.js';
+import { NETWORK } from './config.js';
+import { toHex } from './hex.js';
+import { importPinnedContract, readContractFeed } from './wnightcold.js';
+
+const flag = (name: string, fallback: string): string => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 && process.argv[i + 1] ? process.argv[i + 1]! : fallback;
+};
+const stop = (why: string): never => {
+  console.error(why);
+  process.exit(1);
+};
+if (NETWORK !== 'preview') stop('The bridge is on Midnight Preview: set MIDNIGHT_NETWORK=preview.');
+const tusdm = (q: bigint): string => `${Number(q) / 1e6} tUSDM`;
+
+// ---- Untrusted inputs first, before the phrase is read. ----
+const config = JSON.parse(readFileSync(flag('config', 'bridge-config.json'), 'utf8'));
+if (config?.kind !== 'bridge-config') stop('The config is not a bridge-config file.');
+let index = 0;
+let pins: ReturnType<typeof bridgePinsFor>;
+try {
+  index = bridgeIndexOf(config);
+  pins = bridgePinsFor('preview', index);
+} catch (e) {
+  stop(`The config: ${e instanceof Error ? e.message : String(e)}`);
+}
+const pinned = pins!.contracts.preview!;
+if (config.midnight?.contractAddress !== pinned) stop(`The config is not for bridge ${index}'s pinned contract.`);
+const pending = JSON.parse(readFileSync(flag('pending', 'bridge-pending.json'), 'utf8')) as BridgePending;
+if (pending.kind !== 'bridge-pending' || pending.version !== 1 || pending.contractAddress !== pinned || pending.lockAddress !== config.cardano.lockAddress) {
+  stop('The scan is not a bridge-scan file for this bridge.');
+}
+const input = JSON.parse(readFileSync(flag('input', 'bridge-payout-input.json'), 'utf8')) as PayoutInput;
+if (input.kind !== 'bridge-payout-input' || input.version !== 1 || input.contractAddress !== pinned || input.lockAddress !== config.cardano.lockAddress || input.asset !== config.cardano.asset) {
+  stop('The payout input is not for this bridge (its contract, lock address or token differ from the config).');
+}
+const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), 'preview', new Date(), pins!);
+type Burn = { amount: bigint; dest: Uint8Array };
+const { ledger } = await importPinnedContract<{
+  ledger: (s: unknown) => { operator: Uint8Array; minted: { member(k: Uint8Array): boolean }; burns: { [Symbol.iterator](): Iterator<[Uint8Array, Burn]> }; totalMinted: bigint; mints: bigint };
+}>(flag('bridge', 'bridge'), pins!);
+const onChain = ledger(R.ContractState.deserialize(states.contractState.serialize()).data);
+
+// ---- The operator's phrase: its keys tell minted locks and paid burns apart. ----
+const phrase = process.env.BRIDGE_OPERATOR_MNEMONIC?.trim().split(/\s+/).join(' ');
+delete process.env.BRIDGE_OPERATOR_MNEMONIC;
+if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_OPERATOR_MNEMONIC is not set or not a valid phrase.');
+const op = deriveOperatorKeys(CSL, phrase!, index);
+if (toHex(operatorCommitmentOf(op.mintSecret)) !== toHex(onChain.operator)) stop("This phrase is not the bridge's operator: its commitment is not the contract's.");
+
+const notMinted = pending.locks.filter((l) => !onChain.minted.member(lockKey(op.lockSalt, l.txHash, l.index)));
+const paidOnCardano = new Map<string, string>();
+for (const p of input.payouts) {
+  try {
+    paidOnCardano.set(toHex(openAsOperator(op.encryptionSecret, Uint8Array.from(Buffer.from(p.sealedHex, 'hex')))), p.txHash);
+  } catch {
+    /* not this operator's */
+  }
+}
+const waiting = [...onChain.burns].map(([id, b]) => ({ id: toHex(id), amount: b.amount }));
+const toPay = waiting.filter((b) => !paidOnCardano.has(b.id));
+const toMark = waiting.filter((b) => paidOnCardano.has(b.id));
+
+const plan = makePlan(
+  notMinted.map((l) => ({ lock: lockId(l), amount: BigInt(l.quantity) })),
+  toPay.map((b) => ({ burn: b.id, amount: b.amount })),
+  toMark.map((b) => ({ burn: b.id, paidIn: paidOnCardano.get(b.id)! })),
+  heldOnCardano(input.lockUtxos, config.cardano.asset),
+  onChain.totalMinted,
+);
+const out = flag('out', 'bridge-settle-plan.json');
+writeFileSync(out, JSON.stringify(plan, null, 2) + '\n');
+
+console.log(`Network:   Midnight ${NETWORK}, Cardano preprod`);
+console.log(`Contract:  bridge ${index}, ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.mints} mint(s) so far, ${tusdm(onChain.totalMinted)} outstanding)`);
+console.log(`Scan:      ${pending.locks.length} lock(s) at least the scan's depth, ${pending.rejected.length} rejected; scanned ${pending.scannedAt}`);
+for (const r of pending.rejected) console.log(`  REJECTED lock ${r.txHash.slice(0, 16)}…#${r.index}: ${r.reason}`);
+console.log(`To mint:   ${notMinted.length} lock(s)${notMinted.map((l) => `\n  lock ${l.txHash.slice(0, 16)}…#${l.index}  ${tusdm(BigInt(l.quantity))}`).join('')}`);
+console.log(`To pay:    ${toPay.length} burn(s)${toPay.map((b) => `\n  burn ${b.id.slice(0, 16)}…  ${tusdm(b.amount)}`).join('')}`);
+console.log(`To mark:   ${toMark.length} burn(s) paid on Cardano${toMark.map((b) => `\n  burn ${b.id.slice(0, 16)}…  paid in ${paidOnCardano.get(b.id)!.slice(0, 16)}…`).join('')}`);
+const b = plan.books;
+for (const line of booksLines({ held: BigInt(b.held), outstanding: BigInt(b.outstanding), pendingMints: BigInt(b.pendingMints), pendingPayouts: BigInt(b.pendingPayouts) })) console.log(line);
+console.log(`Wrote ${out}.`);
+process.exit(b.balanced ? 0 : 4);

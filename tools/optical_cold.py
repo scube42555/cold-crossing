@@ -33,6 +33,9 @@ the hot side runs optical_hot.py --bridge in its bridge folder. Each script gets
     python3 tools/optical_cold.py burn <1|10|100> <addr_test1... or name>   (COLD_MNEMONIC) bridge-burn (BURN)
     python3 tools/optical_cold.py payout      the first burn not yet paid (bridge-payout: PAY); the hot share signs too
     python3 tools/optical_cold.py mark-paid   (bridge-mark-paid: MARK); the sponsor submits
+    python3 tools/optical_cold.py settle [--max-payouts n]   (G7) the operator's round: bridge-plan lists the locks to
+        mint, the burns to pay and those to mark and checks the books (stops if they differ); then every mint and
+        payout in random order, then the marks, each its own act with its own word (MINT, PAY, MARK) and a fresh feed
     common options: --node node, --dist <folder with the built scripts>, --book address-book.enc,
         --secrets <file>: the phrases from a file of NAME=value lines (COLD_MNEMONIC, COLD_PASSPHRASE, COLD_CARDANO_MNEMONIC,
         COLD_CARDANO_PASSPHRASE, BRIDGE_OPERATOR_MNEMONIC), read here and never exported: each script gets only its
@@ -67,6 +70,7 @@ import argparse
 import calendar
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -101,6 +105,9 @@ BRIDGE_CONFIG, OPERATOR_PUBLIC = "bridge-config.json", "bridge-operator.json"  #
 BRIDGE_SIZES = ("1", "10", "100")
 SEALED = re.compile(r"^SEALED ((?:[0-9a-f]{2}){128})$", re.M)
 PENDING, PAYIN, PAYOUT = "bridge-pending.json", "bridge-payout-input.json", "bridge-payout.json"
+PLAN = "bridge-settle-plan.json"  # bridge-plan's, in the settle session folder; never sent
+NOT_PENDING = 3  # bridge-mint --lock and bridge-payout --burn: the item asked for is not waiting any more
+BOOKS_OFF = 4    # bridge-plan: the books do not balance
 CARDANO_PUBLIC = "cold-cardano.json"  # its address, kept beside cold-public.json and checked against the phrase
 CARDANO_PLACE = "cardano-preprod"  # the bridge's Cardano network: the only one cardano-sign signs for
 ADA_AMOUNT = re.compile(r"^\d{1,12}(\.\d{1,6})?$")
@@ -877,6 +884,117 @@ class Cold:
         return self.sign_and_submit("bridge-mark-paid", [script, "--config", BRIDGE_CONFIG, "--input", payin, "--feed", feed, "--out", out],
                                     folder, out, "MARK", self.operator_env())
 
+    # -- G7: settle, the operator's round --
+
+    def settle(self, max_payouts=None):
+        """G7 settle: everything pending for the operator, in one session. bridge-plan reads what is pending and checks
+        the books; the mints and payouts then run in random order, then the marks. Each act is the single goal's own
+        script with its own word: settle is a loop over them, not a new consent. The hot side is told the round's
+        counts once and does no more; stopping halfway is safe (the next round skips what is done)."""
+        self.need_operator()
+        if max_payouts is not None and not (type(max_payouts) is int and 0 <= max_payouts <= of.SETTLE_MAX):
+            raise Stop("--max-payouts is a whole number from 0 to %d" % of.SETTLE_MAX)
+        config = self.bridge()
+        planner = self.script("bridge-plan")
+        mint, payout, mark = self.script("bridge-mint"), self.script("bridge-payout"), self.script("bridge-mark-paid")
+        self.operator_panel(config)
+        folder = self.open("settle")
+        pending = self.get_file(folder, "bpending", PENDING, "the locks on Cardano (the hot side runs bridge-scan)")
+        payin = self.get_file(folder, "bpayin", PAYIN, "the lock and fee coins and the payouts so far (bridge-payout-prep)")
+        feed = self.get_file(folder, "contractfeed", CONTRACT, "the bridge contract's state (hot-contract-feed)")
+        plan = self.plan(planner, folder, pending, payin, feed)
+        rng = random.SystemRandom()  # the order must not repeat the order of the locks and burns
+        pays = [("pay", p["burn"], int(p["amount"])) for p in plan["payouts"]]
+        rng.shuffle(pays)
+        if max_payouts is not None and len(pays) > max_payouts:
+            self.say("--max-payouts %d: %d of the %d burns waiting are paid this round (chosen at random); the rest wait."
+                     % (max_payouts, max_payouts, len(pays)))
+            pays = pays[:max_payouts]
+        acts = [("mint", m["lock"], int(m["amount"])) for m in plan["mints"]] + pays
+        rng.shuffle(acts)
+        marks = len(plan["marks"]) + len(pays)  # the burns paid before, and those paid in this round once on chain
+        counts = {"mint": len(acts) - len(pays), "pay": len(pays), "mark": marks}
+        self.say("\nThis round: %(mint)d mint(s) and %(pay)d payout(s) in random order, then up to %(mark)d mark(s). "
+                 "Each asks for its own word; anything but that word ends the round there (what is done stays done)." % counts)
+        self.link.send("settleplan", json.dumps(dict(counts, kind="bridge-settle-plan")).encode())
+        done = {"mint": 0, "pay": 0, "mark": 0}
+        try:
+            for n, (act, ident, amount) in enumerate(acts, 1):
+                what = "lock %s...#%s" % (ident[:16], ident.split("#")[1]) if act == "mint" else "burn %s..." % ident[:16]
+                self.say("\n== Act %d of %d: %s %s (%s tUSDM)" % (n, len(acts), "mint" if act == "mint" else "pay out", what, amount / 1e6))
+                r = self.settle_act(folder, n, act, ident, pending, mint if act == "mint" else payout)
+                if r is None:
+                    continue
+                if r.get("result") != "submitted":
+                    raise Stop("act %d (%s) was not submitted: the round stops here. What is done stays done; the next "
+                               "settle starts from the chain as it is" % (n, act))
+                done[act] += 1
+            for k in range(1, marks + 1):
+                self.say("\n== Mark %d of up to %d" % (k, marks))
+                r = self.settle_act(folder, len(acts) + k, "mark", None, None, mark)
+                if r is None:
+                    break
+                if r.get("result") != "submitted":
+                    raise Stop("mark %d was not submitted: the round stops here" % k)
+                done["mark"] += 1
+        finally:
+            self.say("\nRound: %(mint)d minted, %(pay)d paid out, %(mark)d marked." % done)
+        self.link.send("settlestep", json.dumps({"kind": "bridge-settle-step", "act": "done"}).encode())
+        self.link.end()
+        return {"result": "settled", "minted": done["mint"], "paid": done["pay"], "marked": done["mark"]}
+
+    def plan(self, planner, folder, pending, payin, feed):
+        """bridge-plan: what is pending, and the books. It asks nothing; its output is shown here as it is."""
+        out = os.path.join(folder, PLAN)
+        p = subprocess.run([self.node, planner, "--config", BRIDGE_CONFIG, "--pending", pending, "--input", payin, "--feed", feed,
+                            "--out", out], env=self.operator_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=300)
+        for line in p.stdout.rstrip("\n").split("\n"):
+            self.say("  " + ol.printable(line)[:200])
+        if p.returncode == BOOKS_OFF:
+            raise Stop("the books do not balance (above): no act in this round. Find out why before minting or paying anything")
+        if p.returncode != 0 or not os.path.isfile(out):
+            raise Stop("bridge-plan failed: %s" % last_line(p.stdout))
+        plan = json.loads(of.slurp(out))
+        if plan.get("kind") != "bridge-settle-plan" or not plan.get("books", {}).get("balanced"):
+            raise Stop("bridge-plan wrote no balanced plan")
+        return plan
+
+    def settle_act(self, folder, n, act, ident, pending, script):
+        """One act of the round: fresh files from the hot side, the act's script with its word, then its result. None
+        when there was nothing to send for it (the hot side is told: skip)."""
+        step = os.path.join(folder, "%02d-%s" % (n, act))
+        os.makedirs(step, mode=0o700)
+        self.link.send("settlestep", json.dumps({"kind": "bridge-settle-step", "act": act}).encode())
+        payin = None if act == "mint" else self.get_file(step, "bpayin", PAYIN, "a fresh payout input (bridge-payout-prep)")
+        feed = self.get_file(step, "contractfeed", CONTRACT, "a fresh contract feed (the hot side waits for the last call to land)")
+        if act == "mint":
+            out, word, name = os.path.join(step, TX), "MINT", "bridge-mint"
+            argv = [script, "--config", BRIDGE_CONFIG, "--pending", pending, "--feed", feed, "--lock", ident, "--out", out]
+        elif act == "pay":
+            out, word, name = os.path.join(step, PAYOUT), "PAY", "bridge-payout"
+            argv = [script, "--config", BRIDGE_CONFIG, "--input", payin, "--feed", feed, "--burn", ident, "--out", out]
+        else:
+            out, word, name = os.path.join(step, TX), "MARK", "bridge-mark-paid"
+            argv = [script, "--config", BRIDGE_CONFIG, "--input", payin, "--feed", feed, "--out", out]
+        self.say("\nRunning %s here. Check its summary; it asks for its word (%s).\n" % (name, word))
+        rc = self.run_script(argv, self.operator_env())
+        if not os.path.isfile(out) and (rc == NOT_PENDING or (act == "mark" and rc == 0)):
+            self.say("Nothing to %s for this act: %s. Skipped." % (
+                act, "no burn paid on Cardano is left to mark (a payout made just now may not be listed yet: the next "
+                     "settle marks it)" if act == "mark" else "it is no longer waiting"))
+            self.link.send("settlestep", json.dumps({"kind": "bridge-settle-step", "act": "skip"}).encode())
+            return None
+        if rc != 0 or not os.path.isfile(out):
+            raise Stop("%s did not write its file (exit %s): the round stops here; nothing more was sent" % (name, rc))
+        kind = "bpayout" if act == "pay" else "tx"
+        data = of.read_for_sending(kind, out)
+        self.say("\nSending %s: %d bytes, SHA-256 %s..." % (os.path.basename(out), len(data), of.short_sha(data)))
+        self.link.send(kind, data)
+        self.say("Delivered. The hot side %s; its progress shows here." % (
+            "adds the hot share's signature and submits on Cardano" if act == "pay" else "submits it (the sponsor pays the fee)"))
+        return self.take_receipt(step, end=False)
+
     def get_file(self, folder, kind, name, what):
         """One file of `kind` from the hot side, checked and saved under this session's fixed name."""
         self.say("Waiting for %s; its progress shows here..." % what)
@@ -902,7 +1020,7 @@ class Cold:
         self.say("Delivered. The hot side submits it (sync, checks, fee); its progress shows here.")
         return self.take_receipt(folder)
 
-    def take_receipt(self, folder):
+    def take_receipt(self, folder, end=True):
         _, receipt = self.link.receive({"receipt"})
         of.check_content("receipt", receipt)
         of.write_whole(os.path.join(folder, RECEIPT), receipt, False)
@@ -912,7 +1030,10 @@ class Cold:
             self.say("SUBMITTED: transaction %s" % ol.printable(str(r.get("tx", "?")))[:80])
         else:
             self.say("NOT SUBMITTED (%s): %s" % (result, ol.printable(str(r.get("reason", "")))[:300]))
-        self.link.end()
+        if r.get("note"):
+            self.say("  note: %s" % ol.printable(str(r["note"]))[:300])
+        if end:
+            self.link.end()
         return r
 
 
@@ -1076,7 +1197,7 @@ def main(argv=None):
     p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
     p.add_argument("--public", default="cold-public.json")
     bridge_usage = {"lock": "<size 1|10|100> [--to <mn_shield-addr_preview... or name>]", "mint": "", "burn": "<size 1|10|100> <addr_test1... or name>",
-                    "payout": "", "mark-paid": ""}
+                    "payout": "", "mark-paid": "", "settle": "[--max-payouts n]"}
     for name, usage in bridge_usage.items():
         p = sub.add_parser(name, usage="%%(prog)s [options] %s" % usage, help="the bridge (run in the cold bridge folder)")
         if name in ("lock", "burn"):
@@ -1085,6 +1206,8 @@ def main(argv=None):
             p.add_argument("--to", help="the Midnight preview shielded address to mint to (default: this wallet's own, from COLD_MNEMONIC)")
         if name == "burn":
             p.add_argument("recipient", help="the Cardano preprod address to be paid (addr_test1...) or a name in the address book")
+        if name == "settle":
+            p.add_argument("--max-payouts", type=int, help="pay at most this many burns this round, chosen at random (default: all)")
         p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
         p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
         p.add_argument("--public", default="cold-public.json")
@@ -1155,6 +1278,8 @@ def main(argv=None):
             cold.guarded(cold.payout)
         elif a.goal == "mark-paid":
             cold.guarded(cold.mark_paid)
+        elif a.goal == "settle":
+            cold.guarded(cold.settle, a.max_payouts)
         else:
             cold.guarded(cold.redeem, a.amount, a.to, a.to_from_hot)
         print("Done. Files in %s" % cold.folder)

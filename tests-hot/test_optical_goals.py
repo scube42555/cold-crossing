@@ -779,9 +779,8 @@ class G6AdaTest(GoalBase):
         self.assertIn("COLD_CARDANO_MNEMONIC", c.cardano_env())
 
 
-class G6BridgeTest(GoalBase):
-    """The bridge goals (OPTICAL-DESIGN.md, G6) over a clean relay, with stand-ins for the bridge's scripts: each gets
-    only its own phrase, the hot side refuses them without --bridge, and a lock carries only the seal made cold."""
+class BridgeBase(GoalBase):
+    """The bridge's folders on both sides, over a clean relay, with stand-ins for the bridge's scripts (no tests here)."""
 
     CONFIG = {"kind": "bridge-config", "version": 1,
               "cardano": {"network": "preprod", "asset": "ee" * 30, "lockAddress": CARDANO_OTHER, "hotShareKeyHashHex": "44" * 28,
@@ -804,8 +803,10 @@ class G6BridgeTest(GoalBase):
         with open("cold-cardano.json", "w") as f:
             json.dump({"kind": "cardano-public", "network": "preprod", "address": CARDANO_ME}, f)
 
-    def run_bridge(self, cold_fn, bridge=True):
+    def run_bridge(self, cold_fn, bridge=True, **hot_settings):
         hot = oh.Hot(self.hot_link, self.hot_dir, dist=FAKE, ask=lambda q: "SUBMIT", echo=self.hot_said.append, bridge=bridge)
+        for k, v in hot_settings.items():
+            setattr(hot, k, v)
         t = threading.Thread(target=lambda: hot.session(self.hot_link.wait_hello(20)), daemon=True)
         t.start()
         try:
@@ -821,6 +822,11 @@ class G6BridgeTest(GoalBase):
 
     def hot_file(self, name):
         return os.path.exists(os.path.join(self.sessions(self.hot_dir), name))
+
+
+class G6BridgeTest(BridgeBase):
+    """The bridge goals (OPTICAL-DESIGN.md, G6): each gets only its own phrase, the hot side refuses them without
+    --bridge, and a lock carries only the seal made cold."""
 
     def test_a_lock_carries_the_seal_made_cold_and_is_submitted(self):
         receipt = self.run_bridge(lambda: self.cold("SIGN").lock("10"))
@@ -937,6 +943,149 @@ class G6BridgeTest(GoalBase):
             self.assertEqual(present, {own})
         hot = oh.Hot(None, self.hot_dir, dist=FAKE)
         self.assertNotIn("BRIDGE_HOT_MNEMONIC", hot.env)
+
+
+class G7SettleTest(BridgeBase):
+    """G7 settle (OPTICAL-DESIGN.md): one operator round in one session. The plan comes first and the books must
+    balance; the mints and payouts run in a shuffled order, then the marks; each act asks its own word, gets fresh files
+    and gets only the operator's phrase; the hot side does no more than the counts it was told."""
+
+    L1, L2 = "aa" * 32 + "#0", "bb" * 32 + "#1"
+    B0, B1, B2, B3 = "dd" * 32, "cc" * 32, "ee" * 32, "ff" * 32
+
+    class Reverse:  # stands in for random.SystemRandom: a known order (the lists reversed), so the words can be typed
+        def shuffle(self, x):
+            x.reverse()
+
+    def setUp(self):
+        super().setUp()
+        self.saved_random = oc.random.SystemRandom
+        oc.random.SystemRandom = self.Reverse
+        self.addCleanup(setattr, oc.random, "SystemRandom", self.saved_random)
+        os.environ["FAKE_FEED_STATE"] = os.path.join(self.tmp.name, "feed-state")
+        self.marks_left = os.path.join(self.tmp.name, "marks-left")
+        os.environ["FAKE_MARKS_LEFT"] = self.marks_left
+        self.set_plan(mints=[self.L1, self.L2], payouts=[self.B1], marks=[self.B0], marks_left=2)
+        with open("bridge-operator.json", "w") as f:
+            json.dump({"kind": "bridge-operator", "version": 1, "operatorCommitmentHex": "11" * 32,
+                       "encryptionPublicKeyHex": "22" * 32, "coldShareKeyHashHex": "33" * 28}, f)
+
+    def set_plan(self, mints=(), payouts=(), marks=(), marks_left=0):
+        os.environ["FAKE_PLAN"] = json.dumps({"mints": [{"lock": m, "amount": "10000000"} for m in mints],
+                                              "payouts": [{"burn": b, "amount": "1000000"} for b in payouts],
+                                              "marks": [{"burn": b, "paidIn": "12" * 32} for b in marks]})
+        with open(self.marks_left, "w") as f:
+            f.write(str(marks_left))
+
+    def logged_names(self):
+        return [line.split(" ")[0] for line in self.logged()]
+
+    def test_a_round_plans_then_mints_and_pays_in_the_shuffled_order_then_marks(self):
+        # Plan order: mint L1, mint L2, pay B1; reversed: pay B1, mint L2, mint L1. Marks: B0 from before, B1 from now.
+        r = self.run_bridge(lambda: self.cold("PAY\nMINT\nMINT\nMARK\nMARK").settle())
+        self.assertEqual(r, {"result": "settled", "minted": 2, "paid": 1, "marked": 2})
+        only = "operator=yes cold=no cardano=no network=preview"
+        self.assertEqual(self.logged(), ["bridge-plan " + only, "bridge-payout %s burn=%s" % (only, self.B1),
+                                         "bridge-mint %s lock=%s" % (only, self.L2), "bridge-mint %s lock=%s" % (only, self.L1),
+                                         "bridge-mark-paid " + only, "bridge-mark-paid " + only])
+        self.assertIn("\nThis round: 2 mint(s) and 1 payout(s) in random order, then up to 2 mark(s). Each asks for its own word; "
+                      "anything but that word ends the round there (what is done stays done).", self.cold_said)
+        acts = [s for s in self.cold_said if s.startswith("\n== Act")]
+        self.assertEqual(acts, ["\n== Act 1 of 3: pay out burn %s... (1.0 tUSDM)" % self.B1[:16],
+                                "\n== Act 2 of 3: mint lock %s...#1 (10.0 tUSDM)" % self.L2[:16],
+                                "\n== Act 3 of 3: mint lock %s...#0 (10.0 tUSDM)" % self.L1[:16]])
+        self.assertIn("\nRound: 2 minted, 1 paid out, 2 marked.", self.cold_said)
+        hot = self.sessions(self.hot_dir)
+        self.assertEqual(sorted(os.listdir(hot)), ["01-pay", "02-mint", "03-mint", "04-mark", "05-mark", "bridge-payout-input.json",
+                                                    "bridge-pending.json", "cold-contract.feed.json"])
+        self.assertTrue(os.path.exists(os.path.join(hot, "01-pay", "fake-cardano-submitted")))
+        midnight = "SUBMITTED: transaction 00" + "ab" * 32
+        self.assertEqual(self.cold_said.count(midnight), 4, "two mints and two marks, each submitted by the sponsor")
+        for d in ("02-mint", "03-mint", "04-mark", "05-mark"):
+            self.assertTrue(os.path.exists(os.path.join(hot, d, "tx.hex")), d)
+        # The mints and the payout name their item; the hot side was told the counts and kept to them.
+        cold = self.sessions(self.cold_dir)
+        self.assertTrue(os.path.exists(os.path.join(cold, "bridge-settle-plan.json")))
+        self.assertTrue(any("The round, as the cold side planned it: 2 mint(s), 1 payout(s), up to 2 mark(s)." == s for s in self.hot_said))
+        self.assertTrue(any("Hot share in the environment: yes" in s for s in self.hot_said))
+        self.assertFalse(any("waiting for the last call" in s or "still the one the last call" in s for s in self.hot_said))
+        for said in (self.hot_said, self.cold_said):
+            self.assertFalse(any("marker-77" in s for s in said), "a secret was printed")
+
+    def test_books_that_do_not_balance_stop_the_round_before_any_act(self):
+        os.environ["FAKE_BOOKS_OFF"] = "1"
+        with self.assertRaises(oc.Stop) as c:
+            self.run_bridge(lambda: self.cold("MINT").settle())
+        self.assertIn("the books do not balance", str(c.exception))
+        self.assertEqual(self.logged_names(), ["bridge-plan"])
+        self.assertIn("  Books:     NOT balanced: 1 tUSDM more held than accounted for.", self.cold_said)
+        self.assertFalse(any(name.startswith("0") for name in os.listdir(self.sessions(self.hot_dir))), "an act was started")
+
+    def test_a_mark_with_nothing_left_to_mark_ends_the_marks(self):
+        self.set_plan(mints=[], payouts=[self.B1], marks=[self.B0], marks_left=1)  # B1's payout not listed yet
+        r = self.run_bridge(lambda: self.cold("PAY\nMARK").settle())
+        self.assertEqual(r, {"result": "settled", "minted": 0, "paid": 1, "marked": 1})
+        self.assertTrue(any(s.startswith("Nothing to mark for this act") for s in self.cold_said), self.cold_said)
+        self.assertIn("The cold side had nothing to send for this act: skipped.", self.hot_said)
+
+    def test_a_lock_minted_meanwhile_is_skipped(self):
+        os.environ["FAKE_NOT_PENDING"] = self.L2
+        self.set_plan(mints=[self.L1, self.L2])
+        r = self.run_bridge(lambda: self.cold("MINT").settle())
+        self.assertEqual(r, {"result": "settled", "minted": 1, "paid": 0, "marked": 0})
+        self.assertTrue(any(s.startswith("Nothing to mint for this act: it is no longer waiting") for s in self.cold_said))
+
+    def test_max_payouts(self):
+        self.set_plan(payouts=[self.B1, self.B2, self.B3])
+        r = self.run_bridge(lambda: self.cold("PAY").settle(1))
+        self.assertEqual(r, {"result": "settled", "minted": 0, "paid": 1, "marked": 0})
+        self.assertIn("--max-payouts 1: 1 of the 3 burns waiting are paid this round (chosen at random); the rest wait.", self.cold_said)
+        self.assertTrue(any("1 payout(s), up to 1 mark(s)" in s for s in self.hot_said), self.hot_said)
+        with self.assertRaises(oc.Stop):
+            self.cold().settle(-1)
+
+    def test_a_word_not_typed_ends_the_round_there(self):
+        with self.assertRaises(oc.Stop) as c:
+            self.run_bridge(lambda: self.cold("PAY\nno").settle())
+        self.assertIn("bridge-mint did not write its file", str(c.exception))
+        self.assertIn("\nRound: 0 minted, 1 paid out, 0 marked.", self.cold_said)
+        hot = self.sessions(self.hot_dir)
+        self.assertTrue(os.path.exists(os.path.join(hot, "01-pay", "fake-cardano-submitted")))
+        self.assertFalse(os.path.exists(os.path.join(hot, "02-mint", "fake-submitted")))
+
+    def test_the_next_feed_waits_for_the_last_call_and_the_round_stops_if_it_never_lands(self):
+        os.environ["FAKE_FEED_STUCK"] = "1"
+        self.set_plan(mints=[self.L1, self.L2])
+        with self.assertRaises(ol.Aborted):
+            self.run_bridge(lambda: self.cold("MINT\nMINT").settle(), settle_wait=0.6, settle_poll=0.2)
+        self.assertTrue(any("still the one the last call was built on" in s for s in self.hot_said), self.hot_said)
+        self.assertTrue(any("has not changed in" in s for s in self.hot_said), self.hot_said)
+        self.assertEqual(self.logged_names(), ["bridge-plan", "bridge-mint"], "the second mint was never built")
+
+    def test_without_the_hot_share_settle_stops_on_the_hot_side(self):
+        del os.environ["BRIDGE_HOT_MNEMONIC"]
+        with self.assertRaises(ol.Aborted):
+            self.run_bridge(lambda: self.cold("MINT").settle())
+        self.assertTrue(any("BRIDGE_HOT_MNEMONIC is not set" in s for s in self.hot_said), self.hot_said)
+        self.assertEqual(self.logged_names(), [])
+
+    def test_the_operator_phrase_is_needed_before_the_hot_side_is_contacted(self):
+        del os.environ["BRIDGE_OPERATOR_MNEMONIC"]
+        self.assertIn("BRIDGE_OPERATOR_MNEMONIC is not set", self.no_hot(lambda: self.cold().settle()))
+
+    def test_the_settle_messages_are_checked(self):
+        ok = json.dumps({"kind": "bridge-settle-plan", "mint": 1, "pay": 0, "mark": 2}).encode()
+        of.check_content("settleplan", ok)
+        for bad in ({"kind": "bridge-settle-plan", "mint": -1, "pay": 0, "mark": 0},
+                    {"kind": "bridge-settle-plan", "mint": 1, "pay": 0, "mark": of.SETTLE_MAX + 1},
+                    {"kind": "bridge-settle-plan", "mint": True, "pay": 0, "mark": 0},
+                    {"kind": "bridge-settle-plan", "mint": "1", "pay": 0, "mark": 0},
+                    {"kind": "other", "mint": 1, "pay": 0, "mark": 0}):
+            with self.assertRaises(of.FileError):
+                of.check_content("settleplan", json.dumps(bad).encode())
+        of.check_content("settlestep", json.dumps({"kind": "bridge-settle-step", "act": "skip"}).encode())
+        with self.assertRaises(of.FileError):
+            of.check_content("settlestep", json.dumps({"kind": "bridge-settle-step", "act": "lock"}).encode())
 
 
 class AddressTest(unittest.TestCase):

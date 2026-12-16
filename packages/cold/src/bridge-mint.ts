@@ -8,6 +8,9 @@
 //   read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC
 //   node dist/bridge-mint.js [--config bridge-config.json] [--pending bridge-pending.json] [--feed cold-contract.feed.json]
 //                            [--keys prover-keys] [--bridge <folder with the bridge contract's files>] [--out tx.hex]
+//                            [--lock <txHash#index>]
+// --lock: this lock instead of the first (optical_cold.py settle takes them in random order); refused unless it is in
+// the scan and not minted yet.
 //
 // Checked before the phrase is read: the config names the pinned bridge contract; the scan is for it; the contract feed
 // is for it with the pinned verifier keys (core/bridgepins.ts); the contract's files are accepted by hash only. After:
@@ -24,6 +27,7 @@ import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgePinsFor } from './bridgecontracts.js';
 import { type BridgePending, bridgeIndexOf, deriveOperatorKeys, destinationFromPayload, lockKey, openAsOperator, operatorCommitmentOf } from './bridgeops.js';
+import { LOCK_ID, lockId } from './bridgesettle.js';
 import { buildContractCall } from './coldcontract.js';
 import { NETWORK, NETWORK_ID } from './config.js';
 import { toHex } from './hex.js';
@@ -41,6 +45,7 @@ const feedPath = flag('feed', 'cold-contract.feed.json');
 const keysDir = flag('keys', 'prover-keys');
 const bridgeDir = flag('bridge', 'bridge');
 const outPath = flag('out', 'tx.hex');
+const picked = flag('lock', '');
 const ttlMinutes = Number(process.env.TTL_MINUTES ?? '60');
 const stop = (why: string): never => {
   console.error(why);
@@ -48,6 +53,7 @@ const stop = (why: string): never => {
 };
 if (NETWORK !== 'preview') stop('The bridge mints on Midnight Preview: set MIDNIGHT_NETWORK=preview.');
 if (!Number.isFinite(ttlMinutes) || ttlMinutes <= 0 || ttlMinutes > 120) stop('TTL_MINUTES must be between 0 and 120.');
+if (picked && !LOCK_ID.test(picked)) stop('--lock is <transaction hash>#<output index>.');
 
 // ---- Untrusted inputs first, before the phrase is read. ----
 const now = new Date();
@@ -86,9 +92,13 @@ if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_OPERATOR_MNEMON
 const op = deriveOperatorKeys(CSL, phrase!, index);
 if (toHex(operatorCommitmentOf(op.mintSecret)) !== toHex(onChain.operator)) stop("This phrase is not the bridge's operator: its commitment is not the contract's.");
 
-// The first lock not minted yet.
+// The first lock not minted yet, or the one asked for.
 const notMinted = pending.locks.filter((l) => !onChain.minted.member(lockKey(op.lockSalt, l.txHash, l.index)));
-const lock = notMinted[0];
+const lock = picked ? notMinted.find((l) => lockId(l) === picked) : notMinted[0];
+if (picked && !lock) {
+  console.error(`Lock ${picked.slice(0, 16)}…#${picked.split('#')[1]} is not waiting to be minted: not in the scan, or minted already. Nothing was built.`);
+  process.exit(3);
+}
 if (!lock) {
   console.log(`Nothing to mint: the scan lists ${pending.locks.length} lock(s), all minted already.`);
   process.exit(0);
@@ -111,7 +121,7 @@ console.log(`Started:   ${localStamp(new Date(startedAt))}`);
 console.log(`Network:   Midnight ${NETWORK}`);
 console.log(`Contract:  bridge ${index}, ${states.address} (pinned; feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.mints} mint(s) so far, ${onChain.totalMinted} units out)`);
 console.log(`Lock:      ${lock.txHash}#${lock.index} on Cardano preprod, block ${lock.blockHeight}, ${localStamp(new Date(lock.blockTime * 1000))}`);
-console.log(`           ${notMinted.length} lock(s) not minted yet in the scan; this is the first.`);
+console.log(`           ${notMinted.length} lock(s) not minted yet in the scan; ${picked ? 'this is the one asked for (--lock)' : 'this is the first'}.`);
 console.log(`Mint:      ${amount} units (${Number(amount) / 1e6} tUSDM) as a shielded coin of token ${color.slice(0, 8)}…${color.slice(-8)}`);
 console.log(`To:        ${destAddress}`);
 console.log('           (the address sealed in the lock: check it is the one the lock was meant for)');

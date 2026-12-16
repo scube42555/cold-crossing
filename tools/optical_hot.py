@@ -17,6 +17,10 @@ session and answers it by running the hot scripts, the same ones the hot page ru
   payout    bridge-payout-prep (BRIDGE_HOT_MNEMONIC); the contract feed; receive the payout signed with the cold share;
             bridge-payout-submit adds the hot share and submits (SUBMIT answered as above); a receipt
   mark-paid bridge-payout-prep; the contract feed; then as transfer
+  settle    G7, the operator's round: bridge-scan, bridge-payout-prep and the contract feed; the cold side's counts;
+            then each act it asks for (never more of a kind than it said), with fresh files: a mint as mint, a payout
+            as payout, a mark as mark-paid. After a Midnight call the next contract feed waits until that call shows
+            in the contract's state (sponsor-submit does not wait for the block)
   BRIDGE_HOT_MNEMONIC goes only to bridge-payout-prep and bridge-payout-submit; no other script gets it
   with the cold side's --to-from-hot (transfer, shielded, redeem): first the recipient, from --recipient when it is
             of the kind asked for, or asked on this terminal; the cold side checks it and has the person compare a new
@@ -54,9 +58,9 @@ import optical_link as ol  # noqa: E402
 
 REPO = os.path.dirname(HERE)
 ASK = "-to-from-hot"  # the cold side asks this side for the recipient (G5)
-BRIDGE_GOALS = {"lock", "mint", "burn", "payout", "mark-paid"}  # only with --bridge, in the bridge folder, on preview
+BRIDGE_GOALS = {"lock", "mint", "burn", "payout", "mark-paid", "settle"}  # only with --bridge, in the bridge folder, on preview
 BASE_GOALS = {"status", "transfer", "shielded", "wrap", "redeem", "ada"} | BRIDGE_GOALS
-SPONSORED = {"transfer", "shielded", "wrap", "redeem", "mint", "burn", "mark-paid"}  # the goals sponsor-submit ends
+SPONSORED = {"transfer", "shielded", "wrap", "redeem", "mint", "burn", "mark-paid", "settle"}  # the goals sponsor-submit ends
 HOT_SHARE_SECRETS = ("BRIDGE_HOT_MNEMONIC",)  # the bridge's hot share: only bridge-payout-prep and -submit get it
 BRIDGE_CONFIG = "bridge-config.json"
 PENDING, PAYIN, PAYOUT = "bridge-pending.json", "bridge-payout-input.json", "bridge-payout.json"
@@ -150,6 +154,7 @@ class Hot:
         self.recipient = recipient  # --recipient: proposed to a cold side that asks, when its kind fits
         self.sync = None  # the background sponsor-sync, kept across sessions: one at a time
         self.sync_started = None
+        self.settle_wait, self.settle_poll = 600.0, 10.0  # settle: how long, and how often, to look for a call on chain
 
     def script(self, name):
         p = os.path.join(self.dist, name + ".js")
@@ -267,20 +272,35 @@ class Hot:
         self.link.send("zswapfeed", data)
         self.echo("Feed sent.")
 
-    def contract(self, folder, address=None):
+    def contract(self, folder, address=None, changed_from=None):
         """Last before the cold side builds: any wrap or redeem (or bridge step) on chain makes a contract feed stale.
-        address: the bridge contract's (from bridge-config.json); without it, the pinned wnight contract."""
+        address: the bridge contract's (from bridge-config.json); without it, the pinned wnight contract.
+        changed_from (settle): the contract state the last submitted call was built on. sponsor-submit returns once it
+        has submitted, not once the call is in a block: the feed is read again until the state differs, so the next
+        call is built on the one before. Returns the state sent."""
         self.link.event("step", "hot-contract-feed: the %s contract's state" % ("bridge" if address else "wnight"))
-        self.echo("Running hot-contract-feed...")
-        r = self.run([self.script("hot-contract-feed")] + ([address] if address else []), cwd=folder)
-        out = os.path.join(folder, CONTRACT)
-        if r.wait() != 0 or not os.path.isfile(out):
-            raise Step("hot-contract-feed failed: %s" % last_line(r.output()))
-        data = of.slurp(out)
-        of.check_content("contractfeed", data)
+        end = time.monotonic() + self.settle_wait
+        while True:
+            self.echo("Running hot-contract-feed...")
+            r = self.run([self.script("hot-contract-feed")] + ([address] if address else []), cwd=folder)
+            out = os.path.join(folder, CONTRACT)
+            if r.wait() != 0 or not os.path.isfile(out):
+                raise Step("hot-contract-feed failed: %s" % last_line(r.output()))
+            data = of.slurp(out)
+            of.check_content("contractfeed", data)
+            state = json.loads(data).get("contractState")
+            if changed_from is None or state != changed_from:
+                break
+            if time.monotonic() > end:
+                raise Step("the contract's state has not changed in %d s since the last call was submitted: it may not have "
+                           "reached the chain. The round stops here; the next settle starts from the chain as it is" % self.settle_wait)
+            self.link.event("step", "waiting for the last call to reach the contract")
+            self.echo("The contract's state is still the one the last call was built on; looking again in %d s." % self.settle_poll)
+            time.sleep(self.settle_poll)
         self.link.event("step", "sending the contract feed")
         self.link.send("contractfeed", data)
         self.echo("Contract feed sent.")
+        return state
 
     def send_recipient(self, kind):
         """G5: the cold side asked for the recipient. --recipient if it fits, else asked here. The cold side checks it
@@ -306,11 +326,13 @@ class Hot:
         self.echo("Proposing to the cold side: %s" % addr.text)
         self.link.send("recipient", json.dumps({"kind": kind, "address": addr.text}).encode())
 
-    def submit(self, folder, word="SEND"):
-        self.echo("Waiting for the cold side to build and sign (it asks for %s there)..." % word)
-        self.clock()  # again, just before the cold side builds: what it checks expiries against
-        self.link.event("step", "waiting for tx.hex")
-        _, data = self.link.receive({"tx"})
+    def submit(self, folder, word="SEND", data=None):
+        """data: tx.hex already received (settle); otherwise it is waited for here."""
+        if data is None:
+            self.echo("Waiting for the cold side to build and sign (it asks for %s there)..." % word)
+            self.clock()  # again, just before the cold side builds: what it checks expiries against
+            self.link.event("step", "waiting for tx.hex")
+            _, data = self.link.receive({"tx"})
         of.check_content("tx", data)
         tx = os.path.join(folder, TX)
         of.write_whole(tx, data, False)
@@ -372,11 +394,13 @@ class Hot:
         self.echo("Unsigned transfer sent (%d bytes, SHA-256 %s...)." % (len(data), of.short_sha(data)))
         return self.signed_submit(folder, [self.script("cardano-submit"), unsigned, os.path.join(folder, WITNESS)])
 
-    def signed_submit(self, folder, argv, what="signature", kind="cwitness", name=WITNESS, hot_share=False):
-        """The cold side's signature (or signed payout) back; the submit script, its SUBMIT answered; the receipt."""
-        self.echo("Waiting for the cold side to sign (it asks for its word there)...")
-        self.link.event("step", "waiting for the %s" % what)
-        _, data = self.link.receive({kind})
+    def signed_submit(self, folder, argv, what="signature", kind="cwitness", name=WITNESS, hot_share=False, data=None):
+        """The cold side's signature (or signed payout) back; the submit script, its SUBMIT answered; the receipt.
+        data: already received (settle)."""
+        if data is None:
+            self.echo("Waiting for the cold side to sign (it asks for its word there)...")
+            self.link.event("step", "waiting for the %s" % what)
+            _, data = self.link.receive({kind})
         of.check_content(kind, data)
         of.write_whole(os.path.join(folder, name), data, False)
         self.echo("Received the %s: %d bytes, SHA-256 %s..." % (what, len(data), of.short_sha(data)))
@@ -465,6 +489,65 @@ class Hot:
                                       "signed payout", "bpayout", PAYOUT, hot_share=True)
         return self.submit(folder, {"mint": "MINT", "burn": "BURN", "mark-paid": "MARK"}.get(goal, "SEND"))
 
+    def settle(self, folder):
+        """G7 settle: the cold side's round. First what it plans from (the scan, the payout input, the contract feed);
+        then its counts, after which this side does only the acts it asks for, never more of a kind than it said: each
+        with fresh files, and after a Midnight call, a contract feed only once that call has changed the state."""
+        config = self.bridge_config()
+        if not any(os.environ.get(n) for n in HOT_SHARE_SECRETS):
+            raise Step("BRIDGE_HOT_MNEMONIC is not set on the hot machine (payouts are signed with it, and the payout input needs it)")
+        address = config["midnight"]["contractAddress"]
+        self.send_made(folder, "bridge-scan", PENDING, "bpending", "the locks on Cardano")
+        self.send_made(folder, "bridge-payout-prep", PAYIN, "bpayin", "the lock and fee coins and earlier payouts", hot_share=True)
+        state = self.contract(folder, address)
+        self.echo("Waiting for the cold side's plan (bridge-plan runs there)...")
+        self.link.event("step", "waiting for the round's plan")
+        _, data = self.link.receive({"settleplan"})
+        of.check_content("settleplan", data)
+        plan = json.loads(data)
+        allowed = {k: plan[k] for k in ("mint", "pay", "mark")}
+        used = dict.fromkeys(allowed, 0)
+        self.echo("The round, as the cold side planned it: %(mint)d mint(s), %(pay)d payout(s), up to %(mark)d mark(s)." % allowed)
+        changed_from, n = None, 0
+        while True:
+            _, data = self.link.receive({"settlestep"})
+            of.check_content("settlestep", data)
+            act = json.loads(data)["act"]
+            if act == "done":
+                break
+            if act == "skip" or used[act] >= allowed[act]:
+                raise Step("the cold side asked for %s, which its plan does not leave room for" % act)
+            used[act] += 1
+            n += 1
+            step = os.path.join(folder, "%02d-%s" % (n, act))
+            os.makedirs(step, mode=0o700)
+            self.echo("Act %d: %s (%d of %d)" % (n, act, used[act], allowed[act]))
+            if act != "mint":
+                self.send_made(step, "bridge-payout-prep", PAYIN, "bpayin", "the coins and payouts now", hot_share=True)
+            state = self.contract(step, address, changed_from)
+            word = {"mint": "MINT", "pay": "PAY", "mark": "MARK"}[act]
+            self.clock()
+            self.echo("Waiting for the cold side (it asks for %s there)..." % word)
+            self.link.event("step", "waiting for the cold side's %s" % act)
+            kind, data = self.link.receive({"bpayout" if act == "pay" else "tx", "settlestep"})
+            if kind == "settlestep":
+                of.check_content("settlestep", data)
+                if json.loads(data)["act"] != "skip":
+                    raise Step("the cold side sent a step where its file was due")
+                self.echo("The cold side had nothing to send for this act: skipped.")
+                continue
+            if act == "pay":
+                receipt = self.signed_submit(step, [self.script("bridge-payout-submit"), os.path.join(step, PAYOUT), "--config",
+                                                    os.path.join(self.dir, BRIDGE_CONFIG)], "signed payout", "bpayout", PAYOUT,
+                                             hot_share=True, data=data)
+            else:
+                receipt = self.submit(step, word, data=data)
+                if receipt.get("result") == "submitted":
+                    changed_from = state  # the next feed must show this call
+            self.echo("Result: %s" % json.dumps(receipt))
+            self.link.send("receipt", json.dumps(receipt).encode())
+        self.echo("Round done: %(mint)d mint(s), %(pay)d payout(s), %(mark)d mark(s) asked for." % used)
+
     def session(self, goal):
         asked = goal.endswith(ASK)
         goal = goal[:-len(ASK)] if asked else goal
@@ -492,6 +575,11 @@ class Hot:
                                "signed" % info)
                 self.echo("Proof server: reachable (version %s)." % info)
                 self.sponsor_ahead()
+            if goal == "settle":
+                self.settle(folder)
+                self.link.end()
+                self.echo("Session %s done." % sid)
+                return
             if goal in BRIDGE_GOALS:
                 receipt = self.bridge_goal(goal, folder)
                 self.echo("Result: %s" % json.dumps(receipt))

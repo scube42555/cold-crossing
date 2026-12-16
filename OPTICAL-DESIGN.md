@@ -373,6 +373,8 @@ the cold side. Caps are starting values, to be set from real file sizes.
 | `bpending` | hot → cold | G6 `mint`: `bridge-pending.json` (bridge-scan) | 256 KiB |
 | `bpayin` | hot → cold | G6 `payout`, `mark-paid`: `bridge-payout-input.json` (bridge-payout-prep; about 70 KB after a few payouts) | 1 MiB |
 | `bpayout` | cold → hot | G6 `payout`: `bridge-payout.json`, the payout and the cold share's signature | 64 KiB |
+| `settleplan` | cold → hot | G7 `settle`: the round's counts, `{"kind": "bridge-settle-plan", "mint", "pay", "mark"}` (new; 0 to 100 each) | 1 KiB |
+| `settlestep` | cold → hot | G7 `settle`: the next act, `{"kind": "bridge-settle-step", "act": "mint"\|"pay"\|"mark"\|"skip"\|"done"}` (new) | 1 KiB |
 
 When the `bridge` branch is merged: `bpending`, `bpayin` (hot → cold), `cunsigned` (hot → cold),
 `cwitness`, `bpayout` (cold → hot), with the kinds and checks the bridge already has.
@@ -523,7 +525,8 @@ on SHARE the same way. One phrase for both chains is possible (set both variable
     `bridge-payout-prep` and `bridge-payout-submit`.
   The Cardano address of a recipient phrase: `address-add <name>` with `RECIPIENT_MNEMONIC` (G5, above).
 
-**G7. Settle: one operator round** (phase L5b, planned 2026-12-14; not built). The bridge goals are one act each,
+**G7. Settle: one operator round** (phase L5b, planned 2026-12-14; **built 2026-12-16**, tested over pseudo-terminals with
+stand-ins; not yet run over light). The bridge goals are one act each,
 because in a real bridge the user and the operator are different people. The operator's three acts (mint, payout,
 mark-paid) are grouped by **role**, not by direction, into one goal: `optical_cold.py settle`, with the operator phrase
 only on the cold side and `BRIDGE_HOT_MNEMONIC` on the hot side. It does whatever is pending, in this order:
@@ -552,6 +555,23 @@ only on the cold side and `BRIDGE_HOT_MNEMONIC` on the hot side. It does whateve
 - **At most n payouts per round** (`--max-payouts n`, default all): with n = 1 and rounds on the operator's schedule,
   the pending-payout queue becomes the user's delay without another cold step (for the operator who also burns, G8).
 - Done when: over light, one settle round that pays and marks a burn, and one that mints a lock (or one doing both).
+- **As built (2026-12-16):**
+  - **The plan:** a new cold script, `bridge-plan`, reads the scan, the payout input and the contract feed with the
+    operator's keys (it signs nothing and asks nothing), lists the locks to mint, the burns to pay and the burns to
+    mark, and checks the books (`core/bridgesettle.ts`, unit tested). Exit 4 when they do not balance: the round stops
+    before any act. The plan file stays on the cold machine; the hot side gets only the counts.
+  - **The acts:** `bridge-mint --lock <tx#i>` and `bridge-payout --burn <id>` take the item the round chose (exit 3 if
+    it is no longer waiting: skipped). The order is shuffled with `random.SystemRandom`. Marks come last, as many as
+    the earlier marks plus this round's payouts; `bridge-mark-paid` takes the first paid burn, and when none is left
+    (a payout not listed yet) the marks end and the next settle picks it up.
+  - **Two new message kinds**, cold → hot: `settleplan` (the counts, once) and `settlestep` (`mint`, `pay`, `mark`,
+    then `skip` or `done`). The hot side refuses a step beyond the counts. Each act gets fresh files: a contract feed,
+    and for payouts and marks a payout input.
+  - **Waiting for a call to land:** `sponsor-submit` returns once it has submitted, not once the call is in a block.
+    After a submitted mint or mark the hot side reads the contract feed again (every 10 s, up to 10 min) until the
+    state differs from the one that call was built on; if it never does, the round stops there.
+  - **Stopping:** any word not typed, a failed submit or a refusal ends the session on both sides; the cold side shows
+    what the round did (`Round: n minted, n paid out, n marked.`).
 
 **G8. Tranche: a scheduled unbridge** (phase L5c, planned 2026-12-14; not built). For moving many units of the one
 bridged size out with the timing spread (`BRIDGE-DESIGN.md` section 7: hold, then burn one unit at a time; the
@@ -686,7 +706,7 @@ does for the hot page); then H2 wiring on one machine before any run across the 
 | L3 | Consent in the cold scripts | **folded into L4** (2026-12-06): every cold script already asks for its word before signing; nothing to add |
 | L4 | Goals: `optical_cold.py` and `optical_hot.py` | G0 status, G1 NIGHT transfer, G2 shielded transfer and G3 wrap/redeem built, tested over pseudo-terminals with stand-in scripts; G0 run by wire (2026-12-06) and over light, Arch to Tails at 38400 (2026-12-13). G4 (time and wallet checks) built 2026-12-07, tested over pseudo-terminals with stand-ins; the wallet panel also run offline with the real scripts and a throwaway key (11.7 s on the hot laptop). G5 (address book, recipient from the hot side) built 2026-12-07, tested over pseudo-terminals with stand-ins; the sealing tested in Node, and `derive` checked offline against `cold-export-public` and `cold-shielded-transfer --address` with a throwaway phrase. Done when: one Preprod NIGHT transfer from Tails, started on the cold side, only SEND typed. **Done 2026-12-13** over light (G1, section 2) |
 | L5 | Bridge and ADA goals (G6) and their wallet panel rows, after the `bridge` merge | one lock-to-mint round trip and one ADA transfer over light. **Done 2026-12-14** (both, Tails to Arch; section 2). `bridge` merged, `ada` and the bridge goals (lock, mint, burn, payout, mark-paid) built 2026-12-07, tested over pseudo-terminals with stand-ins; `cardano-sign --address`, `--expect-*` and `--expect-lock` with a real `bridge-seal` checked offline with throwaway keys; a recipient phrase's Cardano address (`address-add`) built and checked offline the same day |
-| L5b | G7 `settle`: the operator's mint, payout and mark-paid as one round (section 6), after the burn → payout → mark-paid goals have run over light one by one | one settle round over light that pays and marks a burn (and one that mints a lock) |
+| L5b | G7 `settle`: the operator's mint, payout and mark-paid as one round (section 6), after the burn → payout → mark-paid goals have run over light one by one | one settle round over light that pays and marks a burn (and one that mints a lock) **Built 2026-12-16** (`bridge-plan`, `--lock`/`--burn`, kinds `settleplan`/`settlestep`); tested over pseudo-terminals with stand-ins; not yet run over light |
 | L5c | G8 tranche: the hot side's schedule, `tranche-burn` (pipelined, BURN once), `tranche-pay` with pre-signed payouts (validity windows, reserved coins, PAY once), reminders | one tranche over light: at least 2 burns, a pre-signed payout submitted by the hot side alone when its window opens, then marked |
 | L7 | **(`--secrets`, `COLD_CARDANO_PASSPHRASE` built and run on Tails 2026-12-15)** G9 secrets: `--secrets <file>` for every goal, `COLD_CARDANO_PASSPHRASE` (UTF-8, as `cardano-address --passphrase from-utf8`), later `cold-keys.enc`; Cardano mainnet as its own opt-in | a goal run with `--secrets ~/cold.env` and nothing exported; `cardano-sign --address` with a passphrase matching `cardano-address` for a throwaway phrase |
 | L6 | Bundle: the lean `--optical` bundle; a reproducible build and its manifest; then updates over the link with staging and INSTALL | the manifest hash of a CI build matches a local build of the same commit |

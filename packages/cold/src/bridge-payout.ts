@@ -2,6 +2,9 @@
 //   read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC
 //   node dist/bridge-payout.js [--config bridge-config.json] [--input bridge-payout-input.json] [--feed cold-contract.feed.json]
 //                              [--bridge <folder with the bridge contract's files>] [--valid-min 120] [--out bridge-payout.json]
+//                              [--burn <burn id>]
+// --burn: this burn instead of the first (optical_cold.py settle takes them in random order); refused unless it is
+// waiting in the contract and not paid on Cardano yet.
 // Reads the burns waiting in the contract (from the contract feed, checked against the pins), leaves out any already paid
 // on Cardano (a payout's sealed burn id, opened here), opens the first one's destination, shows the payout and, after a
 // typed PAY, signs it with the cold share. Writes bridge-payout.json: the transaction and the cold signature. The hot side
@@ -15,6 +18,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgePinsFor } from './bridgecontracts.js';
 import { bridgeIndexOf, deriveOperatorKeys, openAsOperator, operatorCommitmentOf, sealToOperator } from './bridgeops.js';
 import { type PayoutInput, type PayoutSigned, buildPayout, signPayout } from './bridgepayout.js';
+import { BURN_ID } from './bridgesettle.js';
 import { toHex } from './hex.js';
 import { sha256hex } from './mqr.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
@@ -31,6 +35,8 @@ const config = JSON.parse(readFileSync(flag('config', 'bridge-config.json'), 'ut
 const input = JSON.parse(readFileSync(flag('input', 'bridge-payout-input.json'), 'utf8')) as PayoutInput;
 const validMin = Number(flag('valid-min', '120'));
 const out = flag('out', 'bridge-payout.json');
+const picked = flag('burn', '');
+if (picked && !BURN_ID.test(picked)) stop('--burn is a burn id: 64 lowercase hex characters.');
 if (config?.kind !== 'bridge-config') stop('The config is not a bridge-config file.');
 let index = 0;
 let pins: ReturnType<typeof bridgePinsFor>;
@@ -75,7 +81,11 @@ const awaitingMark = waiting.filter((b) => paidOnCardano.has(b.id));
 const toPay = waiting.filter((b) => !paidOnCardano.has(b.id));
 console.log(`Contract:  bridge ${index}, ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago): ${waiting.length} burn(s) waiting`);
 for (const b of awaitingMark) console.log(`  burn ${b.id.slice(0, 16)}…: paid on Cardano in ${paidOnCardano.get(b.id)!.slice(0, 16)}…, not marked yet: run cold:bridge-mark-paid`);
-const burn = toPay[0];
+const burn = picked ? toPay.find((b) => b.id === picked) : toPay[0];
+if (picked && !burn) {
+  console.error(`Burn ${picked.slice(0, 16)}… is not waiting to be paid: not in the contract, or paid on Cardano already. Nothing was signed.`);
+  process.exit(3);
+}
 if (!burn) {
   console.log('Nothing to pay.');
   process.exit(0);
@@ -88,7 +98,7 @@ try {
 }
 const ttlSlot = input.tipSlot + validMin * 60;
 const built = buildPayout(CSL, input, { amount: burn.amount, destination: destination!, sealedBurnId: sealToOperator(op.encryptionPublicKey, Uint8Array.from(Buffer.from(burn.id, 'hex'))), ttlSlot });
-console.log(`Burn:      ${burn.id}  (${burn.amount} units, ${Number(burn.amount) / 1e6} tUSDM); ${toPay.length} burn(s) to pay, this is the first`);
+console.log(`Burn:      ${burn.id}  (${burn.amount} units, ${Number(burn.amount) / 1e6} tUSDM); ${toPay.length} burn(s) to pay, ${picked ? 'this is the one asked for (--burn)' : 'this is the first'}`);
 for (const l of built.lines) console.log(l);
 console.log(`           (the address sealed in the burn: check it is the one the burn was meant for)`);
 const rl = createInterface({ input: process.stdin, output: process.stdout });
