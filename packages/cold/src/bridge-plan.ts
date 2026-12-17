@@ -1,6 +1,7 @@
 // Cold: the operator's round, planned (OPTICAL-DESIGN.md G7 `settle`). Offline; reads only, signs nothing, asks nothing.
 // From the relay's scan, the payout input and the contract feed, with the operator's keys: the locks not minted yet,
-// the burns not paid on Cardano yet, the burns paid but not marked yet, and the books (core/bridgesettle.ts). Writes
+// the burns not paid on Cardano yet, the burns paid but not marked yet, the locks still too young to mint (counted only
+// if the payout input's lock coins hold them), and the books (core/bridgesettle.ts). Writes
 // bridge-settle-plan.json for the cold helper, which runs bridge-mint, bridge-payout and bridge-mark-paid one act at a
 // time, each with its own word.
 //   MIDNIGHT_NETWORK=preview
@@ -18,7 +19,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgePinsFor } from './bridgecontracts.js';
 import { type BridgePending, bridgeIndexOf, deriveOperatorKeys, lockKey, openAsOperator, operatorCommitmentOf } from './bridgeops.js';
 import type { PayoutInput } from './bridgepayout.js';
-import { booksLines, heldOnCardano, lockId, makePlan } from './bridgesettle.js';
+import { booksLines, checkYoung, heldOnCardano, lockId, makePlan } from './bridgesettle.js';
 import { NETWORK } from './config.js';
 import { toHex } from './hex.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
@@ -56,6 +57,15 @@ if (input.kind !== 'bridge-payout-input' || input.version !== 1 || input.contrac
   stop('The payout input is not for this bridge (its contract, lock address or token differ from the config).');
 }
 const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), 'preview', new Date(), pins!);
+// Young locks: counted only if the lock coins hold them (a wrong list from the hot side could hide a real difference).
+const sizes: unknown = config.sizes;
+if (!Array.isArray(sizes) || !sizes.every((x) => typeof x === 'string')) stop('The config has no list of sizes.');
+let young: ReturnType<typeof checkYoung> = [];
+try {
+  young = checkYoung(pending.young ?? [], input.lockUtxos, config.cardano.asset, sizes as string[], pending.locks, pending.depth);
+} catch (e) {
+  stop(`${e instanceof Error ? e.message : String(e)} Nothing is planned: take a fresh scan and payout input.`);
+}
 type Burn = { amount: bigint; dest: Uint8Array };
 const { ledger } = await importPinnedContract<{
   ledger: (s: unknown) => { operator: Uint8Array; minted: { member(k: Uint8Array): boolean }; burns: { [Symbol.iterator](): Iterator<[Uint8Array, Burn]> }; totalMinted: bigint; mints: bigint };
@@ -88,6 +98,7 @@ const plan = makePlan(
   toMark.map((b) => ({ burn: b.id, paidIn: paidOnCardano.get(b.id)! })),
   heldOnCardano(input.lockUtxos, config.cardano.asset),
   onChain.totalMinted,
+  young,
 );
 const out = flag('out', 'bridge-settle-plan.json');
 writeFileSync(out, JSON.stringify(plan, null, 2) + '\n');
@@ -98,8 +109,11 @@ console.log(`Scan:      ${pending.locks.length} lock(s) at least the scan's dept
 for (const r of pending.rejected) console.log(`  REJECTED lock ${r.txHash.slice(0, 16)}…#${r.index}: ${r.reason}`);
 console.log(`To mint:   ${notMinted.length} lock(s)${notMinted.map((l) => `\n  lock ${l.txHash.slice(0, 16)}…#${l.index}  ${tusdm(BigInt(l.quantity))}`).join('')}`);
 console.log(`To pay:    ${toPay.length} burn(s)${toPay.map((b) => `\n  burn ${b.id.slice(0, 16)}…  ${tusdm(b.amount)}`).join('')}`);
+if (young.length) {
+  console.log(`Young:     ${young.length} lock(s) fewer than ${pending.depth} blocks deep: in the books, minted by a later round${young.map((y) => `\n  lock ${y.lock.slice(0, 16)}…#${y.lock.split('#')[1]}  ${tusdm(y.amount)}  ${y.depth} of ${pending.depth} blocks`).join('')}`);
+}
 console.log(`To mark:   ${toMark.length} burn(s) paid on Cardano${toMark.map((b) => `\n  burn ${b.id.slice(0, 16)}…  paid in ${paidOnCardano.get(b.id)!.slice(0, 16)}…`).join('')}`);
 const b = plan.books;
-for (const line of booksLines({ held: BigInt(b.held), outstanding: BigInt(b.outstanding), pendingMints: BigInt(b.pendingMints), pendingPayouts: BigInt(b.pendingPayouts) })) console.log(line);
+for (const line of booksLines({ held: BigInt(b.held), outstanding: BigInt(b.outstanding), pendingMints: BigInt(b.pendingMints), pendingPayouts: BigInt(b.pendingPayouts), young: BigInt(b.young) })) console.log(line);
 console.log(`Wrote ${out}.`);
 process.exit(b.balanced ? 0 : 4);

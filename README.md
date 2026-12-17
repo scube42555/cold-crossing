@@ -576,7 +576,8 @@ parsing it.
   passed over light on Preview and Preprod (T65, 2026-12-17).** Two rounds from Tails: one minting a lock, one minting,
   paying and marking; the books balanced against the real lock address both times, and the hot side's wait for a call
   to land held between acts. Not run yet: a round with the books off (tested with stand-ins only), `--max-payouts`, a
-  mark left for the next round (the payout was listed in time), a round stopped halfway and resumed.
+  mark left for the next round (the payout was listed in time), a round stopped halfway and resumed. **Young locks
+  (2026-12-17): unit tested only;** not yet run: a settle within 10 blocks of a lock, with a scan that lists it as young.
 - **Several bridges, `bridge-register`, `bridge-discover` (section 16): recovery of bridge 0 passed on Preprod (2026-12-08,
   T64)**: registered, found again from the two phrases, and its config rebuilt identical apart from `bridgeIndex` and
   `deployedAt`. Not run: a second bridge (N ≥ 1, its own account and labels), and a bridge step from a rebuilt config.
@@ -1313,11 +1314,13 @@ it shows; type MINT) → `sponsor-submit`.
 
 **The operator's round.** `cold:bridge-plan` (with the scan, a payout input and a contract feed; reads only) lists the
 locks to mint, the burns to pay and those to mark, and checks the books: the token held on the lock address must equal
-the units outstanding plus the pending mints plus the pending payouts, or it exits 4 and nothing should be minted or
-paid until the difference is understood. `cold:bridge-mint --lock <tx#i>` and `cold:bridge-payout --burn <id>` then take
+the units outstanding plus the pending mints plus the pending payouts, plus the young locks, or it exits 4 and nothing
+should be minted or paid until the difference is understood. Young locks are valid locks fewer than the scan's depth
+blocks deep: `bridge-scan` lists them apart, the plan counts each one only if the payout input's lock coins hold it (and
+stops on one that is not there), and a later round mints them, so a round started minutes after a lock still runs. `cold:bridge-mint --lock <tx#i>` and `cold:bridge-payout --burn <id>` then take
 a given item instead of the first. Over the optical link, `optical_cold.py settle [--max-payouts n]` runs the whole round
-(OPTICAL-DESIGN.md, G7): the mints and payouts in random order, then the marks, each with its own word. Built
-2026-12-16, tested with stand-ins only; not yet run on a network.
+(OPTICAL-DESIGN.md, G7): the mints and payouts in random order, then the marks, each with its own word. Passed over
+light on Preview and Preprod (T65, 2026-12-17); the young locks came after (not yet run on a network).
 
 **What crosses between the machines**, as files or QR frames (`node dist/qr-send.js <kind> <file>`, any 1 to 12 lowercase
 letters as the kind):

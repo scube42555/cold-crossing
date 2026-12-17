@@ -577,6 +577,14 @@ only on the cold side and `BRIDGE_HOT_MNEMONIC` on the hot side. It does whateve
     state differs from the one that call was built on; if it never does, the round stops there.
   - **Stopping:** any word not typed, a failed submit or a refusal ends the session on both sides; the cold side shows
     what the round did (`Round: n minted, n paid out, n marked.`).
+  - **Young locks** (added 2026-12-17, after T65; unit tested, not yet run): a lock fewer than the scan's depth blocks
+    deep used to make the books differ and stop the whole round, payouts included. `bridge-scan` now lists such locks
+    apart (`young`, with their depth; no extra transfer, the scan is sent anyway), `bridge-plan` counts them in the
+    books (held = outstanding + pending mints + pending payouts + young) and shows each one ("6 of 10 blocks"), and a
+    later round mints them. The hot side's list is not taken on trust: a young lock counts only if the payout input's
+    lock coins hold that coin with that amount, one of the sizes, not also listed as deep, younger than the depth;
+    anything else stops the plan. A wait-and-poll round was rejected: feeds resent over light every few minutes, and a
+    round that waits for a lock ties the mint's time to it.
 
 **G8. Tranche: a scheduled unbridge** (phase L5c, planned 2026-12-14; not built). For moving many units of the one
 bridged size out with the timing spread (`BRIDGE-DESIGN.md` section 7: hold, then burn one unit at a time; the

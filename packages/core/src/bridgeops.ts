@@ -256,6 +256,8 @@ export const destinationFromPayload = (payload: Uint8Array): { coinPublicKeyHex:
 export type PendingLock = { txHash: string; index: number; quantity: string; size: number; sealedHex: string; blockHeight: number; blockTime: number };
 /** An output to the lock address that is not a valid lock (it cannot be minted; it waits for a manual decision). */
 export type RejectedLock = { txHash: string; index: number; reason: string };
+/** A valid lock fewer than the scan's depth blocks deep: not minted yet, only counted in the operator's books (G7). */
+export type YoungLock = { txHash: string; index: number; quantity: string; depth: number };
 
 /** bridge-pending.json: hot → cold, public. Every lock the address has received; the cold side skips those already minted. */
 export type BridgePending = {
@@ -268,6 +270,9 @@ export type BridgePending = {
   tip: { height: number; slot: number };
   locks: PendingLock[];
   rejected: RejectedLock[];
+  /** Since 2026-12-17; older scans have neither. The depth asked for, and the valid locks not that deep yet. */
+  depth?: number;
+  young?: YoungLock[];
 };
 
 /**
