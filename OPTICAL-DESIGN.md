@@ -577,7 +577,8 @@ only on the cold side and `BRIDGE_HOT_MNEMONIC` on the hot side. It does whateve
     state differs from the one that call was built on; if it never does, the round stops there.
   - **Stopping:** any word not typed, a failed submit or a refusal ends the session on both sides; the cold side shows
     what the round did (`Round: n minted, n paid out, n marked.`).
-  - **Young locks** (added 2026-12-17, after T65; unit tested, not yet run): a lock fewer than the scan's depth blocks
+  - **Young locks** (added 2026-12-17, after T65; **passed over light the same day**, README T66: a settle 3 blocks
+    after a lock balanced with it as young and did nothing; the next round minted it): a lock fewer than the scan's depth blocks
     deep used to make the books differ and stop the whole round, payouts included. `bridge-scan` now lists such locks
     apart (`young`, with their depth; no extra transfer, the scan is sent anyway), `bridge-plan` counts them in the
     books (held = outstanding + pending mints + pending payouts + young) and shows each one ("6 of 10 blocks"), and a
