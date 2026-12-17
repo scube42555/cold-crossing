@@ -418,6 +418,23 @@ class G5Test(GoalBase):
         self.offline("REMOVE").address_remove("bob", "preprod")
         self.assertEqual(self.book()["entries"], {})
 
+    def test_a_name_with_no_book_at_that_path_names_the_path(self):
+        """A mistyped --book (adress-book.enc) is not an empty book: a name, a listing or a removal stops on the path."""
+        self.add("bob", RECIPIENT)
+        self.add("bob", CARDANO_TO)
+        for run in (lambda c: c.recipient("bob", "unshielded", "preprod"), lambda c: c.cardano_recipient("bob"),
+                    lambda c: c.address_list(), lambda c: c.address_remove("bob")):
+            c = self.offline("REMOVE")
+            c.book_path = "adress-book.enc"
+            with self.assertRaises(oc.Stop) as e:
+                run(c)
+            self.assertIn("no address book at adress-book.enc: check --book", str(e.exception))
+        c = self.offline()
+        self.assertEqual(c.cardano_recipient("bob"), CARDANO_TO)  # the right path still finds it
+        with self.assertRaises(oc.Stop) as e:
+            c.cardano_recipient("carol")
+        self.assertIn("in the address book %s" % oc.BOOK, str(e.exception))
+
     def test_nothing_is_added_without_add(self):
         with self.assertRaises(oc.Stop):
             self.offline("yes").address_add("bob", RECIPIENT, "preprod")
@@ -492,7 +509,7 @@ class G5Test(GoalBase):
         self.assertEqual(sorted(self.book()["entries"]["carol"]), ["cardano-preprod", "midnight-preprod"])
 
     def test_a_phrase_with_a_passphrase_gets_no_cardano_address(self):
-        self.derived(skipped="RECIPIENT_PASSPHRASE is set: Cardano wallets do not use a passphrase")
+        self.derived(skipped="RECIPIENT_PASSPHRASE is set: it is the Midnight wallet's passphrase")
         self.add("bob", None, None)
         self.assertEqual(sorted(self.book()["entries"]["bob"]), ["midnight-mainnet", "midnight-preprod", "midnight-preview"])
         said = "\n".join(self.cold_said)
@@ -524,6 +541,8 @@ class G5Test(GoalBase):
         self.assertIn("Recipient: bob, from the address book: " + RECIPIENT, self.cold_said)
 
     def test_an_unknown_name_or_a_wrong_kind_stops_before_the_hot_side(self):
+        self.assertIn("no address book at", self.no_hot(lambda: self.cold("SEND").transfer("carol", "1000000")))
+        self.add("bob", RECIPIENT)  # a book, without carol
         self.assertIn("no 'carol'", self.no_hot(lambda: self.cold("SEND").transfer("carol", "1000000")))
         self.assertIn("shielded", self.no_hot(lambda: self.cold("SEND").transfer(SHIELDED_TO, "1000000")))
 

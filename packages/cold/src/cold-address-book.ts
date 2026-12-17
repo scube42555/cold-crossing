@@ -148,7 +148,7 @@ try {
     const cardanoSkipped = !phrase
       ? 'RECIPIENT_SEED is a seed, not a phrase: a Cardano address needs the phrase'
       : process.env.RECIPIENT_PASSPHRASE
-        ? 'RECIPIENT_PASSPHRASE is set: Cardano wallets do not use a passphrase, so its Cardano address would not be this wallet\'s'
+        ? 'RECIPIENT_PASSPHRASE is set: it is the Midnight wallet\'s passphrase, and the Cardano wallet of this phrase may have another (a 25th word) or none, so its Cardano address is not derived'
         : undefined;
     const master = readSeed('RECIPIENT');
     const seeds = WalletSeeds.fromMasterSeed(master);

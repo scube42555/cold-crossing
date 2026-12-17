@@ -307,6 +307,14 @@ class Cold:
         self.book = json.loads(line[5:])
         return self.book
 
+    def named_book(self):
+        """The book, when a name is looked up in it: a missing file stops here, naming the path. As an empty book it
+        would only say the name is not in it, and a mistyped --book (address vs adress) looked like a missing name."""
+        if not os.path.exists(self.book_path):
+            raise Stop("no address book at %s: check --book (without it, %s in this folder; address-add makes the first one)"
+                       % (self.book_path, BOOK))
+        return self.read_book()
+
     def write_book(self, book):
         rc, out, err = self.book_script(["write", "--book", self.book_path], stdin=json.dumps(book).encode(), env=self.cold_env())
         if rc != 0:
@@ -324,10 +332,11 @@ class Cold:
         checked here; the cold script decodes it again and shows it in its summary before SEND."""
         place = "midnight-%s" % (network or self.network())
         if ad.NAME.match(given) and not given.startswith(("mn_", "addr")):
-            book = self.read_book()
+            book = self.named_book()
             found = book_lookup(book, given, place, kind)
             if not found:
-                raise Stop("no %r with a %s address for %s in the address book (address-list shows what is in it)" % (given, kind, place))
+                raise Stop("no %r with a %s address for %s in the address book %s (address-list shows what is in it)"
+                           % (given, kind, place, self.book_path))
             self.say("Recipient: %s, from the address book: %s" % (given, found))
             return found
         addr = self.check_address(given, kind, place)
@@ -467,7 +476,7 @@ class Cold:
 
     def address_list(self, network=None):
         self.need_secret()
-        book = self.read_book()
+        book = self.named_book()
         names = sorted(book["entries"])
         self.say("Address book %s: %d name(s)%s" % (self.book_path, len(names), ", network %s" % network if network else ""))
         for name in names:
@@ -480,7 +489,7 @@ class Cold:
 
     def address_remove(self, name, network=None):
         self.need_secret()
-        book = self.read_book()
+        book = self.named_book()
         new = book_remove(book, name, network)
         if new == book:
             raise Stop("no %r%s in the address book" % (name, " on %s" % network if network else ""))
@@ -671,9 +680,10 @@ class Cold:
     def cardano_recipient(self, given):
         """A Cardano preprod address typed here, or a name in the book with one."""
         if ad.NAME.match(given) and not given.startswith(("mn_", "addr")):
-            found = book_lookup(self.read_book(), given, CARDANO_PLACE, "address")
+            found = book_lookup(self.named_book(), given, CARDANO_PLACE, "address")
             if not found:
-                raise Stop("no %r with a Cardano preprod address in the address book (address-list shows what is in it)" % given)
+                raise Stop("no %r with a Cardano preprod address in the address book %s (address-list shows what is in it)"
+                           % (given, self.book_path))
             self.say("Recipient: %s, from the address book: %s" % (given, found))
             return found
         try:
