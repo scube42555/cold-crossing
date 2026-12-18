@@ -13,7 +13,7 @@ import { writeFileSync } from 'node:fs';
 import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
 import { CONTRACT_FEED_KIND, CONTRACT_FEED_VERSION, type ContractFeed, inspectContractFeed } from './contractfeed.js';
 import { fromHex } from './hex.js';
-import { indexerQuery } from './indexer.js';
+import { indexerAsk } from './indexer.js';
 import { WNIGHT_PINS } from './wnightpins.js';
 import { BRIDGE_PINS } from './bridgepins.js';
 import { pinnedBridgeIndex } from './bridgecontracts.js';
@@ -34,21 +34,22 @@ type AtBlock = {
 };
 
 // One block for all three, so they agree: the tip's height, then everything at that height.
-const tip = await indexerQuery<Tip>(indexerHttpUrl, '{ block { height } }');
-const height = tip?.block?.height;
+const tip = await indexerAsk<Tip>(indexerHttpUrl, '{ block { height } }');
+const height = tip.data?.block?.height;
 if (typeof height !== 'number') {
-  console.error('Could not read the chain tip from the indexer. Nothing was written.');
+  console.error(`Could not read the chain tip from the indexer (${tip.why ?? 'no block in its answer'}). Nothing was written.`);
   process.exit(1);
 }
-const data = await indexerQuery<AtBlock>(
+const atBlock = await indexerAsk<AtBlock>(
   indexerHttpUrl,
   `{ block(offset: { height: ${height} }) { height hash timestamp protocolVersion ledgerParameters contractZswapState(address: "${address}") }
      contract(address: "${address}", offset: { height: ${height} }) { state } }`,
 );
+const data = atBlock.data;
 const b = data?.block;
 const state = data?.contract?.state;
 if (!b || typeof b.protocolVersion !== 'number' || !b.ledgerParameters || !b.contractZswapState) {
-  console.error(`The indexer did not return block ${height}'s parameters and zswap state. Nothing was written.`);
+  console.error(`The indexer did not return block ${height}'s parameters and zswap state (${atBlock.why ?? 'parts missing from its answer'}). Nothing was written.`);
   process.exit(1);
 }
 if (!state) {

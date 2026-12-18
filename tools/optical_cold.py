@@ -200,6 +200,7 @@ class Cold:
         self.holding = None  # while a cold script has the terminal, events wait here
         self.wallet = None  # the panel's addresses, once worked out
         self.book = None    # the address book, once opened
+        self.hot_failed = None  # the hot side's last "failed" event: why it stopped, for the STOPPED line
         self.recipient_name = None  # the recipient's name in the book, if it has one: shown by the scripts (--name)
 
     def on_event(self, code, text):
@@ -208,11 +209,20 @@ class Cold:
         lines = clock_advice(text) if code == "clock" else ["  hot %s: %s" % (code, text)]
         if code == "clock":
             self.clocks += 1
+        if code == "failed":
+            self.hot_failed = text
         if self.holding is not None:
             self.holding.extend(lines)
         else:
             for line in lines:
                 self.say(line)
+
+    def stopped(self, e):
+        """What the STOPPED line says. An ABORT carries only a word (hot-failed); the hot side's event just before it
+        says why, and that has scrolled by, so it is repeated here."""
+        if isinstance(e, ol.Aborted) and "hot-failed" in str(e) and self.hot_failed:
+            return "the hot side stopped: %s" % self.hot_failed
+        return str(e)
 
     def ask(self, prompt):
         """One typed line: from this terminal, or from the stream the tests give (read a byte at a time, so the rest
@@ -1355,7 +1365,7 @@ def main(argv=None):
         print("Done. Files in %s" % cold.folder)
         return 0
     except (Stop, of.FileError, ol.LinkError) as e:
-        print("STOPPED: %s" % e)
+        print("STOPPED: %s" % cold.stopped(e))
         return 1
     except KeyboardInterrupt:
         link.abort("cancelled")

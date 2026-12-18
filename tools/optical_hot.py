@@ -80,6 +80,11 @@ TX_LIST = "cold-shielded-txs.txt"  # the cold wallet's shielded transactions, in
 SPONSOR_SECRETS = ("SPONSOR_MNEMONIC", "SPONSOR_SEED")  # only whether one is set is looked at, never the value
 
 
+# A read-only step that fails runs again after these rests (seconds): 3 tries in all. The indexer and Demeter answer
+# again within seconds after most of their blips (2026-12-18: one failed tip read in a settle round, fine a minute later).
+RETRY_REST = (15, 30)
+
+
 class Step(Exception):
     """A hot step failed; the message goes to the cold side in the receipt or an event."""
 
@@ -158,6 +163,23 @@ class Hot:
         self.sync = None  # the background sponsor-sync, kept across sessions: one at a time
         self.sync_started = None
         self.settle_wait, self.settle_poll = 600.0, 10.0  # settle: how long, and how often, to look for a call on chain
+        self.retry_rest = RETRY_REST  # read-only steps: the rests between tries (tests set them to 0)
+
+    def retried(self, name, attempt):
+        """A read-only step (it reads public data, or looks up with the hot share, and writes a file; it never signs or
+        submits): a failure is often the indexer or Demeter for a moment, so it rests and runs again, len(retry_rest)+1
+        tries in all, before the session stops. Never used for a step that submits: a second try could submit twice."""
+        tries = len(self.retry_rest) + 1
+        for n in range(1, tries + 1):
+            try:
+                return attempt()
+            except Step as e:
+                if n == tries:
+                    raise Step("after %d tries, %s" % (tries, e))
+                rest = self.retry_rest[n - 1]
+                self.echo("%s failed (try %d of %d): %s. Trying again in %d s..." % (name, n, tries, e, rest))
+                self.link.event("retry", "%s failed (try %d of %d), trying again in %d s: %s" % (name, n, tries, rest, e))
+                time.sleep(rest)
 
     def script(self, name):
         p = os.path.join(self.dist, name + ".js")
@@ -249,10 +271,12 @@ class Hot:
 
     def watch(self, folder):
         self.link.event("step", "hot-watch: reading the cold wallet's coins")
-        self.echo("Running hot-watch...")
-        r = self.run([self.script("hot-watch"), os.path.join(folder, PUBLIC), os.path.join(folder, SNAPSHOT)])
-        if r.wait() != 0 or not os.path.isfile(os.path.join(folder, SNAPSHOT)):
-            raise Step("hot-watch failed: %s" % last_line(r.output()))
+        def attempt():
+            self.echo("Running hot-watch...")
+            r = self.run([self.script("hot-watch"), os.path.join(folder, PUBLIC), os.path.join(folder, SNAPSHOT)])
+            if r.wait() != 0 or not os.path.isfile(os.path.join(folder, SNAPSHOT)):
+                raise Step("hot-watch failed: %s" % last_line(r.output()))
+        self.retried("hot-watch", attempt)
         data = of.slurp(os.path.join(folder, SNAPSHOT))
         of.check_content("snapshot", data)
         self.link.event("step", "sending the snapshot")
@@ -264,11 +288,14 @@ class Hot:
         if not os.path.isfile(listed):
             raise Step("no %s on the hot machine: list the transactions that paid the cold shielded address in it" % TX_LIST)
         self.link.event("step", "hot-zswap-feed: the cold wallet's shielded coins")
-        self.echo("Running hot-zswap-feed...")
         out = os.path.join(folder, FEED)
-        r = self.run([self.script("hot-zswap-feed"), "--list", listed, "--out", out])
-        if r.wait() != 0 or not os.path.isfile(out):
-            raise Step("hot-zswap-feed failed: %s" % last_line(r.output()))
+
+        def attempt():
+            self.echo("Running hot-zswap-feed...")
+            r = self.run([self.script("hot-zswap-feed"), "--list", listed, "--out", out])
+            if r.wait() != 0 or not os.path.isfile(out):
+                raise Step("hot-zswap-feed failed: %s" % last_line(r.output()))
+        self.retried("hot-zswap-feed", attempt)
         data = of.slurp(out)
         of.check_content("zswapfeed", data)
         self.link.event("step", "sending the feed")
@@ -283,12 +310,15 @@ class Hot:
         call is built on the one before. Returns the state sent."""
         self.link.event("step", "hot-contract-feed: the %s contract's state" % ("bridge" if address else "wnight"))
         end = time.monotonic() + self.settle_wait
-        while True:
+        out = os.path.join(folder, CONTRACT)
+
+        def attempt():
             self.echo("Running hot-contract-feed...")
             r = self.run([self.script("hot-contract-feed")] + ([address] if address else []), cwd=folder)
-            out = os.path.join(folder, CONTRACT)
             if r.wait() != 0 or not os.path.isfile(out):
                 raise Step("hot-contract-feed failed: %s" % last_line(r.output()))
+        while True:
+            self.retried("hot-contract-feed", attempt)
             data = of.slurp(out)
             of.check_content("contractfeed", data)
             state = json.loads(data).get("contractState")
@@ -464,11 +494,14 @@ class Hot:
     def send_made(self, folder, script, out, kind, what, hot_share=False):
         """A hot bridge script that writes one file for the cold side: run, checked, sent."""
         self.link.event("step", "%s: %s" % (script, what))
-        self.echo("Running %s..." % script)
         path = os.path.join(folder, out)
-        r = self.run([self.script(script), "--config", BRIDGE_CONFIG, "--out", path], hot_share=hot_share)
-        if r.wait() != 0 or not os.path.isfile(path):
-            raise Step("%s failed: %s" % (script, last_line(r.output())))
+
+        def attempt():
+            self.echo("Running %s..." % script)
+            r = self.run([self.script(script), "--config", BRIDGE_CONFIG, "--out", path], hot_share=hot_share)
+            if r.wait() != 0 or not os.path.isfile(path):
+                raise Step("%s failed: %s" % (script, last_line(r.output())))
+        self.retried(script, attempt)  # bridge-scan, bridge-payout-prep: both only read
         data = of.read_for_sending(kind, path)
         self.link.send(kind, data)
         self.echo("%s sent (%d bytes)." % (out, len(data)))

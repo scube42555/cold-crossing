@@ -97,6 +97,8 @@ class GoalBase(unittest.TestCase):
         for x in (self.cold_link, self.hot_link):
             x.reply_timeout, x.retries = 0.3, 30
         self.hot_said, self.cold_said = [], []
+        saved_rest, oh.RETRY_REST = oh.RETRY_REST, (0, 0)  # read-only steps retry at once here
+        self.addCleanup(setattr, oh, "RETRY_REST", saved_rest)
 
     def tearDown(self):
         self.relay.stop.set()
@@ -298,6 +300,32 @@ class GoalTest(GoalBase):
         args = json.loads(slurp(os.path.join(self.cold_dir, "fake-cold-args.json")))
         self.assertEqual(args[:2], ["1000000", to])
         self.assertEqual(args[2::2], ["--feed", "--zswap-feed", "--out"])
+
+    def flaky_feed(self, fails):
+        os.environ["FAKE_FEED_FAIL"] = "%s:%d" % (os.path.join(self.tmp.name, "feed-tries"), fails)
+
+    def test_a_read_only_step_that_fails_is_tried_again(self):
+        self.listed()
+        self.flaky_feed(2)
+        receipt = self.run_both(lambda: self.cold("SEND").redeem("1000000", OTHER))
+        self.assertEqual(receipt["result"], "submitted")
+        said = "\n".join(self.hot_said)
+        self.assertIn("hot-contract-feed failed (try 1 of 3)", said)
+        self.assertIn("hot-contract-feed failed (try 2 of 3)", said)
+        self.assertIn("HTTP 502 Bad Gateway", said, "the script's own reason is passed on")
+        self.assertTrue(any("hot retry: hot-contract-feed failed (try 1 of 3)" in s for s in self.cold_said), self.cold_said)
+
+    def test_three_failures_stop_with_the_reason_on_the_cold_side(self):
+        self.listed()
+        self.flaky_feed(3)
+        c = self.cold("SEND")
+        with self.assertRaises(ol.Aborted) as e:
+            self.run_both(lambda: c.redeem("1000000", OTHER))
+        self.assertFalse(os.path.exists(os.path.join(self.hot_dir, "fake-submitted")))
+        cold = self.cold_link.on_event.__self__
+        line = cold.stopped(e.exception)
+        self.assertTrue(line.startswith("the hot side stopped: after 3 tries, hot-contract-feed failed:"), line)
+        self.assertIn("HTTP 502", line)
 
     def test_a_redeem_declined_sends_nothing(self):
         self.listed()
