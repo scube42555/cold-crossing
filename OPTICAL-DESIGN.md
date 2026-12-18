@@ -405,6 +405,13 @@ when it is signed.
 the wallet's own earlier spends) and sends the feed; then as G1, with `cold-shielded-transfer` (SEND,
 then it proves locally for minutes); `sponsor-submit` appends the spend to the list, so the next feed
 has the change. Any refusal on the cold side, once a session is open, sends ABORT at once.
+**A hot step that fails** (2026-12-18, after a preview indexer blip stopped a settle round; helper tests, not yet run
+over light): a step that only reads (hot-watch, hot-zswap-feed, hot-contract-feed, bridge-scan, bridge-payout-prep)
+rests 15 s and runs again, then 30 s, 3 tries in all, each try shown on both sides (`hot retry: …`). Never a step that
+signs or submits: a second try could submit twice. After the third, the hot side sends the reason as an event, then
+`ABORT hot-failed`, and the cold side's STOPPED line repeats that reason (`the hot side stopped: after 3 tries, …`).
+The scripts' own reasons are more specific too: `hot-contract-feed` names the indexer's HTTP status, a timeout or the
+connection error's code (never the URL).
 
 **G3. Wrap / redeem wNIGHT** (goals `wrap` and `redeem`). Wrap: as G1 for the snapshot, then the
 hot side runs `hot-contract-feed` (the pinned contract) and sends it, then `cold-deposit` (SEND; proves
@@ -466,6 +473,10 @@ redeem on chain makes it stale. `prover-keys/` and `wnight/` are the cold folder
   key). Commands: `address-add` (typed: ADD after the address is shown whole and in groups), `address-list`,
   `address-remove` (REMOVE). A name never replaces an address, and an address is never under two names. A recipient
   can be a name (`transfer bob 5000000`; `redeem --to bob`); a typed address that is in the book shows its name.
+  Since 2026-12-18 the name also reaches the script's own summary, the one its word answers: the helper passes
+  `--name <name>` (display only; checked against the book's name rule; the address stays what is checked and
+  signed) to cold-transfer, cold-shielded-transfer, cold-redeem, bridge-burn and cardano-sign (`ada`), which show
+  `("bob" in the address book)` after the address (core/recipientname.ts; helper tests, not yet run over light).
   `--to-from-hot` (transfer, shielded, redeem) opens the goal as `<goal>-to-from-hot`: the hot side sends
   `recipient` (`{"kind", "address"}`) from `--recipient` when it is of the kind asked, otherwise asks on its terminal
   (a wrong kind or network is refused there and asked again). The cold side refuses another network or kind with
@@ -623,7 +634,7 @@ payout spends particular coins. So the work comes in **tranches**:
   (G9) each goal takes only the one it needs.
 - Done when: over light on Preprod and Preview, one tranche of at least 2 burns, its payouts pre-signed, one of them
   submitted by the hot side alone at the opening of its window, then marked by a settle.
-- **As built so far** (2026-12-17; unit tested, not yet run on a network):
+- **As built so far** (2026-12-17/18; **a tranche passed over light on Preprod, T67, 2026-12-18**, see README section 4):
   - `buildPayout` (`core/bridgepayout.ts`) takes a window start (`validFromSlot`) and the coins other held payouts
     already spend (`reserved`); with `reserved` it takes one fee coin, not up to ten, and returns the coins it spends.
     `payoutWindow` reads the window back from the transaction.
@@ -646,8 +657,15 @@ payout spends particular coins. So the work comes in **tranches**:
     (`heldFromReport`), and merges by transaction id into `bridge-held.json` (`mergeHeld`). The two guard each other:
     a cold record lost (a Tails power cut) is covered by an honest hot side; a hot side that leaves one out is caught
     by the cold record. Paid twice needs both at once, and pays only the burn's own address.
-  - Next: the Preprod check (a tranche of 2, one window soon; lands when it opens, then `settle` marks it); then
-    `tranche-burn` (the burn pipeline) and the reminders.
+  - **Run on Preprod (T67, 2026-12-18):** a tranche of 2 (windows 19 min apart), the cold record moved away and
+    rebuilt from the hot report in a `settle` before the windows opened (To pay 0, books balanced), each payout
+    submitted alone at its opening and on chain with `invalid_before` equal to it, then both marked.
+  - **Windows of their own** (after T67; unit tests): T67's two windows were both exactly `--valid-min` long and their
+    openings exactly 19 × 60 slots apart, from one tip: anyone reading `invalid_before` / `invalid_hereafter` could
+    group a tranche. `pickWindows` now picks each opening to the second and each length between `--valid-min` and
+    twice that (at most 24 h).
+  - Next: `tranche-burn` (the burn pipeline) and the reminders. Hiding which burn a payout pays rests on mixing:
+    several people's burns in one tranche, a fresh Cardano address per burn, and burns spread in time.
 
 **G9. Secrets on the cold machine** (phase L7, planned 2026-12-14; **`--secrets` and `COLD_CARDANO_PASSPHRASE` built
 2026-12-15 and run on Tails the same day**; `cold-keys.enc` not built).

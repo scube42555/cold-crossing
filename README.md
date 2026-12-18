@@ -288,6 +288,7 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T63 *new* | Bridge B4: burn on Midnight Preview, payout from the 2-of-2 on Cardano Preprod, markPaid | **Passed** (2026-12-05): burn `00177b67…` (proved cold in 14 min 24 s, 1.19 DUST); payout `af05910c…` (1 tUSDM and 1.18 ADA back to the burner, fee 0.193 ADA from the fee wallet, both shares signed, block 5494519); markPaid `00cdbcc9…` (58 s, 0.42 DUST). Contract: 1 mint, 0 out, 0 waiting, 1 paid. Offline beforehand: a second payout run refused the burn already paid |
 | T65 *new* | G7 `settle` over light (Tails, optical link, `--secrets`): the operator's round, `bridge-plan` books first | **Passed** (2026-12-17). Round 1: plan 1 mint, books 1 = 0 + 1 + 0 balanced; mint of lock `dc6f0187…` (proved 3 min 43 s), Midnight `0069f58b…`. Then a lock `e8f3dbb6…` (block 5541218) and a burn of the minted 1 tUSDM to `bob` from the address book (proved 12 min 41 s), Midnight `0094cc67…`. Round 2: plan 1 mint, 1 payout, up to 1 mark, books 2 = 0 + 1 + 1 balanced; MINT `00824a9b…` (3 min 42 s), PAY burn `8e1e20f5…` to bob, Cardano `ba458ee9…` (block 5541313), MARK `00930f37…` (58 s); `Round: 1 minted, 1 paid out, 1 marked.` |
 | T66 *new* | Young locks in a settle round (`bridge-scan` lists a lock under 10 blocks as `young`; `bridge-plan` counts it after checking it against the lock coins) | **Passed** (2026-12-17, over light from Tails). Lock `09d1f683…` (block 5541402); a settle 42 s later: `Young: 1 lock … 3 of 10 blocks`, books 2 = 1 outstanding + 0 + 0 + 1 young, balanced; `Round: 0 minted, 0 paid out, 0 marked` (no stop). Seven minutes later: the same lock deep enough, books 2 = 1 + 1 + 0 balanced, MINT `00b5520d…` (proved 3 min 43 s), `Round: 1 minted`. |
+| T67 *new* | G8 tranche over light (Tails, bundle `14845cd`): `bridge-fee-split`, two burns, `tranche-pay` of 2 held payouts, the cold record lost and rebuilt from the hot report, `bridge-tranche-submit` alone at each opening, then `settle` marks both | **Passed** (2026-12-18). Fee wallet split to 5 coins. Burns `d1fcae95…` and `635c81bf…` (1 tUSDM each, to `bob` from the address book). `tranche-pay --count 2 --first 10 --last 40 --gap 15 --valid-min 60`: windows 19:16:02–20:16:02 and 19:35:02–20:35:02 UTC, one PAY, receipt HELD. `bridge-held.json` moved away, then `settle`: `Held: 2 payout(s) … from the hot side's report … added to it`, To pay 0, books 2 = 0 + 0 + 2 pending payouts, balanced; the rebuilt record equal to the original. Submitter (no one typing): payout 1 `88255b09…` at 19:16:22, block 5544853, on chain `invalid_before` 141938162 = its opening, `invalid_hereafter` 141941762; payout 2 `9b0730c6…` at 19:35:22, block 5544905 (141939302 / 141942902); `Tranche done: 2 paid now`, fee 0.193749 ADA each. `settle`: MARK `008724b1…` (58 s), then the next contract feed failed (the preview indexer's tip, a blip: fine a minute later); `settle` again: 1 to mark, MARK `00fb56f9…` (58 s), books 0 = 0 + 0 + 0 balanced. |
 
 **How the new tests are run**
 
@@ -580,10 +581,12 @@ parsing it.
   mark left for the next round (the payout was listed in time), a round stopped halfway and resumed. **Young locks
   passed over light (T66, 2026-12-17):** a settle 3 blocks after a lock counted it and balanced; the next round minted
   it. Not run: a young lock refused by `checkYoung` (a scan and payout input that disagree; unit tested only).
-  **Payouts held for later and tranches (G8, 2026-12-17/18): unit and helper tests only; not yet run on a network:**
-  `bridge-payout --start-in`, `bridge-fee-split`, `bridge-tranche-pay`, `bridge-tranche-submit`, the `tranche-pay` goal
-  over light, and `bridge-held.json`. Above all not yet seen: that Preprod refuses a payout before its window and takes
-  it after.
+  **A tranche passed over light (G8, T67, 2026-12-18):** `bridge-fee-split`, `tranche-pay` of 2 held payouts, the
+  submitter alone at each opening (each on chain with its window as signed: `invalid_before` = the opening), a lost
+  `bridge-held.json` rebuilt from the hot report, and `settle` marking both. Not run: `bridge-payout --start-in` alone,
+  a window missed (submitter stopped or asleep), a refused payout signed again, Preprod refusing a payout submitted
+  before its window (the submitter waits, so it was not tried), and the windows of their own length, to the second
+  (changed after T67: unit tests only).
 - **Several bridges, `bridge-register`, `bridge-discover` (section 16): recovery of bridge 0 passed on Preprod (2026-12-08,
   T64)**: registered, found again from the two phrases, and its config rebuilt identical apart from `bridgeIndex` and
   `deployedAt`. Not run: a second bridge (N ≥ 1, its own account and labels), and a bridge step from a rebuilt config.
@@ -1328,7 +1331,7 @@ a given item instead of the first. Over the optical link, `optical_cold.py settl
 (OPTICAL-DESIGN.md, G7): the mints and payouts in random order, then the marks, each with its own word. Passed over
 light on Preview and Preprod (T65, 2026-12-17); the young locks too (T66, the same day).
 
-**Payouts held for later** (G8, being built; not yet run on a network). `cold:bridge-payout --start-in <minutes>`
+**Payouts held for later** (G8; a tranche passed on Preprod, T67). `cold:bridge-payout --start-in <minutes>`
 signs a payout the chain refuses until that many minutes after the payout input was read (up to 30 days), valid
 `--valid-min` minutes from then; it spends one lock coin and one fee coin only, so several can wait at once without
 spending the same coins. `hot:bridge-payout-submit` shows the window it reads from the transaction, stops before it
@@ -1337,10 +1340,11 @@ coin of its own: `hot:bridge-fee-split [--count 4] [--each 3]` (ADA each; `BRIDG
 fee wallet, paying only back to it. A payout whose coins are spent some other way first fails harmlessly and is signed
 again.
 
-**A tranche** (G8, not yet run on a network). `cold:bridge-tranche-pay [--count n] [--first 30] [--last 2880] [--gap 20]
+**A tranche** (G8, passed on Preprod: T67). `cold:bridge-tranche-pay [--count n] [--first 30] [--last 2880] [--gap 20]
 [--valid-min 360]` takes up to n burns waiting to be paid (all, up to 20; chosen at random when fewer), gives each a
-window opening at a random time between --first and --last minutes ahead, at least --gap apart, and its own lock coin
-and fee coin; one summary, PAY once, then every payout is signed with the cold share and written to
+window opening at a random second between --first and --last minutes ahead, at least --gap apart, valid for a length of
+its own between --valid-min and twice that (at most 24 h; windows are public on Cardano, and one length for all, or
+openings whole minutes apart, would group the tranche's payouts), and its own lock coin and fee coin; one summary, PAY once, then every payout is signed with the cold share and written to
 `bridge-tranche.json`. `hot:bridge-tranche-submit [bridge-tranche.json] [--yes | --check]` (`BRIDGE_HOT_MNEMONIC`)
 checks both shares' signatures, asks SUBMIT once (not with --yes) and submits each when its window opens; keep it
 running (stopped and started again, it skips what is on chain). Over light: `optical_cold.py tranche-pay [same
