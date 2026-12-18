@@ -540,6 +540,25 @@ class G5Test(GoalBase):
         self.assertEqual(receipt["result"], "submitted")
         self.assertIn("Recipient: bob, from the address book: " + RECIPIENT, self.cold_said)
 
+    def passed(self):
+        path = os.path.join(self.tmp.name, "args.log")
+        return [json.loads(l) for l in slurp(path).decode().splitlines()] if os.path.exists(path) else []
+
+    def test_the_name_goes_to_the_script_for_its_summary(self):
+        os.environ["FAKE_ARGS_LOG"] = os.path.join(self.tmp.name, "args.log")
+        self.add("bob", RECIPIENT)
+        self.run_both(lambda: self.cold("SEND").transfer("bob", "1000000"))
+        (args,) = self.passed()
+        self.assertEqual(args[args.index("--name"):][:2], ["--name", "bob"])
+        self.assertEqual(args[0], RECIPIENT, "the address is still what the script gets")
+
+    def test_an_address_not_in_the_book_goes_without_a_name(self):
+        os.environ["FAKE_ARGS_LOG"] = os.path.join(self.tmp.name, "args.log")
+        self.add("bob", OTHER)
+        self.run_both(lambda: self.cold("SEND").transfer(RECIPIENT, "1000000"))
+        (args,) = self.passed()
+        self.assertNotIn("--name", args)
+
     def test_an_unknown_name_or_a_wrong_kind_stops_before_the_hot_side(self):
         self.assertIn("no address book at", self.no_hot(lambda: self.cold("SEND").transfer("carol", "1000000")))
         self.add("bob", RECIPIENT)  # a book, without carol
@@ -771,6 +790,14 @@ class G6AdaTest(GoalBase):
         receipt = self.run_both(lambda: self.cold("SHARE\nSIGN").ada("carol", "3"))
         self.assertEqual(receipt["result"], "submitted")
         self.assertIn("Recipient: carol, from the address book: %s" % CARDANO_TO, self.cold_said)
+
+    def test_cardano_sign_gets_the_name_for_its_summary(self):
+        os.environ["FAKE_ARGS_LOG"] = os.path.join(self.tmp.name, "args.log")
+        oc.Cold(None, dist=FAKE, stdin=self.answer("ADD"), say=self.cold_said.append).address_add("carol", CARDANO_TO, "preprod")
+        self.run_both(lambda: self.cold("SHARE\nSIGN").ada("carol", "3"))
+        signed = [a for a in (json.loads(l) for l in slurp(os.environ["FAKE_ARGS_LOG"]).decode().splitlines()) if "--expect-to" in a]
+        self.assertEqual(len(signed), 1)
+        self.assertEqual(signed[0][signed[0].index("--name"):][:2], ["--name", "carol"])
 
     def test_the_panel_names_the_phrase_s_source_and_the_passphrase(self):
         self.assertIn("Cardano wallet (from COLD_CARDANO_MNEMONIC in this terminal; no passphrase), preprod:",

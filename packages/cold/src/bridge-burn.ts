@@ -26,9 +26,17 @@ import { deriveAndWipe, readSeed } from './keys.js';
 import { elapsed, localStamp } from './timefmt.js';
 import { checkFinal, importCheckedContract, loadKeyFiles, proveCall, readContractFeed, sha256hex } from './wnightcold.js';
 import { assertFeedFor, feedDeadline, inspectFeed } from './zswapfeed.js';
+import { nameNote, takeName } from './recipientname.js';
 
 const startedAt = Date.now();
 const argv = process.argv.slice(2);
+let recipientName: string | undefined;
+try {
+  recipientName = takeName(argv);
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exit(2);
+}
 const flag = (name: string, fallback: string): string => {
   const i = argv.indexOf(`--${name}`);
   if (i < 0) return fallback;
@@ -130,7 +138,7 @@ console.log(`Network:   Midnight ${NETWORK}`);
 console.log(`Contract:  bridge ${index}, ${feed.contractAddress} (pinned; feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.totalMinted} units out)`);
 console.log(`Holds:     ${have?.total ?? 0n} units of the bridged token in ${have?.count ?? 0} coin(s), found in the zswap feed`);
 console.log(`Burn:      ${amount} units (${sizeText} tUSDM); spends ${plan.inputs.length} coin(s) (${plan.inputs.map((c) => c.value).join(' + ')}), change ${plan.change} back to this wallet`);
-console.log(`Pay to:    ${cardanoAddress}  on Cardano preprod (sealed to the operator: only the operator reads it)`);
+console.log(`Pay to:    ${cardanoAddress}${nameNote(recipientName)}  on Cardano preprod (sealed to the operator: only the operator reads it)`);
 console.log(`Expires:   ${localStamp(ttl)}  (the zswap feed's root is valid until ${localStamp(feedDeadline(zfeed))})`);
 console.log('Proving:   here, in WebAssembly: about 10 minutes on a fast laptop, 12 to 13 on Tails (12 min 39 s, 2026-12-14)');
 console.log("Fee:       paid by the hot machine's sponsor wallet; the operator pays the Cardano side");

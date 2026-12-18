@@ -27,10 +27,18 @@ import { toHex } from './hex.js';
 import { assertLedger9, assertSnapshotFor, inspectSnapshot } from './snapshot.js';
 import { NIGHT, formatNight } from './txinfo.js';
 import { elapsed, localStamp } from './timefmt.js';
+import { nameNote, takeName } from './recipientname.js';
 
 const startedAt = Date.now();
 let tokenType: string = NIGHT;
 const argv = process.argv.slice(2);
+let recipientName: string | undefined;
+try {
+  recipientName = takeName(argv);
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exit(2);
+}
 const tokenFlag = argv.indexOf('--token');
 if (tokenFlag >= 0) {
   const value = argv[tokenFlag + 1];
@@ -135,7 +143,7 @@ const expires = new Date(Date.now() + ttlMinutes * 60_000);
 console.log('');
 console.log(`Network:    ${NETWORK}`);
 console.log(`From:       ${ownAddress}`);
-console.log(`To:         ${to}`);
+console.log(`To:         ${to}${nameNote(recipientName)}`);
 
 // All token balances from the snapshot so you can verify the hex type matches the token you intend to transfer.
 console.log('Snapshot token balances:');

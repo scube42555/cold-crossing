@@ -26,9 +26,17 @@ import { assertFeedFor, feedDeadline, inspectFeed } from './zswapfeed.js';
 import { balancesOf, planSpend, rebuildFromFeed, spendTtl } from './coldshielded.js';
 import { buildContractCall } from './coldcontract.js';
 import { checkFinal, loadContract, loadKeyFiles, proveCall, readContractFeed, sha256hex, wnightColor } from './wnightcold.js';
+import { nameNote, takeName } from './recipientname.js';
 
 const startedAt = Date.now();
 const argv = process.argv.slice(2);
+let recipientName: string | undefined;
+try {
+  recipientName = takeName(argv);
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exit(2);
+}
 const flag = (name: string): string | undefined => {
   const i = argv.indexOf(name);
   if (i < 0) return undefined;
@@ -90,7 +98,7 @@ console.log(`Network:   ${NETWORK}`);
 console.log(`Contract:  wnight ${feed.contractAddress} (pinned; feed read ${ageMinutes.toFixed(0)} min ago)`);
 console.log(`wNIGHT:    ${formatNight(have?.total ?? 0n)} in ${have?.count ?? 0} coin(s) found in the zswap feed`);
 console.log(`Burn:      ${formatNight(amount)} wNIGHT; spends ${plan.inputs.length} coin(s) (${plan.inputs.map((c) => formatNight(c.value)).join(' + ')}), change ${formatNight(plan.change)} wNIGHT back to this wallet`);
-console.log(`Pay:       ${amount} STAR (${formatNight(amount)} NIGHT) from the contract to ${recipientText}${recipientText === ownAddress ? '  (this wallet)' : ''}`);
+console.log(`Pay:       ${amount} STAR (${formatNight(amount)} NIGHT) from the contract to ${recipientText}${recipientText === ownAddress ? '  (this wallet)' : nameNote(recipientName)}`);
 console.log(`Expires:   ${localStamp(ttl)}  (the zswap feed's root is valid until ${localStamp(feedDeadline(zfeed))})`);
 console.log(`Proving:   here, in WebAssembly: about 10 minutes on a fast laptop, 11 1/2 to 13 on an old one`);
 console.log("Fee:       paid by the hot machine's sponsor wallet");

@@ -21,6 +21,7 @@ if (args.includes('--address')) {
   process.exit(0);
 }
 console.log(`ARGS ${JSON.stringify(args)}`);
+if (process.env.FAKE_ARGS_LOG) appendFileSync(process.env.FAKE_ARGS_LOG, `${JSON.stringify(args)}\n`);  // what the helper passed
 const u = JSON.parse(readFileSync(args[0], 'utf8'));
 if (u.fake.from !== process.env.FAKE_CARDANO_ADDRESS) {
   console.error('Not signing: an input is not at this wallet\'s address.');

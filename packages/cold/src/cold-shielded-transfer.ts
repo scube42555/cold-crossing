@@ -26,9 +26,17 @@ import {
   type KeyPins, acceptKeyFiles, balancesOf, buildShieldedTransfer, diskName, missingKeyFiles, planSpend, proveAndCheck,
   rebuildFromFeed, spendTtl,
 } from './coldshielded.js';
+import { nameNote, takeName } from './recipientname.js';
 
 const startedAt = Date.now();
 const argv = process.argv.slice(2);
+let recipientName: string | undefined;
+try {
+  recipientName = takeName(argv);
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exit(2);
+}
 const flag = (name: string): string | undefined => {
   const i = argv.indexOf(name);
   if (i < 0) return undefined;
@@ -128,7 +136,7 @@ for (const line of feedSummary(feed)) console.log(line);
 console.log('');
 console.log(`Network:   ${NETWORK}`);
 console.log(`From:      ${ownAddress}`);
-console.log(`To:        ${to.trim()}${toSelf ? '  (this wallet itself)' : ''}`);
+console.log(`To:        ${to.trim()}${toSelf ? '  (this wallet itself)' : nameNote(recipientName)}`);
 console.log('Coins found in the feed:');
 if (balances.size === 0) console.log('  none');
 for (const [type, b] of balances) console.log(`  ${type === tokenType ? '*' : ' '} ${type.slice(0, 8)}...${type.slice(-8)}: ${b.total} in ${b.count} coin(s)`);

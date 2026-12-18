@@ -21,9 +21,10 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { type CardanoUnsigned, type ExpectedPayment, checkTransfer, deriveCardanoAccount, signTransfer } from './cardano.js';
 import { sha256hex } from './mqr.js';
 import { BRIDGE_METADATA_LABEL, lockMetadata } from './bridgeops.js';
+import { nameNote, takeName } from './recipientname.js';
 
 const args = process.argv.slice(2);
-const valued = new Set(['--out', '--expect-to', '--expect-ada', '--expect-lock', '--expect-size', '--expect-sealed']);
+const valued = new Set(['--out', '--name', '--expect-to', '--expect-ada', '--expect-lock', '--expect-size', '--expect-sealed']);
 const opts: Record<string, string> = {};
 const positional: string[] = [];
 for (let i = 0; i < args.length; i++) {
@@ -40,6 +41,14 @@ for (let i = 0; i < args.length; i++) {
   } else if (a !== '--address') positional.push(a);
 }
 const out = opts['--out'] ?? 'cardano-witness.json';
+if ('--name' in opts) {
+  try {
+    takeName(['--name', opts['--name']!]);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exit(2);
+  }
+}
 const file = positional[0] ?? 'cardano-unsigned.json';
 let expect: ExpectedPayment | undefined;
 if ('--expect-to' in opts || '--expect-ada' in opts) {
@@ -102,7 +111,8 @@ try {
   process.exit(1);
 }
 console.log('Cardano preprod transfer:');
-for (const l of checked.lines) console.log(l);
+// The name beside the payment it names: only on the line paying the address asked for (--expect-to).
+for (const l of checked.lines) console.log(opts['--expect-to'] && l.startsWith('To:') && l.includes(` ${opts['--expect-to']} `) ? `${l}${nameNote(opts['--name'])}` : l);
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 const answer = await rl.question('Check where it sends and how much. Type SIGN to sign: ');
 rl.close();

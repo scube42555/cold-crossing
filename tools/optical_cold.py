@@ -200,6 +200,7 @@ class Cold:
         self.holding = None  # while a cold script has the terminal, events wait here
         self.wallet = None  # the panel's addresses, once worked out
         self.book = None    # the address book, once opened
+        self.recipient_name = None  # the recipient's name in the book, if it has one: shown by the scripts (--name)
 
     def on_event(self, code, text):
         """A hot event (the link's reader thread). Shown at once, unless a cold script has the terminal: then it waits,
@@ -332,9 +333,14 @@ class Cold:
             return self.wallet["network"]
         return self.read_public()[1]["network"]
 
+    def named(self):
+        """--name for a cold script: the recipient's name in the book, display only (the address is what it checks)."""
+        return ["--name", self.recipient_name] if self.recipient_name else []
+
     def recipient(self, given, kind, network=None):
         """A recipient typed on this terminal: an address, or a name in the book. Its form, checksum, kind and network are
         checked here; the cold script decodes it again and shows it in its summary before SEND."""
+        self.recipient_name = None
         place = "midnight-%s" % (network or self.network())
         if ad.NAME.match(given) and not given.startswith(("mn_", "addr")):
             book = self.named_book()
@@ -343,9 +349,11 @@ class Cold:
                 raise Stop("no %r with a %s address for %s in the address book %s (address-list shows what is in it)"
                            % (given, kind, place, self.book_path))
             self.say("Recipient: %s, from the address book: %s" % (given, found))
+            self.recipient_name = given
             return found
         addr = self.check_address(given, kind, place)
         name = book_find(self.read_book(), place, kind, addr.text) if os.path.exists(self.book_path) else None
+        self.recipient_name = name
         self.say("Recipient: %s (%s)" % (addr.text, "in the address book as %s" % name if name else "not in the address book"))
         return addr.text
 
@@ -376,6 +384,7 @@ class Cold:
             raise Stop("the hot machine sent a %s %s address; this needs a %s one for %s" % (addr.place, addr.kind, kind, place))
         book = self.read_book()
         name = book_find(book, place, kind, addr.text)
+        self.recipient_name = name
         if name:
             self.say("Recipient from the hot machine: %s, in the address book: %s" % (name, addr.text))
             return addr.text
@@ -403,6 +412,7 @@ class Cold:
                 self.say(str(e))
                 continue
             self.write_book(new)
+            self.recipient_name = word
             return addr.text
 
     # -- the address book's own commands (no session) --
@@ -596,7 +606,7 @@ class Cold:
         self.link.send("pubkey", data)
         snap = self.get_snapshot(folder, pub)
         out = os.path.join(folder, TX)
-        return self.sign_and_submit("cold-transfer", [script, recipient, amount, snap, out] + (["--token", token] if token else []), folder, out)
+        return self.sign_and_submit("cold-transfer", [script, recipient, amount, snap, out] + (["--token", token] if token else []) + self.named(), folder, out)
 
     def shielded(self, recipient, amount, token):
         self.need_secret()
@@ -614,7 +624,7 @@ class Cold:
         feed = self.get_file(folder, "zswapfeed", FEED, "the zswap feed (the hot side runs hot-zswap-feed)")
         out = os.path.join(folder, TX)
         return self.sign_and_submit("cold-shielded-transfer",
-                                    [script, recipient, amount, "--token", token, "--feed", feed, "--out", out], folder, out)
+                                    [script, recipient, amount, "--token", token, "--feed", feed, "--out", out] + self.named(), folder, out)
 
     def wrap(self, amount):
         self.need_secret()
@@ -643,7 +653,7 @@ class Cold:
         contract = self.get_file(folder, "contractfeed", CONTRACT, "the contract feed (the hot side runs hot-contract-feed)")
         out = os.path.join(folder, TX)
         return self.sign_and_submit("cold-redeem", [script, amount] + ([to] if to else []) +
-                                    ["--feed", contract, "--zswap-feed", feed, "--out", out], folder, out)
+                                    ["--feed", contract, "--zswap-feed", feed, "--out", out] + self.named(), folder, out)
 
     # -- G6: Cardano --
 
@@ -684,12 +694,14 @@ class Cold:
 
     def cardano_recipient(self, given):
         """A Cardano preprod address typed here, or a name in the book with one."""
+        self.recipient_name = None
         if ad.NAME.match(given) and not given.startswith(("mn_", "addr")):
             found = book_lookup(self.named_book(), given, CARDANO_PLACE, "address")
             if not found:
                 raise Stop("no %r with a Cardano preprod address in the address book %s (address-list shows what is in it)"
                            % (given, self.book_path))
             self.say("Recipient: %s, from the address book: %s" % (given, found))
+            self.recipient_name = given
             return found
         try:
             addr = ad.for_network(ad.classify(given), "preprod")
@@ -699,6 +711,7 @@ class Cold:
             raise Stop("the recipient: %s" % e)
         known = os.path.exists(self.book_path) and self.have_secret()  # the book opens with the Midnight phrase
         name = book_find(self.read_book(), CARDANO_PLACE, "address", addr.text) if known else None
+        self.recipient_name = name
         self.say("Recipient: %s (%s)" % (addr.text, "in the address book as %s" % name if name else "not in the address book"))
         return addr.text
 
@@ -720,7 +733,7 @@ class Cold:
         self.link.send("cardanoreq", json.dumps(req).encode())
         unsigned = self.get_file(folder, "cunsigned", UNSIGNED, "the unsigned transfer (the hot side runs cardano-build)")
         self.say("\nRunning cardano-sign here. It refuses anything but %s ADA to %s; check its summary; it asks for SIGN.\n" % (amount, to))
-        return self.cardano_sign(folder, [script, unsigned, "--expect-to", to, "--expect-ada", amount])
+        return self.cardano_sign(folder, [script, unsigned, "--expect-to", to, "--expect-ada", amount] + self.named())
 
     # -- G6: the bridge (Cardano preprod <-> Midnight preview), run in the cold bridge folder --
 
@@ -856,7 +869,7 @@ class Cold:
         feed = self.get_file(folder, "contractfeed", CONTRACT, "the bridge contract's state (hot-contract-feed)")
         out = os.path.join(folder, TX)
         r = self.sign_and_submit("bridge-burn", [script, size, to, "--config", BRIDGE_CONFIG, "--feed", feed, "--zswap-feed", zswap,
-                                                 "--out", out], folder, out, "BURN")
+                                                 "--out", out] + self.named(), folder, out, "BURN")
         if r.get("result") == "submitted":
             self.say("The operator pays it out on Cardano: optical_cold.py payout, then optical_cold.py mark-paid")
         return r
