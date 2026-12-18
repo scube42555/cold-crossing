@@ -9,7 +9,7 @@ import { makeLogFilter, type FilterMode } from './logfilter.js';
 const PATTERN = /(project_id=)[A-Za-z0-9_.~%-]+/gi;
 
 /** API keys that must never be printed. Demeter takes its key in a header, never in a URL, but a library could still echo it. */
-export const SECRET_ENV = ['BLOCKFROST_PROJECT_ID', 'DEMETER_CARDANO_PREPROD_KEY'] as const;
+export const SECRET_ENV = ['BLOCKFROST_PROJECT_ID', 'DEMETER_CARDANO_PREPROD_KEY', 'DEMETER_CARDANO_MAINNET_KEY'] as const;
 const secrets = (): string[] => SECRET_ENV.map((n) => process.env[n]?.trim() ?? '').filter((t) => t.length >= 8);
 
 export const redact = (text: string): string => {

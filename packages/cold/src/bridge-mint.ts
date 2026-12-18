@@ -34,6 +34,7 @@ import { toHex } from './hex.js';
 import { elapsed, localStamp } from './timefmt.js';
 import { checkFinal, importCheckedContract, loadKeyFiles, proveCall, readContractFeed, sha256hex } from './wnightcold.js';
 import { unitsText } from './bridgeunit.js';
+import { type BridgeNetworks, bridgeNetworksHere } from './bridgenet.js';
 
 const startedAt = Date.now();
 const flag = (name: string, fallback: string): string => {
@@ -52,7 +53,6 @@ const stop = (why: string): never => {
   console.error(why);
   process.exit(1);
 };
-if (NETWORK !== 'preview') stop('The bridge mints on Midnight Preview: set MIDNIGHT_NETWORK=preview.');
 if (!Number.isFinite(ttlMinutes) || ttlMinutes <= 0 || ttlMinutes > 120) stop('TTL_MINUTES must be between 0 and 120.');
 if (picked && !LOCK_ID.test(picked)) stop('--lock is <transaction hash>#<output index>.');
 
@@ -62,13 +62,15 @@ const config = JSON.parse(readFileSync(configPath, 'utf8'));
 if (config?.kind !== 'bridge-config') stop(`${configPath} is not a bridge-config file.`);
 let index = 0;
 let pins: ReturnType<typeof bridgePinsFor>;
+let nets: BridgeNetworks;
 try {
   index = bridgeIndexOf(config);
-  pins = bridgePinsFor(NETWORK, index);
+  nets = bridgeNetworksHere(config, NETWORK, process.env.ALLOW_MAINNET === '1');
+  pins = bridgePinsFor(nets.midnight, index);
 } catch (e) {
   stop(`${configPath}: ${e instanceof Error ? e.message : String(e)}`);
 }
-const pinned = pins!.contracts[NETWORK]!;
+const pinned = pins!.contracts[nets!.midnight]!;
 if (config.midnight?.contractAddress !== pinned) stop(`${configPath} is not the config of bridge ${index}'s pinned contract ${pinned}.`);
 const pending = JSON.parse(readFileSync(pendingPath, 'utf8')) as BridgePending;
 if (pending.kind !== 'bridge-pending' || pending.version !== 1 || pending.contractAddress !== pinned || pending.lockAddress !== config.cardano.lockAddress) {
@@ -119,9 +121,9 @@ const destAddress = MidnightBech32m.encode(
 
 const ttl = new Date(now.getTime() + ttlMinutes * 60_000);
 console.log(`Started:   ${localStamp(new Date(startedAt))}`);
-console.log(`Network:   Midnight ${NETWORK}`);
+console.log(`Network:   ${nets!.label}`);
 console.log(`Contract:  bridge ${index}, ${states.address} (pinned; feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.mints} mint(s) so far, ${onChain.totalMinted} units out)`);
-console.log(`Lock:      ${lock.txHash}#${lock.index} on Cardano preprod, block ${lock.blockHeight}, ${localStamp(new Date(lock.blockTime * 1000))}`);
+console.log(`Lock:      ${lock.txHash}#${lock.index} on Cardano ${nets!.cardano}, block ${lock.blockHeight}, ${localStamp(new Date(lock.blockTime * 1000))}`);
 console.log(`           ${notMinted.length} lock(s) not minted yet in the scan; ${picked ? 'this is the one asked for (--lock)' : 'this is the first'}.`);
 console.log(`Mint:      ${amount} units (${unitsText(amount, config.cardano.asset)}) as a shielded coin of token ${color.slice(0, 8)}…${color.slice(-8)}`);
 console.log(`To:        ${destAddress}`);
@@ -185,6 +187,6 @@ try {
 if (Date.now() >= ttl.getTime()) stop(`Finished after the expiry (${localStamp(ttl)}). Nothing was written; make a new feed and try again.`);
 writeFileSync(outPath, toHex(bytes!), { mode: 0o600 });
 console.log(`Wrote ${outPath} (${bytes!.length} bytes, sha256 ${sha256hex(bytes!)}): proofs verify; the contract's proof is checked by the node.`);
-console.log(`Take it to the hot machine: MIDNIGHT_NETWORK=preview sponsor-submit before ${localStamp(ttl)}.`);
+console.log(`Take it to the hot machine: MIDNIGHT_NETWORK=${NETWORK} sponsor-submit before ${localStamp(ttl)}.`);
 console.log(`Feed:      ${feedPath} (${feed.contractAddress.slice(0, 8)}…), finished ${localStamp(new Date())} (total ${elapsed(Date.now() - startedAt)})`);
 process.exit(0);

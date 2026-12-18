@@ -1,11 +1,12 @@
-// Hot: put the cold machine's signature on the transfer and submit it to Cardano preprod (BRIDGE-DESIGN.md phase B2).
+// Hot: put the cold machine's signature on the transfer and submit it to Cardano (BRIDGE-DESIGN.md phase B2): to
+// the network the unsigned file names (mainnet only with ALLOW_MAINNET=1).
 //   node dist/cardano-submit.js [cardano-unsigned.json] [cardano-witness.json]
 // Checks the signature is for this transaction and covers its inputs, shows the transfer, waits for a typed SUBMIT,
 // submits through Demeter and waits for the transaction to appear on chain.
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import CSL from '@emurgo/cardano-serialization-lib-nodejs';
-import { type CardanoUnsigned, type CardanoWitness, assembleTransfer, describeUnsigned } from './cardano.js';
+import { type CardanoUnsigned, type CardanoWitness, CARDANO_NETWORKS, assembleTransfer, cardanoNetworkOf, describeUnsigned } from './cardano.js';
 import { demeter } from './demeter.js';
 import { localStamp } from './timefmt.js';
 
@@ -13,12 +14,19 @@ const unsignedFile = process.argv[2] ?? 'cardano-unsigned.json';
 const witnessFile = process.argv[3] ?? 'cardano-witness.json';
 const u = JSON.parse(readFileSync(unsignedFile, 'utf8')) as CardanoUnsigned;
 const w = JSON.parse(readFileSync(witnessFile, 'utf8')) as CardanoWitness;
+let network: ReturnType<typeof cardanoNetworkOf>;
+try {
+  network = cardanoNetworkOf(u.network, process.env.ALLOW_MAINNET === '1');
+} catch (e) {
+  console.error(`${unsignedFile}: ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(2);
+}
 const { signedHex, txHashHex } = assembleTransfer(CSL, u, [w]);
 console.log(`Transaction ${txHashHex} (signed by the cold machine; the signature verifies and covers every input):`);
 for (const l of describeUnsigned(CSL, u)) console.log(l);
-const d = demeter();
+const d = demeter(network);
 const rl = createInterface({ input: process.stdin, output: process.stdout });
-const answer = await rl.question(`Submit to Cardano preprod through Demeter (${d.host})? Type SUBMIT: `);
+const answer = await rl.question(`Submit to ${CARDANO_NETWORKS[network].label} through Demeter (${d.host})? Type SUBMIT: `);
 rl.close();
 if (answer.trim() !== 'SUBMIT') {
   console.log('Cancelled. Nothing was submitted.');

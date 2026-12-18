@@ -1,7 +1,8 @@
-// Hot: find the bridges of the two phrases again, from public Cardano preprod data alone, when the bridge files are lost.
+// Hot: find the bridges of the two phrases again, from public Cardano data alone, when the bridge files are lost.
+// Cardano preprod unless --cardano mainnet (needs ALLOW_MAINNET=1); each registration says its Midnight network.
 //   on the cold machine:  cold:bridge-operator --count 20          -> bridge-operators.json (public; bridges 0 to 19)
 //   here:                 read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC
-//                         node dist/bridge-discover.js [bridge-operators.json] [--gap 5] [--write]
+//                         node dist/bridge-discover.js [bridge-operators.json] [--gap 5] [--cardano preprod|mainnet] [--write]
 // For each bridge number N in the list it makes the lock address (the hot share of N from the hot phrase, the cold
 // share of N from the list) and the fee wallet (the hot share's own address), and reads their history through Demeter:
 // any transaction at either means bridge N was used. It stops after --gap unused numbers in a row past the last used
@@ -28,6 +29,9 @@ import {
 import { amountText, assetNameText } from './cardano.js';
 import { addressHistory, demeter, txMetadata, txUtxos, utxosAt } from './demeter.js';
 import { localStamp } from './timefmt.js';
+import { netsOfFlags } from './bridgenetcli.js';
+import { bridgeNetworks } from './bridgenet.js';
+import { CARDANO_NETWORKS } from './cardano.js';
 import { isAda } from './bridgeunit.js';
 
 const args = process.argv.slice(2);
@@ -52,8 +56,9 @@ const phrase = process.env.BRIDGE_HOT_MNEMONIC?.trim().split(/\s+/).join(' ');
 delete process.env.BRIDGE_HOT_MNEMONIC;
 if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_HOT_MNEMONIC is not set or not a valid phrase. Set it with: read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC', 2);
 
-const d = demeter();
-console.log(`Cardano preprod, through Demeter (${d.host}). Bridges ${ops![0]!.bridgeIndex} to ${ops!.at(-1)!.bridgeIndex} of these phrases, stopping after ${gap} unused in a row.`);
+const cardano = netsOfFlags().cardano;
+const d = demeter(cardano);
+console.log(`${CARDANO_NETWORKS[cardano].label}, through Demeter (${d.host}). Bridges ${ops![0]!.bridgeIndex} to ${ops!.at(-1)!.bridgeIndex} of these phrases, stopping after ${gap} unused in a row.`);
 const tokenName = (unit: string) => (isAda(unit) ? 'ADA itself' : `${unit.slice(0, 8)}….${assetNameText(unit.slice(56))}`);
 let unusedRun = 0;
 let lastChecked = -1;
@@ -63,10 +68,10 @@ for (const op of ops!) {
   if (unusedRun >= gap) break;
   const n = op.bridgeIndex;
   lastChecked = n;
-  const hot = deriveHotShare(CSL, phrase!, n);
+  const hot = deriveHotShare(CSL, phrase!, n, cardano);
   let lock: ReturnType<typeof lockScript>;
   try {
-    lock = lockScript(CSL, hot.paymentKeyHashHex, op.coldShareKeyHashHex);
+    lock = lockScript(CSL, hot.paymentKeyHashHex, op.coldShareKeyHashHex, cardano);
   } catch (e) {
     stop(`Bridge ${n}: ${e instanceof Error ? e.message : String(e)} Is BRIDGE_HOT_MNEMONIC the operator phrase by mistake?`);
   }
@@ -107,19 +112,27 @@ for (const op of ops!) {
   for (const u of utxos) for (const a of u.amount) held.set(a.unit, (held.get(a.unit) ?? 0n) + BigInt(a.quantity));
   console.log(`  Holds now:    ${utxos.length === 0 ? 'nothing' : `${amountText(held)} in ${utxos.length} coin(s)`}`);
 
+  let regNets: ReturnType<typeof bridgeNetworks> | undefined;
   if (reg) {
-    const pinnedAs = pinnedBridgeIndex('preview', reg.r.contractAddress);
+    try {
+      regNets = bridgeNetworks(cardano, reg.r.midnightNetwork, process.env.ALLOW_MAINNET === '1');
+    } catch (e) {
+      console.log(`  Ignored:      registration ${reg.txHash.slice(0, 16)}…: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  if (reg && regNets) {
+    const pinnedAs = pinnedBridgeIndex(regNets.midnight, reg.r.contractAddress);
     console.log(`  Registered:   ${reg.txHash} (${localStamp(new Date(reg.at * 1000))})`);
     console.log(`  Token:        ${reg.r.asset}  (${tokenName(reg.r.asset)})`);
     console.log(`  Sizes:        ${reg.r.sizes.join(' / ')} units`);
-    console.log(`  Contract:     ${reg.r.contractAddress} on Midnight preview  (${pinnedAs === n ? `pinned as bridge ${n} in this build` : pinnedAs === undefined ? 'NOT pinned in this build' : `pinned as bridge ${pinnedAs} in this build: a mismatch`})`);
+    console.log(`  Contract:     ${reg.r.contractAddress} on Midnight ${regNets.midnight}  (${pinnedAs === n ? `pinned as bridge ${n} in this build` : pinnedAs === undefined ? 'NOT pinned in this build' : `pinned as bridge ${pinnedAs} in this build: a mismatch`})`);
     for (const unit of held.keys()) {
       if (unit !== 'lovelace' && unit !== reg.r.asset) console.log(`  WARNING:      the lock address also holds ${tokenName(unit)}, which is not this bridge's token.`);
     }
     if (write) {
       const dir = `bridge-${n}`;
       mkdirSync(dir, { recursive: true });
-      const config = bridgeConfigOf(op, hot.paymentKeyHashHex, lock!, reg.r.asset, reg.r.sizes, { contractAddress: reg.r.contractAddress, tokenColorHex: reg.r.tokenColorHex });
+      const config = bridgeConfigOf(op, hot.paymentKeyHashHex, lock!, reg.r.asset, reg.r.sizes, { contractAddress: reg.r.contractAddress, tokenColorHex: reg.r.tokenColorHex }, regNets);
       const files: [string, unknown][] = [
         ['bridge-operator.json', { kind: op.kind, version: op.version, bridgeIndex: n, operatorCommitmentHex: op.operatorCommitmentHex, encryptionPublicKeyHex: op.encryptionPublicKeyHex, coldShareKeyHashHex: op.coldShareKeyHashHex }],
         ['bridge-config.json', config],

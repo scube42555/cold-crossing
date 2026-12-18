@@ -15,12 +15,13 @@ import { type CardanoParams, buildTransfer, describeUnsigned } from './cardano.j
 import { demeter, tip, utxosAt } from './demeter.js';
 import { sha256hex } from './mqr.js';
 import { isAda, sizeLabels, unitName } from './bridgeunit.js';
+import { netsOfConfig } from './bridgenetcli.js';
 
 const flag = (name: string): string | undefined => {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : undefined;
 };
-const usage = 'Usage: node dist/bridge-lock.js --from <addr_test1...> --size <one of the bridge sizes, e.g. 1|10|100> --to-shielded <mn_shield-addr_preview1...> [--config bridge-config.json] [--valid-min 120] [--out file]';
+const usage = 'Usage: node dist/bridge-lock.js --from <Cardano address> --size <one of the bridge sizes, e.g. 1|10|100> --to-shielded <Midnight shielded address> [--config bridge-config.json] [--valid-min 120] [--out file]';
 const from = flag('from');
 const size = flag('size');
 const toShielded = flag('to-shielded');
@@ -28,11 +29,12 @@ const configFile = flag('config') ?? 'bridge-config.json';
 const validMin = Number(flag('valid-min') ?? '120');
 const out = flag('out') ?? 'cardano-unsigned.json';
 const sealedHex = flag('sealed');
-if (!from || !/^addr_test1[0-9a-z]+$/.test(from) || !size || !toShielded || !(validMin >= 5 && validMin <= 1440)) {
+if (!from || !/^addr(?:_test)?1[0-9a-z]+$/.test(from) || !size || !toShielded || !(validMin >= 5 && validMin <= 1440)) {
   console.error(usage);
   process.exit(2);
 }
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
+const nets = netsOfConfig(config, configFile);
 if (config.kind !== 'bridge-config' || config.version !== 1 || !config.midnight?.contractAddress) {
   console.error(`${configFile} is not a bridge-config file with a deployed contract (hot:bridge-config, then wnight-cli bridge-deploy).`);
   process.exit(2);
@@ -46,10 +48,10 @@ if (sizeIndex < 0) {
 const quantity = BigInt(config.sizes[sizeIndex]);
 let destination: Uint8Array;
 try {
-  const addr = ShieldedAddress.codec.decode('preview', MidnightBech32m.parse(toShielded.trim()));
+  const addr = ShieldedAddress.codec.decode(nets.midnight, MidnightBech32m.parse(toShielded.trim()));
   destination = destinationPayload(Buffer.from(addr.coinPublicKey.data).toString('hex'), Buffer.from(addr.encryptionPublicKey.data).toString('hex'));
 } catch (e) {
-  console.error(`--to-shielded: not a Midnight preview shielded address (mn_shield-addr_preview1...): ${e instanceof Error ? e.message : String(e)}`);
+  console.error(`--to-shielded: not a Midnight ${nets.midnight} shielded address: ${e instanceof Error ? e.message : String(e)}`);
   process.exit(2);
 }
 if (sealedHex !== undefined && !/^(?:[0-9a-f]{2}){128}$/.test(sealedHex)) {
@@ -60,7 +62,7 @@ const sealed = sealedHex
   ? Uint8Array.from(Buffer.from(sealedHex, 'hex'))
   : sealToOperator(Uint8Array.from(Buffer.from(config.operator.encryptionPublicKeyHex, 'hex')), destination);
 
-const d = demeter();
+const d = demeter(nets.cardano);
 const [params, t, utxos] = await Promise.all([d.get<CardanoParams>('/epochs/latest/parameters'), tip(d), utxosAt(d, from)]);
 const u = buildTransfer(CSL, {
   params,

@@ -15,9 +15,11 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgeIndexOf, deriveHotShare } from './bridgeops.js';
 import { assemblePayout, payoutWindow, signPayout, outputTotals } from './bridgepayout.js';
 import { parseTranche } from './bridgetranche.js';
-import { amountText, preprodSlotOf, preprodTimeOf } from './cardano.js';
+import { amountText, slotOf, timeOf } from './cardano.js';
 import { demeter } from './demeter.js';
 import { localStamp } from './timefmt.js';
+import { netsOfConfig } from './bridgenetcli.js';
+import { CARDANO_NETWORKS } from './cardano.js';
 
 const args = process.argv.slice(2);
 const ci = args.indexOf('--config');
@@ -28,6 +30,7 @@ const stop = (why: string, code = 1): never => {
   process.exit(code);
 };
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
+const nets = netsOfConfig(config, configFile);
 let tranche: ReturnType<typeof parseTranche>;
 try {
   tranche = parseTranche(readFileSync(file, 'utf8'));
@@ -37,11 +40,11 @@ try {
 const phrase = process.env.BRIDGE_HOT_MNEMONIC?.trim().split(/\s+/).join(' ');
 delete process.env.BRIDGE_HOT_MNEMONIC;
 if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_HOT_MNEMONIC is not set or not a valid phrase.', 2);
-const hot = deriveHotShare(CSL, phrase!, bridgeIndexOf(config));
+const hot = deriveHotShare(CSL, phrase!, bridgeIndexOf(config), nets.cardano);
 if (hot.paymentKeyHashHex !== config.cardano.hotShareKeyHashHex) stop(`This phrase is not the bridge's hot share (its key hash is not the one in ${configFile}).`);
 
 const asset = config.cardano.asset as string;
-const at = (slot: number) => localStamp(preprodTimeOf(slot));
+const at = (slot: number) => localStamp(timeOf(nets.cardano, slot));
 // Every payout signed by both shares now (a bad cold signature stops everything before anything is submitted).
 const items = tranche!.payouts.map((p, i) => {
   const tx = CSL.Transaction.from_hex(p.txHex);
@@ -57,7 +60,7 @@ const items = tranche!.payouts.map((p, i) => {
   const outs = tx.body().outputs();
   for (let j = 0; j < outs.len(); j++) {
     const o = outs.get(j);
-    const a = o.address().to_bech32('addr_test');
+    const a = o.address().to_bech32(nets.prefix);
     const m = outputTotals(CSL, o, asset);
     const role = a === config.cardano.lockAddress ? 'back to lock' : a === hot.address ? 'fee change  ' : 'pay to      ';
     lines.push(`     ${role} ${a}  ${amountText(m)}`);
@@ -65,7 +68,7 @@ const items = tranche!.payouts.map((p, i) => {
   return { n: i + 1, burn: p.burnIdHex, fromSlot: win.fromSlot!, ttlSlot: win.ttlSlot!, signed: signed!, lines, fee: Number(tx.body().fee().to_str()) / 1e6 };
 }).sort((a, b) => a.fromSlot - b.fromSlot);
 
-console.log(`Network:  Cardano preprod`);
+console.log(`Network:  ${CARDANO_NETWORKS[nets.cardano].label}`);
 console.log(`Tranche:  ${file}, ${items.length} payout(s) held for later; both shares' signatures verify.`);
 for (const it of items) {
   console.log(`\n  ${it.n}. burn ${it.burn.slice(0, 16)}…, transaction ${it.signed.txHashHex}`);
@@ -78,10 +81,10 @@ if (args.includes('--check')) {
   console.log('\nChecked; nothing was submitted (--check).');
   process.exit(0);
 }
-const d = demeter();
+const d = demeter(nets.cardano);
 if (!args.includes('--yes')) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const answer = await rl.question(`\nSubmit each to Cardano preprod through Demeter (${d.host}) when its window opens? Type SUBMIT: `);
+  const answer = await rl.question(`\nSubmit each to ${CARDANO_NETWORKS[nets.cardano].label} through Demeter (${d.host}) when its window opens? Type SUBMIT: `);
   rl.close();
   if (answer.trim() !== 'SUBMIT') stop('Cancelled. Nothing was submitted.');
 }
@@ -97,18 +100,18 @@ for (const it of items) {
     result.already++;
     continue;
   }
-  if (preprodSlotOf(new Date()) >= it.ttlSlot) {
+  if (slotOf(nets.cardano, new Date()) >= it.ttlSlot) {
     console.log(`${label}: its window closed ${at(it.ttlSlot)} before it was submitted. Its burn waits; the operator signs it again (a later tranche or settle).`);
     result.missed++;
     continue;
   }
   // A little after the opening: the node checks the window against the slot of the block it builds next.
-  const ms = preprodTimeOf(it.fromSlot).getTime() + 20_000 - Date.now();
+  const ms = timeOf(nets.cardano, it.fromSlot).getTime() + 20_000 - Date.now();
   if (ms > 0) {
     console.log(`${label}: waiting for its window, ${at(it.fromSlot)} (in ${Math.ceil(ms / 60_000)} min).`);
     // In steps, so a machine that slept wakes to the right time rather than a timer's idea of it.
-    while (Date.now() < preprodTimeOf(it.fromSlot).getTime() + 20_000) await sleep(Math.min(60_000, preprodTimeOf(it.fromSlot).getTime() + 20_000 - Date.now()));
-    if (preprodSlotOf(new Date()) >= it.ttlSlot) {
+    while (Date.now() < timeOf(nets.cardano, it.fromSlot).getTime() + 20_000) await sleep(Math.min(60_000, timeOf(nets.cardano, it.fromSlot).getTime() + 20_000 - Date.now()));
+    if (slotOf(nets.cardano, new Date()) >= it.ttlSlot) {
       console.log(`${label}: its window closed while this machine was away. Its burn waits; the operator signs it again.`);
       result.missed++;
       continue;

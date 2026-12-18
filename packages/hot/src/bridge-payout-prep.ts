@@ -17,6 +17,7 @@ import { parseTranche } from './bridgetranche.js';
 import { type CardanoParams, amountText } from './cardano.js';
 import { demeter, tip, utxosAt } from './demeter.js';
 import { sha256hex } from './mqr.js';
+import { netsOfConfig } from './bridgenetcli.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -25,6 +26,7 @@ const flag = (name: string, fallback: string): string => {
 const configFile = flag('config', 'bridge-config.json');
 const out = flag('out', 'bridge-payout-input.json');
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
+const nets = netsOfConfig(config, configFile);
 if (config.kind !== 'bridge-config' || !config.midnight?.contractAddress) {
   console.error(`${configFile} is not a bridge-config file with a deployed contract.`);
   process.exit(2);
@@ -35,13 +37,13 @@ if (!phrase || !validateMnemonic(phrase, wordlist)) {
   console.error('BRIDGE_HOT_MNEMONIC is not set or not a valid phrase (it names the fee wallet).');
   process.exit(2);
 }
-const hot = deriveHotShare(CSL, phrase, bridgeIndexOf(config));
+const hot = deriveHotShare(CSL, phrase, bridgeIndexOf(config), nets.cardano);
 if (hot.paymentKeyHashHex !== config.cardano.hotShareKeyHashHex) {
   console.error(`This phrase is not the bridge's hot share (its key hash is not the one in ${configFile}).`);
   process.exit(1);
 }
 const lockAddress: string = config.cardano.lockAddress;
-const d = demeter();
+const d = demeter(nets.cardano);
 const [params, t, lockUtxos, feeUtxos] = await Promise.all([
   d.get<CardanoParams>('/epochs/latest/parameters'),
   tip(d),

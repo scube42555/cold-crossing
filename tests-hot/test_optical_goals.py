@@ -1019,6 +1019,39 @@ class G6BridgeTest(BridgeBase):
         self.assertTrue(any("a lock of 50 ADA to" in s for s in self.cold_said), self.cold_said)
         self.assertTrue(any('"--size","50"' in s for s in self.hot_said), "the hot side's bridge-lock got the size by name")
 
+    def bridge_on(self, cardano, midnight):
+        """The config on both sides names these networks."""
+        config = dict(self.CONFIG, cardano=dict(self.CONFIG["cardano"], network=cardano), midnight=dict(self.CONFIG["midnight"], network=midnight))
+        for d in (self.cold_dir, self.hot_dir):
+            with open(os.path.join(d, "bridge-config.json"), "w") as f:
+                json.dump(config, f)
+
+    def test_a_mainnet_bridge_needs_allow_mainnet_and_its_own_folder(self):
+        self.bridge_on("mainnet", "mainnet")
+        os.environ.pop("ALLOW_MAINNET", None)
+        self.assertIn("set ALLOW_MAINNET=1", self.no_hot(lambda: self.cold().lock("1")))
+        self.assertIn("set ALLOW_MAINNET=1", self.no_hot(lambda: self.cold().mint()))
+        with self.assertRaises(oh.Step) as c:
+            oh.Hot(self.hot_link, self.hot_dir, dist=FAKE, bridge=True)
+        self.assertIn("ALLOW_MAINNET=1", str(c.exception))
+        os.environ["ALLOW_MAINNET"] = "1"
+        # Allowed, but this folder's wallet files are a test network's: a mainnet bridge lives in a folder of its own.
+        self.assertIn("on preview, but the phrase given is", self.no_hot(lambda: self.cold("SIGN").lock("1")))
+        self.write_public("mainnet")
+        self.assertIn("is for Cardano preprod, and this goal is on Cardano mainnet", self.no_hot(lambda: self.cold("SIGN").lock("1")))
+        self.assertEqual(os.environ["MIDNIGHT_NETWORK"], "mainnet", "every script of the goal runs on the config's Midnight network")
+        self.assertTrue(any("** MAINNET: real funds **" in s for s in self.cold_said), self.cold_said)
+        hot = oh.Hot(self.hot_link, self.hot_dir, dist=FAKE, bridge=True)
+        self.assertEqual((hot.cardano_net, hot.midnight_net), ("mainnet", "mainnet"))
+
+    def test_a_bridge_of_a_test_network_and_mainnet_is_refused(self):
+        os.environ["ALLOW_MAINNET"] = "1"
+        for cardano, midnight in (("preprod", "mainnet"), ("mainnet", "preview"), ("preview", "preview")):
+            self.bridge_on(cardano, midnight)
+            self.assertIn("not a pair these scripts bridge", self.no_hot(lambda: self.cold().lock("1")))
+            with self.assertRaises(oh.Step):
+                oh.Hot(self.hot_link, self.hot_dir, dist=FAKE, bridge=True)
+
     def test_bad_requests_stop_before_the_hot_side(self):
         self.assertIn("1, 10, 100 (tUSDM)", self.no_hot(lambda: self.cold().lock("5")))
         self.assertIn("1, 10, 100 (tUSDM)", self.no_hot(lambda: self.cold().burn("7", CARDANO_TO)))

@@ -118,7 +118,9 @@ test('a registration survives the round trip through metadata, every string with
   // The longest token unit (a 32-byte asset name) still fits.
   const long = { ...r, asset: 'cd'.repeat(28) + 'ef'.repeat(32) };
   assert.deepEqual(registrationFromMetadata(JSON.parse(JSON.stringify(registrationMetadata(long)))), long);
-  for (const bad of [{ ...m, v: 2 }, { ...m, c: 'xyz' }, { ...m, z: ['1', '2'] }, { ...m, m: 'preprod' }, { ...m, n: -1 }, { ...m, a: ['00'] }, null]) {
+  // A registration names the Midnight network of its contract: preview, preprod or mainnet.
+  for (const net of ['preprod', 'mainnet'] as const) assert.equal(registrationFromMetadata({ ...m, m: net }).midnightNetwork, net);
+  for (const bad of [{ ...m, v: 2 }, { ...m, c: 'xyz' }, { ...m, z: ['1', '2'] }, { ...m, m: 'devnet' }, { ...m, n: -1 }, { ...m, a: ['00'] }, null]) {
     assert.throws(() => registrationFromMetadata(bad));
   }
 });

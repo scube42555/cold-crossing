@@ -1,13 +1,18 @@
-// Cardano Preprod through Demeter's Blockfrost-compatible port (BRIDGE-DESIGN.md section 4). Hot machine only.
+// Cardano through Demeter's Blockfrost-compatible port (BRIDGE-DESIGN.md section 4). Hot machine only.
 //
-// Settings, from the environment (for example exported from .env in your own terminal):
+// Settings, from the environment (for example exported from .env in your own terminal), one pair per network:
 //   DEMETER_CARDANO_PREPROD_URL   the port's endpoint, WITHOUT the key in it (safe to show)
 //   DEMETER_CARDANO_PREPROD_KEY   the port's key: sent only in the dmtr-api-key header; never printed (redact.ts)
+//   DEMETER_CARDANO_MAINNET_URL / _KEY   the same for a mainnet port (a bridge whose config says cardano.network mainnet)
 // Demeter's Blockfrost port serves Blockfrost's API from the root of that URL (no /api/v0 prefix).
 import './redact.js';
+import { type CardanoNetwork, CARDANO_NETWORKS } from './cardano.js';
 
 export const URL_VAR = 'DEMETER_CARDANO_PREPROD_URL';
 export const KEY_VAR = 'DEMETER_CARDANO_PREPROD_KEY';
+/** Each network's magic, as /genesis reports it. */
+const NETWORK_MAGIC: Record<CardanoNetwork, number> = { preprod: 1, mainnet: 764824073 };
+const vars = (net: CardanoNetwork) => ({ urlVar: `DEMETER_CARDANO_${net.toUpperCase()}_URL`, keyVar: `DEMETER_CARDANO_${net.toUpperCase()}_KEY` });
 
 export type Demeter = {
   /** The endpoint's host, for messages. */
@@ -16,10 +21,12 @@ export type Demeter = {
   submit: (signedCbor: Uint8Array) => Promise<string>;
 };
 
-export const demeter = (): Demeter => {
+/** A Demeter client for `net` (preprod unless asked): its own URL and key settings, so a preprod key never reaches mainnet. */
+export const demeter = (net: CardanoNetwork = 'preprod'): Demeter => {
+  const { urlVar: URL_VAR, keyVar: KEY_VAR } = vars(net);
   const base = process.env[URL_VAR]?.trim().replace(/\/+$/, '');
   const key = process.env[KEY_VAR]?.trim();
-  if (!base) throw new Error(`${URL_VAR} is not set: the Demeter Blockfrost port's URL for Cardano preprod.`);
+  if (!base) throw new Error(`${URL_VAR} is not set: the Demeter Blockfrost port's URL for ${CARDANO_NETWORKS[net].label}.`);
   if (!key) throw new Error(`${KEY_VAR} is not set: the Demeter port's key (set it in your own terminal; it is never shown).`);
   let url: URL;
   try {
@@ -35,15 +42,29 @@ export const demeter = (): Demeter => {
     const hint = res.status === 401 || res.status === 403 ? ` Check ${KEY_VAR} (its length, never its value: echo "\${#${KEY_VAR}}").` : '';
     return new Error(`Demeter (${url.host}) answered ${res.status} for ${path}.${hint} ${text}`.trim());
   };
+  // Before the first call: is this endpoint really `net`? A mainnet URL in the preprod settings (or the reverse) is
+  // refused here, before anything is read or submitted.
+  let checked: Promise<void> | undefined;
+  const check = () =>
+    (checked ??= (async () => {
+      const res = await fetch(`${base}/genesis`, { headers });
+      if (!res.ok) throw await why(res, '/genesis');
+      const magic = ((await res.json()) as { network_magic?: number }).network_magic;
+      if (magic !== NETWORK_MAGIC[net]) {
+        throw new Error(`${URL_VAR} serves network magic ${magic}, not ${CARDANO_NETWORKS[net].label}'s (${NETWORK_MAGIC[net]}): check the URL. Nothing was read or sent.`);
+      }
+    })());
   return {
     host: url.host,
     get: async (path, opts) => {
+      await check();
       const res = await fetch(`${base}${path}`, { headers });
       if (res.status === 404 && opts && 'notFound' in opts) return opts.notFound as never;
       if (!res.ok) throw await why(res, path);
       return (await res.json()) as never;
     },
     submit: async (signedCbor) => {
+      await check();
       const res = await fetch(`${base}/tx/submit`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/cbor' }, body: new Blob([new Uint8Array(signedCbor)]) });
       if (!res.ok) throw await why(res, '/tx/submit');
       return String(await res.json());
