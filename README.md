@@ -289,6 +289,7 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T65 *new* | G7 `settle` over light (Tails, optical link, `--secrets`): the operator's round, `bridge-plan` books first | **Passed** (2026-12-17). Round 1: plan 1 mint, books 1 = 0 + 1 + 0 balanced; mint of lock `dc6f0187…` (proved 3 min 43 s), Midnight `0069f58b…`. Then a lock `e8f3dbb6…` (block 5541218) and a burn of the minted 1 tUSDM to `bob` from the address book (proved 12 min 41 s), Midnight `0094cc67…`. Round 2: plan 1 mint, 1 payout, up to 1 mark, books 2 = 0 + 1 + 1 balanced; MINT `00824a9b…` (3 min 42 s), PAY burn `8e1e20f5…` to bob, Cardano `ba458ee9…` (block 5541313), MARK `00930f37…` (58 s); `Round: 1 minted, 1 paid out, 1 marked.` |
 | T66 *new* | Young locks in a settle round (`bridge-scan` lists a lock under 10 blocks as `young`; `bridge-plan` counts it after checking it against the lock coins) | **Passed** (2026-12-17, over light from Tails). Lock `09d1f683…` (block 5541402); a settle 42 s later: `Young: 1 lock … 3 of 10 blocks`, books 2 = 1 outstanding + 0 + 0 + 1 young, balanced; `Round: 0 minted, 0 paid out, 0 marked` (no stop). Seven minutes later: the same lock deep enough, books 2 = 1 + 1 + 0 balanced, MINT `00b5520d…` (proved 3 min 43 s), `Round: 1 minted`. |
 | T67 *new* | G8 tranche over light (Tails, bundle `14845cd`): `bridge-fee-split`, two burns, `tranche-pay` of 2 held payouts, the cold record lost and rebuilt from the hot report, `bridge-tranche-submit` alone at each opening, then `settle` marks both | **Passed** (2026-12-18). Fee wallet split to 5 coins. Burns `d1fcae95…` and `635c81bf…` (1 tUSDM each, to `bob` from the address book). `tranche-pay --count 2 --first 10 --last 40 --gap 15 --valid-min 60`: windows 19:16:02–20:16:02 and 19:35:02–20:35:02 UTC, one PAY, receipt HELD. `bridge-held.json` moved away, then `settle`: `Held: 2 payout(s) … from the hot side's report … added to it`, To pay 0, books 2 = 0 + 0 + 2 pending payouts, balanced; the rebuilt record equal to the original. Submitter (no one typing): payout 1 `88255b09…` at 19:16:22, block 5544853, on chain `invalid_before` 141938162 = its opening, `invalid_hereafter` 141941762; payout 2 `9b0730c6…` at 19:35:22, block 5544905 (141939302 / 141942902); `Tranche done: 2 paid now`, fee 0.193749 ADA each. `settle`: MARK `008724b1…` (58 s), then the next contract feed failed (the preview indexer's tip, a blip: fine a minute later); `settle` again: 1 to mark, MARK `00fb56f9…` (58 s), books 0 = 0 + 0 + 0 balanced. |
+| T68 *new* | An ADA bridge over light (Tails, bundle `ebaa5f5` plus bridge 1's pin): bridge 1 made with `bridge-config --asset lovelace` (sizes 5, 50, 500 ADA), deployed on Preview (`2c70f920…435d0c`), then `lock 5`, `settle` (mint), `burn 5 bob`, `settle` (pay, mark) | **Passed** (2026-12-18). The first `settle`, right after the lock, listed it as young and minted nothing (books balanced); the next minted 5. Lock `1a70f8d3…`: exactly 5 ADA alone to the lock address. Payout `1c6faf1a…`: the lock coin spent whole, exactly 5 ADA to bob, the fee (about 0.37 tADA) and its change with the fee wallet, nothing back to the lock; the lock address holds nothing after. Books `0 = 0 + 0 + 0 ADA`. `bridge-register` for bridge 1 not run yet |
 
 **How the new tests are run**
 
@@ -587,8 +588,9 @@ parsing it.
   a window missed (submitter stopped or asleep), a refused payout signed again, Preprod refusing a payout submitted
   before its window (the submitter waits, so it was not tried), and the windows of their own length, to the second
   (changed after T67: unit tests only).
-- **An ADA bridge (section 16): unit and helper tests only; not yet run on a network.** Next: bridge 1 on Preprod and
-  Preview with `--asset lovelace`, then one lock, mint, burn, payout and mark over light. Mainnet comes after that.
+- **An ADA bridge (section 16): passed on Preprod and Preview over light (2026-12-18, T68)**: bridge 1, one lock of 5 ADA,
+  its mint, a burn, the payout of exactly 5 ADA and its mark. Not yet run: the 50 and 500 ADA sizes, a payout that has to
+  split a larger lock coin, `tranche-pay` on an ADA bridge. Mainnet comes after the networks change (section 16).
 - **Several bridges, `bridge-register`, `bridge-discover` (section 16): recovery of bridge 0 passed on Preprod (2026-12-08,
   T64)**: registered, found again from the two phrases, and its config rebuilt identical apart from `bridgeIndex` and
   `deployedAt`. Not run: a second bridge (N ≥ 1, its own account and labels), and a bridge step from a rebuilt config.
@@ -1300,7 +1302,7 @@ one there was before numbers existed (its files have no `bridgeIndex`; its keys 
 contract pinned for that number (`core/bridgepins.ts` pins one contract per number, all running the same compiled code).
 Give each bridge its own folder (`~/bridge-work/bridge-1`, ...).
 
-**An ADA bridge** (2026-12-18; unit and helper tests only, not yet run on a network). `hot:bridge-config --asset lovelace`
+**An ADA bridge** (2026-12-18; passed on Preprod and Preview over light, T68). `hot:bridge-config --asset lovelace`
 makes a bridge that moves ADA itself; its sizes default to 5, 50 and 500 ADA (`--sizes a,b,c` in lovelace, each at
 least 2 ADA). The Midnight contract is the same code, deployed with ADA's asset id (SHA-256 of no bytes: ADA has no
 policy id and no name) and those sizes. On Cardano everything is lovelace, so the scripts tell it apart this way: a lock
