@@ -1,0 +1,5 @@
+# Made on the box by the setup steps; never committed.
+certs/
+cardano-config/
+cardano-db/
+snapshots/

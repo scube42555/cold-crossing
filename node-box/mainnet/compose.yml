@@ -1,0 +1,167 @@
+# Midnight mainnet endpoints for the hot machine, beside the Preprod project on the same box: Cardano mainnet node,
+# db-sync with Postgres, Ogmios, Midnight node (archive), indexer and proof server. Setup: NODE-BOX.md, "New box: mainnet".
+#
+# The same pinned images as node-box/preprod/compose.yml: Midnight's docs pair mainnet with cardano-node 11.0.1 and
+# db-sync 13.7.1.0, and its support matrix names node 2.1.300 and indexer 4.4.101 for mainnet (read 2026-12-18).
+#
+# Host ports are the standard ones (Preprod took its own):
+#   Midnight RPC 9944, indexer 8088, proof server 6300, Ogmios 1337 (on BOX_IP only),
+#   Midnight p2p 30333 (all addresses), Midnight metrics 9615 (127.0.0.1 only).
+# Not published: Postgres, Cardano p2p. ufw does not filter Docker's published ports: add these to the DOCKER-USER
+# rule (NODE-BOX.md, step 6).
+#
+# Start order matters: the Cardano node and db-sync first; the Midnight node only once db-sync is at the tip (it
+# checks every block against db-sync's data); the indexer after the node.
+
+name: midnight-mainnet
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "50m", max-file: "3" }
+
+services:
+  cardano-node:
+    image: ghcr.io/intersectmbo/cardano-node:11.0.1@sha256:007da778998d0bdb043fb834c62b9da1c95e33610f31f6f9cccab29a945e2b99
+    restart: unless-stopped
+    environment:
+      NETWORK: mainnet                      # the image's own mainnet config; db in /data/db, socket /ipc/node.socket
+      CARDANO_NODE_SOCKET_PATH: /ipc/node.socket
+    volumes:
+      # A folder, not a named volume: the Mithril download is moved in (same disk, instant) instead of copying 239 GB.
+      - ./cardano-db:/data
+      - cardano-ipc:/ipc
+    logging: *logging
+
+  postgres:
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    restart: unless-stopped
+    # TLS: the Midnight node connects only over TLS. Sized for a 64 GB box shared with the Preprod project: Midnight's
+    # docs give 16 GB / 48 GB for a mainnet box of its own.
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/certs/server.crt
+      - -c
+      - ssl_key_file=/certs/server.key
+      - -c
+      - shared_buffers=8GB
+      - -c
+      - effective_cache_size=20GB
+      - -c
+      - maintenance_work_mem=2GB
+      - -c
+      - max_parallel_maintenance_workers=4
+      - -c
+      - max_wal_size=8GB
+    shm_size: 2g
+    environment:
+      POSTGRES_USER: midnight
+      POSTGRES_DB: cexplorer
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./certs:/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U midnight -d cexplorer"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  cardano-db-sync:
+    image: ghcr.io/intersectmbo/cardano-db-sync:13.7.1.0@sha256:b84a0b8b281fa36da1f137668d2079d5758718ae8c1f36ebf5d11063ad915af9
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      cardano-node: { condition: service_started }
+    environment:
+      NETWORK: mainnet
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: cexplorer
+      POSTGRES_USER: midnight
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      # First start only: the image restores this snapshot (schema 13.7), then DELETES the file and keeps its "done"
+      # marker inside the container. Empty it in .env once restored, or a recreated container tries again and fails.
+      RESTORE_SNAPSHOT: ${RESTORE_SNAPSHOT:-}
+    volumes:
+      - cardano-ipc:/node-ipc
+      - ./cardano-config:/config:ro
+      - db-sync-data:/var/lib
+      - ./snapshots:/snapshots              # read and write: the image removes the snapshot after restoring it
+    logging: *logging
+
+  ogmios:
+    image: cardanosolutions/ogmios:v7.0.0@sha256:8892ef5f77b94f1c95427cf9f2b40e6235a32b27a8b1e378db02289f3991617f
+    restart: unless-stopped
+    depends_on:
+      cardano-node: { condition: service_started }
+    command: ["--node-socket", "/ipc/node.socket", "--node-config", "/config/config.json", "--host", "0.0.0.0"]
+    ports:
+      - "${BOX_IP:?set BOX_IP in .env}:1337:1337"
+    volumes:
+      - cardano-ipc:/ipc
+      - ./cardano-config:/config:ro
+    logging: *logging
+
+  midnight-node:
+    image: midnightntwrk/midnight-node:2.1.300@sha256:7d9c59e647034e7ccca254327d06275a0ec587ab6e74d27f9e4a0e8d56803aad
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    # Archive from the very first start: the indexer refuses a pruned node, and the mode cannot be changed later.
+    command: ["--state-pruning", "archive", "--blocks-pruning", "archive"]
+    environment:
+      CFG_PRESET: mainnet                   # res/cfg/mainnet.toml in the image; its chain spec carries the 4 bootnodes
+      CARDANO_SECURITY_PARAMETER: "2160"
+      NODE_KEY: ${NODE_KEY:?set NODE_KEY in .env}
+      DB_SYNC_POSTGRES_CONNECTION_STRING: postgresql://midnight:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/cexplorer?sslmode=require
+      APPEND_ARGS: --allow-private-ip --pool-limit 10 --trie-cache-size 0 --prometheus-external --rpc-external --rpc-cors all
+    ports:
+      - "${BOX_IP:?set BOX_IP in .env}:9944:9944"
+      - "30333:30333"
+      - "127.0.0.1:9615:9615"
+    volumes:
+      - midnight-data:/node
+      - midnight-extra:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9944/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+  indexer:
+    image: midnightntwrk/indexer-standalone:4.4.101@sha256:119f35db548ba1c390845f215bb1e928e73038bef7c315825aee0461bd54499d
+    restart: unless-stopped
+    depends_on:
+      midnight-node: { condition: service_started }
+    environment:
+      APP__APPLICATION__NETWORK_ID: mainnet
+      APP__INFRA__NODE__URL: ws://midnight-node:9944
+      APP__INFRA__SPO_NODE__URL: ws://midnight-node:9944
+      APP__INFRA__SPO_NODE__BLOCKFROST_ID: dummy-not-using-spo    # placeholder: no stake-pool data used
+      APP__INFRA__SECRET: ${INDEXER_SECRET:?set INDEXER_SECRET in .env}
+    ports:
+      - "${BOX_IP:?set BOX_IP in .env}:8088:8088"
+    volumes:
+      - indexer-data:/data
+    logging: *logging
+
+  proof-server:
+    # Receives the sponsor's DUST secret key in every proof request: reachable from the hot machine only.
+    image: midnightntwrk/proof-server:9.0.2@sha256:787ef99db4b4706eb14d94ad389ca45f1c09bcdf740afecb01899bfbda63dc64
+    restart: unless-stopped
+    ports:
+      - "${BOX_IP:?set BOX_IP in .env}:6300:6300"
+    logging: *logging
+
+volumes:
+  cardano-ipc: {}
+  postgres-data: {}
+  db-sync-data: {}
+  midnight-data: {}
+  midnight-extra: {}
+  indexer-data: {}

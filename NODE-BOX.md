@@ -226,6 +226,82 @@ then `docker compose up -d` on the new box. The indexer starts fresh (it catches
 database (node 11.1.2) and db-sync's Postgres are tied to that node version: start those from scratch here (db-sync
 took about a day on tela), or the Cardano node from a Mithril snapshot (step 1).
 
+## New box: mainnet with `node-box/mainnet/compose.yml` (written 2026-12-18, not yet run)
+
+Beside the Preprod project on magenta2, to have mainnet endpoints when Blockfrost stops (2026-12-30). The same pinned
+images as Preprod: Midnight's docs pair mainnet with cardano-node 11.0.1 and db-sync 13.7.1.0, and its support matrix
+names node 2.1.300 and indexer 4.4.101 for mainnet (the full-node page still says 2.1.101; the matrix says a 2.1.101
+node stops at the runtime 2001300 block). The Midnight preset `mainnet` is in the image (`res/cfg/mainnet.toml`), and
+its chain spec carries the four mainnet bootnodes, so no `BOOTNODES` is set. Ports: the standard ones (table above).
+
+**The order is the point.** The Midnight node checks every block against db-sync's data and must wait until db-sync is
+at the tip (Midnight's docs), and the indexer follows the node. So: the Cardano node from Mithril, db-sync from IOG's
+snapshot, then the Midnight node from genesis, then the indexer. Two downloads make the first two take hours instead
+of weeks; neither needs RAM, so they can run while Preprod syncs:
+
+| Download | Size | Checked by |
+|---|---|---|
+| db-sync snapshot, schema 13.7 (= db-sync 13.7.1.0), block 14,120,216 (2026-10-26), from `update-cardano-mainnet.iohk.io/cardano-db-sync/13.7/` | 82 GB | its `.sha256sum` (`f7c7fbd8…54be`) |
+| Mithril mainnet chain (epoch 674 on 2026-12-18), Mithril client 2650.0 | 239 GB unpacked | the client, against Mithril's mainnet genesis key |
+
+The download script on magenta2 is `~/midnight-mainnet/download.sh` (run in `screen -S mainnet-dl`, log
+`~/midnight-mainnet/download.log`); it writes `~/midnight-mainnet/downloads/` and `~/midnight-mainnet/mithril/`.
+
+**RAM (ours, not measured yet).** Midnight's docs give 32 GB for a mainnet cardano-node alone and large Postgres
+settings for a mainnet box of its own. Beside Preprod (about 35 GB while it syncs) on 64 GB, expect the Cardano node
+plus db-sync with its ledger state to fit only just, and the Midnight node and indexer not to fit beside a full
+Preprod until Preprod's indexer has caught up. Watch `free -g` and `/proc/pressure/memory` at each step.
+
+**Set up** (on the box; `compose.yml`, `.env.example` and `.gitignore` from `node-box/mainnet/` in `~/midnight-mainnet`):
+```
+cd ~/midnight-mainnet
+cp .env.example .env && chmod 600 .env
+sed -i "s/^BOX_IP=.*/BOX_IP=<the box's LAN address>/" .env
+sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/; s/^NODE_KEY=.*/NODE_KEY=$(openssl rand -hex 32)/; s/^INDEXER_SECRET=.*/INDEXER_SECRET=$(openssl rand -hex 32)/" .env
+
+mkdir certs        # Postgres TLS, as for Preprod
+openssl req -new -x509 -days 3650 -nodes -subj "/CN=postgres" -keyout certs/server.key -out certs/server.crt
+sudo chown 999:999 certs/server.key && sudo chmod 600 certs/server.key
+
+mkdir cardano-config   # the node image's own mainnet config, for db-sync and Ogmios
+docker run --rm --entrypoint sh -v "$PWD/cardano-config:/out" \
+  ghcr.io/intersectmbo/cardano-node:11.0.1@sha256:007da778998d0bdb043fb834c62b9da1c95e33610f31f6f9cccab29a945e2b99 \
+  -c 'cp -L /opt/cardano/config/mainnet/* /out/'
+ls cardano-config
+docker compose config --quiet
+```
+
+**1. Cardano node from the Mithril download** (when the RAM is in: the replay is the heavy part).
+```
+cd ~/midnight-mainnet
+ls mithril/db                              # immutable/, volatile/, ledger/, ...
+rm -rf mithril/db/ledger                   # made by node 11.2.4: 11.0.1 rebuilds its own from the chain
+mkdir -p cardano-db && mv mithril/db cardano-db/db      # same disk: instant, no second copy
+docker compose up -d cardano-node
+docker compose logs -f cardano-node        # replaying eight years of chain: many hours; the socket appears after it
+```
+
+**2. db-sync from the snapshot** (once the node has its socket):
+```
+mkdir -p snapshots && mv downloads/db-sync-snapshot-schema-13.7-block-14120216-x86_64.tgz snapshots/
+sed -i "s|^RESTORE_SNAPSHOT=.*|RESTORE_SNAPSHOT=/snapshots/db-sync-snapshot-schema-13.7-block-14120216-x86_64.tgz|" .env
+docker compose up -d postgres cardano-db-sync ogmios proof-server
+docker compose logs -f cardano-db-sync     # the restore (hours), then it catches up from block 14,120,216
+sed -i "s|^RESTORE_SNAPSHOT=.*|RESTORE_SNAPSHOT=|" .env     # once it syncs: the image deleted the file
+```
+The restore drops and refills the database, and the restored database is several times the 82 GB download. Leaving
+`RESTORE_SNAPSHOT` set is harmless while the same container runs, but a recreated one would try again and fail.
+
+**3. Midnight node, then the indexer**, once db-sync is at the tip
+(`psql … -c "select max(block_no), max(time) from block;"` against the newest block on an explorer):
+```
+docker compose up -d midnight-node
+docker compose logs -f midnight-node       # importing from genesis; "Verification failed for block": db-sync not caught up
+docker compose up -d indexer
+```
+
+**4. Firewall:** add 9944, 8088, 6300 and 1337 to the DOCKER-USER rule beside Preprod's (step 6).
+
 ## Hardware and system
 
 - 8 cores, 32 GB RAM, 1-2 TB NVMe with good random I/O, wired network, always on.
