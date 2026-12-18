@@ -36,7 +36,7 @@ export const heldNow = (
   say: (line: string) => void = console.log,
 ): HeldPayout[] => {
   const rec = readHeld(path);
-  const report = heldFromReport(csl, input.held ?? [], { ...op, lockAddress: input.lockAddress, asset: input.asset });
+  const report = heldFromReport(csl, input.held ?? [], { ...op, lockAddress: input.lockAddress, asset: input.asset, feeAddress: input.feeAddress });
   for (const r of report.refused) say(`  ${r}; ignored`);
   const { record, added } = mergeHeld(rec, report.held);
   const paid = new Set(input.payouts.map((p) => p.txHash));

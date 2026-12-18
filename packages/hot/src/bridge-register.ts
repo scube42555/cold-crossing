@@ -26,6 +26,7 @@ import {
 import { type CardanoParams, assembleTransfer, assetNameText, buildTransfer, describeUnsigned, signTransfer } from './cardano.js';
 import { addressHistory, demeter, tip, txMetadata, txUtxos, utxosAt } from './demeter.js';
 import { localStamp } from './timefmt.js';
+import { isAda } from './bridgeunit.js';
 
 const args = process.argv.slice(2);
 const ci = args.indexOf('--config');
@@ -99,7 +100,7 @@ const u = buildTransfer(CSL, {
 console.log(`Cardano preprod, through Demeter (${d.host}). Registration of bridge ${index}, from its fee wallet back to itself:`);
 for (const l of describeUnsigned(CSL, u)) console.log(`  ${l}`);
 console.log(`  Records:  bridge ${index}, lock ${config.cardano.lockAddress}`);
-console.log(`            token ${assetNameText(registration.asset.slice(56))}: policy ${registration.asset.slice(0, 56)}, name ${registration.asset.slice(56)}`);
+console.log(isAda(registration.asset) ? '            ADA itself (lovelace)' : `            token ${assetNameText(registration.asset.slice(56))}: policy ${registration.asset.slice(0, 56)}, name ${registration.asset.slice(56)}`);
 console.log(`            sizes ${registration.sizes.join(' / ')} units`);
 console.log(`            Midnight preview contract ${registration.contractAddress}, token color ${registration.tokenColorHex}`);
 const { signedHex, txHashHex } = assembleTransfer(CSL, u, [signTransfer(CSL, u, hot)]);

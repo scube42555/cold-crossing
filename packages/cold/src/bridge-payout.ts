@@ -28,6 +28,7 @@ import { preprodSlotOf } from './cardano.js';
 import { toHex } from './hex.js';
 import { sha256hex } from './mqr.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
+import { unitsText } from './bridgeunit.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -128,7 +129,7 @@ const built = buildPayout(CSL, input, {
   // With payouts held, or this one held: one fee coin, none of theirs.
   ...(validFromSlot !== undefined || reservedCoins.size ? { reserved: reservedCoins } : {}),
 });
-console.log(`Burn:      ${burn.id}  (${burn.amount} units, ${Number(burn.amount) / 1e6} tUSDM); ${toPay.length} burn(s) to pay, ${picked ? 'this is the one asked for (--burn)' : 'this is the first'}`);
+console.log(`Burn:      ${burn.id}  (${burn.amount} units, ${unitsText(burn.amount, config.cardano.asset)}); ${toPay.length} burn(s) to pay, ${picked ? 'this is the one asked for (--burn)' : 'this is the first'}`);
 for (const l of built.lines) console.log(l);
 console.log(`           (the address sealed in the burn: check it is the one the burn was meant for)`);
 const rl = createInterface({ input: process.stdin, output: process.stdout });

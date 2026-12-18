@@ -128,7 +128,9 @@ test("the hot side's report of held payouts counts only what this cold share sig
     coldKeyHashHex: op.coldShare.paymentKeyHashHex, lockAddress: lock.address, asset: ASSET, openBurnId: (s) => openAsOperator(op.encryptionSecret, s) });
   const ok = check([{ txHex: p.txHex, coldWitnessHex: mine }]);
   assert.deepEqual(ok.refused, []);
-  assert.deepEqual(ok.held, [{ burn: burnId.toString('hex'), txHash: p.bodyHashHex, amount: '1000000', fromSlot: now + 600, ttlSlot: now + 4200, spent: p.spent }]);
+  // The body keeps its inputs sorted, the builder's list is in the order it chose them: the same coins either way.
+  assert.deepEqual(ok.held.map((h) => ({ ...h, spent: [...h.spent].sort() })),
+    [{ burn: burnId.toString('hex'), txHash: p.bodyHashHex, amount: '1000000', fromSlot: now + 600, ttlSlot: now + 4200, spent: [...p.spent].sort() }]);
   // Refused, never counted: the hot share's own signature, a cold signature over another transaction, no window.
   const other = buildPayout(CSL, input, { amount: 1_000_000n, destination: user.address, sealedBurnId: sealToOperator(op.encryptionPublicKey, randomBytes(32)), ttlSlot: now + 4200 });
   const bad = check([

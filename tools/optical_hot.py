@@ -477,7 +477,7 @@ class Hot:
         except ad.AddressError as e:
             self.link.event("refused", str(e))
             raise Step("the cold side's lock: %s" % e)
-        self.echo("Asked for: a lock of %s tUSDM from %s, to be minted to %s" % (req["size"], req["from"], req["toShielded"]))
+        self.echo("Asked for: a lock of size %s from %s, to be minted to %s" % (req["size"], req["from"], req["toShielded"]))
         unsigned = os.path.join(folder, UNSIGNED)
         self.link.event("step", "bridge-lock: the sender's coins and the parameters, through Demeter")
         self.echo("Running bridge-lock...")

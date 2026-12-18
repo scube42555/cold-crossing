@@ -28,6 +28,7 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { mnemonicToEntropy, mnemonicToSeedSync } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { ADA_SIZE_MIN, LOVELACE, bridgedIn, isAda, onlyBridged, TOKEN_SIZES } from './bridgeunit.js';
 import { type CSL, CARDANO_NETWORK_ID, deriveCardanoAccount } from './cardano.js';
 
 const te = new TextEncoder();
@@ -36,8 +37,16 @@ const label = (purpose: string): Uint8Array => te.encode(`cold-crossing bridge v
 /** 32 bytes for `purpose` from the phrase's BIP-39 seed. */
 const derive = (seed: Uint8Array, purpose: string): Uint8Array => hkdf(sha256, seed, te.encode('cold-crossing bridge operator'), label(purpose), 32);
 
-/** A bridge's sizes, in the token's smallest units (tUSDM: 6 decimals assumed): 1, 10 and 100 tUSDM. */
-export const BRIDGE_SIZES = ['1000000', '10000000', '100000000'] as const;
+/** A token bridge's default sizes, in the token's smallest units (tUSDM: 6 decimals assumed): 1, 10 and 100 tUSDM. */
+export const BRIDGE_SIZES = TOKEN_SIZES;
+
+/** Three sizes for a bridge of `asset`, each a whole number of its smallest unit, all different; ADA ones above a coin's minimum. */
+export const checkSizes = (sizes: readonly string[], asset: string): string[] => {
+  if (sizes.length !== 3 || !sizes.every((x) => /^[1-9][0-9]{0,18}$/.test(x))) throw new Error('A bridge has three sizes, each a whole number of units.');
+  if (new Set(sizes).size !== 3) throw new Error('The three sizes must differ.');
+  if (isAda(asset) && sizes.some((x) => BigInt(x) < ADA_SIZE_MIN)) throw new Error(`An ADA bridge's sizes are at least ${ADA_SIZE_MIN} lovelace (a coin needs its minimum ADA).`);
+  return [...sizes];
+};
 
 /** The highest bridge number the scripts accept: far more bridges than anyone runs, and a bounded scan. */
 export const MAX_BRIDGE_INDEX = 999;
@@ -161,9 +170,15 @@ const padded32 = (text: string): Uint8Array => {
 export const operatorCommitmentOf = (mintSecret: Uint8Array): Uint8Array =>
   persistentHash(new CompactTypeVector(2, new CompactTypeBytes(32)), [padded32('bridge:operator:v1'), mintSecret]);
 
-/** bridge.compact's cardanoAsset: SHA-256 of the Cardano unit (policy id and asset name bytes). */
+/**
+ * bridge.compact's cardanoAsset: SHA-256 of the Cardano unit (policy id and asset name bytes). ADA ("lovelace") has an
+ * empty policy id and an empty name, so its id is SHA-256 of no bytes: no token's unit can give it.
+ */
 export const cardanoAssetId = (unitHex: string): Uint8Array => {
-  if (!/^[0-9a-f]{56}(?:[0-9a-f]{2}){0,32}$/.test(unitHex)) throw new Error('A Cardano unit is a 56-hex-digit policy id and an asset name of at most 32 bytes.');
+  if (isAda(unitHex)) return sha256(new Uint8Array(0));
+  if (!/^[0-9a-f]{56}(?:[0-9a-f]{2}){0,32}$/.test(unitHex)) {
+    throw new Error(`A Cardano unit is a 56-hex-digit policy id and an asset name of at most 32 bytes, or ${LOVELACE} for ADA itself.`);
+  }
   return sha256(Buffer.from(unitHex, 'hex'));
 };
 
@@ -277,7 +292,8 @@ export type BridgePending = {
 
 /**
  * The locks in one transaction: its outputs to `lockAddress`, each checked to hold exactly one allowed size of `asset`
- * and nothing else but ADA, with the sealed destination under label 8545 (one per transaction).
+ * and nothing else but ADA, with the sealed destination under label 8545 (one per transaction). An ADA bridge: the
+ * output holds lovelace alone, exactly one size of it.
  */
 export const locksInTransaction = (
   tx: { txHash: string; blockHeight: number; blockTime: number },
@@ -303,10 +319,12 @@ export const locksInTransaction = (
     return { locks, rejected };
   }
   const o = toLock[0]!;
-  const others = o.amount.filter((a) => a.unit !== 'lovelace' && a.unit !== cfg.asset);
-  const q = o.amount.find((a) => a.unit === cfg.asset)?.quantity;
+  const has = o.amount.some((a) => a.unit === cfg.asset);
+  const q = has ? bridgedIn(o.amount, cfg.asset).toString() : undefined;
   const size = q === undefined ? -1 : cfg.sizes.indexOf(q);
-  const reason = metaProblem ?? (others.length > 0 ? 'it holds other tokens than the bridged one' : q === undefined ? 'it holds none of the bridged token' : size < 0 ? `${q} units is not one of the sizes` : undefined);
+  const reason = metaProblem ?? (!onlyBridged(o.amount, cfg.asset)
+    ? isAda(cfg.asset) ? 'it holds a token beside the ADA (an ADA bridge takes ADA alone)' : 'it holds other tokens than the bridged one'
+    : q === undefined ? 'it holds none of the bridged token' : size < 0 ? `${q} units is not one of the sizes` : undefined);
   if (reason) rejected.push({ txHash: tx.txHash, index: o.output_index, reason });
   else locks.push({ txHash: tx.txHash, index: o.output_index, quantity: q!, size, sealedHex: sealedHex!, blockHeight: tx.blockHeight, blockTime: tx.blockTime });
   return { locks, rejected };
@@ -326,7 +344,7 @@ export type BridgeRegistration = {
   bridgeIndex: number;
   /** The lock script's hash (the lock address's payment credential): which lock address this is for. */
   lockScriptHashHex: string;
-  /** The Cardano token, policy id and asset name hex. */
+  /** The Cardano token, policy id and asset name hex; or "lovelace" for an ADA bridge. */
   asset: string;
   sizes: string[];
   midnightNetwork: 'preview';
@@ -346,7 +364,7 @@ const checkRegistration = (r: BridgeRegistration): BridgeRegistration => {
   checkBridgeIndex(r.bridgeIndex);
   cardanoAssetId(r.asset);
   if (!/^[0-9a-f]{56}$/.test(r.lockScriptHashHex)) throw new Error('A registration names its lock script by a 28-byte hash.');
-  if (r.sizes.length !== 3 || !r.sizes.every((x) => /^[1-9][0-9]{0,18}$/.test(x))) throw new Error('A registration names three sizes, each a whole number of units.');
+  checkSizes(r.sizes, r.asset);
   if (r.midnightNetwork !== 'preview') throw new Error('A registration is for a contract on Midnight Preview.');
   if (!/^[0-9a-f]{64}$/.test(r.contractAddress) || !/^[0-9a-f]{64}$/.test(r.tokenColorHex)) throw new Error('A registration names a 32-byte contract address and token color.');
   return r;
@@ -392,5 +410,5 @@ export const bridgeConfigOf = (
   midnight: midnight ? { network: 'preview', ...midnight } : { network: 'preview', contractAddress: null as string | null },
   operator: { commitmentHex: op.operatorCommitmentHex, encryptionPublicKeyHex: op.encryptionPublicKeyHex },
   cardanoAssetIdHex: Buffer.from(cardanoAssetId(asset)).toString('hex'),
-  sizes: [...sizes],
+  sizes: checkSizes(sizes, asset),
 });

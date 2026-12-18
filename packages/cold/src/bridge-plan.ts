@@ -28,6 +28,7 @@ import { localStamp } from './timefmt.js';
 import { NETWORK } from './config.js';
 import { toHex } from './hex.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
+import { unitName, unitsText } from './bridgeunit.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -38,7 +39,8 @@ const stop = (why: string): never => {
   process.exit(1);
 };
 if (NETWORK !== 'preview') stop('The bridge is on Midnight Preview: set MIDNIGHT_NETWORK=preview.');
-const tusdm = (q: bigint): string => `${Number(q) / 1e6} tUSDM`;
+// The bridged unit's name (ADA or the token's), from the config read below; used only after it is read.
+const tusdm = (q: bigint): string => unitsText(q, config.cardano.asset);
 
 // ---- Untrusted inputs first, before the phrase is read. ----
 const config = JSON.parse(readFileSync(flag('config', 'bridge-config.json'), 'utf8'));
@@ -133,6 +135,6 @@ if (heldWaiting.length) {
 }
 console.log(`To mark:   ${toMark.length} burn(s) paid on Cardano${toMark.map((b) => `\n  burn ${b.id.slice(0, 16)}…  paid in ${paidOnCardano.get(b.id)!.slice(0, 16)}…`).join('')}`);
 const b = plan.books;
-for (const line of booksLines({ held: BigInt(b.held), outstanding: BigInt(b.outstanding), pendingMints: BigInt(b.pendingMints), pendingPayouts: BigInt(b.pendingPayouts), young: BigInt(b.young) })) console.log(line);
+for (const line of booksLines({ held: BigInt(b.held), outstanding: BigInt(b.outstanding), pendingMints: BigInt(b.pendingMints), pendingPayouts: BigInt(b.pendingPayouts), young: BigInt(b.young) }, unitName(config.cardano.asset))) console.log(line);
 console.log(`Wrote ${out}.`);
 process.exit(b.balanced ? 0 : 4);

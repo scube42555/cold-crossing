@@ -10,6 +10,7 @@
 // round. The scan lists them; the cold side counts one only if the payout input's lock coins hold it (checkYoung).
 // A difference means something the round must not paper over: a lock the scan rejected or did not list (more held), a
 // payout not in the payout list yet or a double mint (less held).
+import { wholeUnits } from './bridgeunit.js';
 
 export type CardanoCoin = { amount: { unit: string; quantity: string }[] };
 
@@ -29,16 +30,9 @@ export type Books = { held: bigint; outstanding: bigint; pendingMints: bigint; p
 
 export const booksDifference = (b: Books): bigint => b.held - (b.outstanding + b.pendingMints + (b.young ?? 0n) + b.pendingPayouts);
 
-const units = (q: bigint): string => {
-  const neg = q < 0n;
-  const v = neg ? -q : q;
-  const whole = v / 1_000_000n;
-  const frac = (v % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
-  return `${neg ? '-' : ''}${whole}${frac ? '.' + frac : ''} tUSDM`;
-};
-
-/** The books as lines to show, and what a difference may mean. */
-export const booksLines = (b: Books): string[] => {
+/** The books as lines to show, and what a difference may mean. `name`: the bridged unit's (bridgeunit.ts unitName). */
+export const booksLines = (b: Books, name = 'tUSDM'): string[] => {
+  const units = (q: bigint): string => `${wholeUnits(q)} ${name}`;
   const d = booksDifference(b);
   const lines = [
     `Books:     held on Cardano ${units(b.held)} = outstanding ${units(b.outstanding)} + pending mints ${units(b.pendingMints)} + pending payouts ${units(b.pendingPayouts)}` +

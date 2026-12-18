@@ -25,8 +25,8 @@ and runs the cold scripts with fixed arguments; it never touches a key and never
 
 The bridge (G6), run in the cold bridge folder (bridge-config.json, prover-keys/, bridge/), always on Midnight preview;
 the hot side runs optical_hot.py --bridge in its bridge folder. Each script gets only its own phrase:
-    python3 tools/optical_cold.py lock <1|10|100> [--to <mn_shield-addr_preview... or name>]   (COLD_CARDANO_MNEMONIC;
-        COLD_MNEMONIC too without --to) tUSDM from the Cardano wallet to the 2-of-2 lock address; the destination is
+    python3 tools/optical_cold.py lock <size> [--to <mn_shield-addr_preview... or name>]   (COLD_CARDANO_MNEMONIC;
+        COLD_MNEMONIC too without --to) the bridged unit (a token, or ADA) from the Cardano wallet to the 2-of-2 lock address; the destination is
         sealed here (bridge-seal) and cardano-sign refuses a lock that is not that size, that address and that seal (SIGN)
     read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC   (the operator; checked against bridge-config.json)
     python3 tools/optical_cold.py mint        the first lock not yet minted (bridge-mint: MINT); the sponsor submits
@@ -106,7 +106,6 @@ SECRETS_FILE_NAMES = COLD_NAMES + CARDANO_NAMES + OPERATOR_SECRETS
 FILE_SECRETS = {}
 SECRET_LINE = re.compile(r"^(?:export\s+)?([A-Z][A-Z0-9_]*)=(.*)$")
 BRIDGE_CONFIG, OPERATOR_PUBLIC = "bridge-config.json", "bridge-operator.json"  # in the cold bridge folder
-BRIDGE_SIZES = ("1", "10", "100")
 SEALED = re.compile(r"^SEALED ((?:[0-9a-f]{2}){128})$", re.M)
 PENDING, PAYIN, PAYOUT = "bridge-pending.json", "bridge-payout-input.json", "bridge-payout.json"
 PLAN = "bridge-settle-plan.json"  # bridge-plan's, in the settle session folder; never sent
@@ -764,10 +763,16 @@ class Cold:
             raise Stop("no usable %s here: run the bridge goals in the cold bridge folder, which holds it (README section 16)" % BRIDGE_CONFIG)
         self.say("Bridge (%s here): Cardano preprod <-> Midnight preview" % BRIDGE_CONFIG)
         self.say("  lock address (2-of-2): %s" % lock)
-        self.say("  token:                 %s..." % asset[:24])
+        self.say("  bridged:               %s" % ("ADA itself (lovelace)" if asset == "lovelace" else "%s (token %s...)" % (of.unit_name(asset), asset[:24])))
+        self.say("  sizes:                 %s %s" % (", ".join(of.size_labels(c["sizes"])), of.unit_name(asset)))
         self.say("  fee wallet:            the hot share's address, key hash %s..." % hot_share[:16])
         self.say("  Midnight contract:     %s..." % contract[:24])
         return c
+
+    def check_size(self, config, size):
+        labels = of.size_labels(config["sizes"])
+        if size not in labels:
+            raise Stop("the size is %s (%s): the bridge takes only its fixed sizes" % (", ".join(labels), of.unit_name(config["cardano"]["asset"])))
 
     def need_operator(self):
         if not any(is_set(n) for n in OPERATOR_SECRETS):
@@ -810,9 +815,8 @@ class Cold:
         this wallet's preview address (or `to`). The destination is sealed here (bridge-seal) and cardano-sign checks the
         lock carries exactly that seal, that size, and that lock address."""
         self.need_cardano()
-        if size not in BRIDGE_SIZES:
-            raise Stop("the size is 1, 10 or 100 (tUSDM): the bridge takes only its fixed sizes")
         config = self.bridge()
+        self.check_size(config, size)
         script, seal = self.script("cardano-sign"), self.script("bridge-seal")
         if to is None:
             self.need_secret()
@@ -831,8 +835,8 @@ class Cold:
         req = {"kind": "bridge-lock-request", "version": 1, "from": me, "size": size, "toShielded": to, "sealed": m.group(1)}
         self.link.send("lockreq", json.dumps(req).encode())
         unsigned = self.get_file(folder, "cunsigned", UNSIGNED, "the unsigned lock (the hot side runs bridge-lock)")
-        self.say("\nRunning cardano-sign here. It refuses anything but a lock of %s tUSDM to %s carrying the destination "
-                 "sealed here; check its summary; it asks for SIGN.\n" % (size, config["cardano"]["lockAddress"]))
+        self.say("\nRunning cardano-sign here. It refuses anything but a lock of %s %s to %s carrying the destination "
+                 "sealed here; check its summary; it asks for SIGN.\n" % (size, of.unit_name(config["cardano"]["asset"]), config["cardano"]["lockAddress"]))
         r = self.cardano_sign(folder, [script, unsigned, "--expect-lock", BRIDGE_CONFIG, "--expect-size", size,
                                        "--expect-sealed", m.group(1)])
         if r.get("result") == "submitted":
@@ -866,11 +870,9 @@ class Cold:
                                     folder, out, "MINT", self.operator_env())
 
     def burn(self, size, to):
-        """G6 burn: this wallet gives `size` of bridged tUSDM back, to be paid out on Cardano to `to` (bridge-burn, BURN)."""
+        """G6 burn: this wallet gives `size` of the bridged unit back, to be paid out on Cardano to `to` (bridge-burn, BURN)."""
         self.need_secret()
-        if size not in BRIDGE_SIZES:
-            raise Stop("the size is 1, 10 or 100 (tUSDM): the bridge takes only its fixed sizes")
-        self.bridge()
+        self.check_size(self.bridge(), size)
         script = self.script("bridge-burn")
         self.panel("burn")
         to = self.cardano_recipient(to)
@@ -959,7 +961,8 @@ class Cold:
         try:
             for n, (act, ident, amount) in enumerate(acts, 1):
                 what = "lock %s...#%s" % (ident[:16], ident.split("#")[1]) if act == "mint" else "burn %s..." % ident[:16]
-                self.say("\n== Act %d of %d: %s %s (%s tUSDM)" % (n, len(acts), "mint" if act == "mint" else "pay out", what, amount / 1e6))
+                self.say("\n== Act %d of %d: %s %s (%s %s)" % (n, len(acts), "mint" if act == "mint" else "pay out", what,
+                                                         of.size_labels([amount])[0], of.unit_name(config["cardano"]["asset"])))
                 r = self.settle_act(folder, n, act, ident, pending, mint if act == "mint" else payout)
                 if r is None:
                     continue
@@ -1273,7 +1276,7 @@ def main(argv=None):
     for name, usage in bridge_usage.items():
         p = sub.add_parser(name, usage="%%(prog)s [options] %s" % usage, help="the bridge (run in the cold bridge folder)")
         if name in ("lock", "burn"):
-            p.add_argument("size", help="1, 10 or 100 tUSDM: the bridge's fixed sizes")
+            p.add_argument("size", help="one of the bridge's fixed sizes, in whole units (1, 10 or 100 for tUSDM; see bridge-config.json)")
         if name == "lock":
             p.add_argument("--to", help="the Midnight preview shielded address to mint to (default: this wallet's own, from COLD_MNEMONIC)")
         if name == "burn":

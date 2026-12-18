@@ -14,12 +14,13 @@ import { BRIDGE_METADATA_LABEL, destinationPayload, lockMetadata, sealToOperator
 import { type CardanoParams, buildTransfer, describeUnsigned } from './cardano.js';
 import { demeter, tip, utxosAt } from './demeter.js';
 import { sha256hex } from './mqr.js';
+import { isAda, sizeLabels, unitName } from './bridgeunit.js';
 
 const flag = (name: string): string | undefined => {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : undefined;
 };
-const usage = 'Usage: node dist/bridge-lock.js --from <addr_test1...> --size 1|10|100 --to-shielded <mn_shield-addr_preview1...> [--config bridge-config.json] [--valid-min 120] [--out file]';
+const usage = 'Usage: node dist/bridge-lock.js --from <addr_test1...> --size <one of the bridge sizes, e.g. 1|10|100> --to-shielded <mn_shield-addr_preview1...> [--config bridge-config.json] [--valid-min 120] [--out file]';
 const from = flag('from');
 const size = flag('size');
 const toShielded = flag('to-shielded');
@@ -36,9 +37,10 @@ if (config.kind !== 'bridge-config' || config.version !== 1 || !config.midnight?
   console.error(`${configFile} is not a bridge-config file with a deployed contract (hot:bridge-config, then wnight-cli bridge-deploy).`);
   process.exit(2);
 }
-const sizeIndex = ['1', '10', '100'].indexOf(size);
+const labels = sizeLabels(config.sizes);
+const sizeIndex = labels.indexOf(size);
 if (sizeIndex < 0) {
-  console.error('--size must be 1, 10 or 100 (tUSDM): the bridge only takes its fixed sizes.');
+  console.error(`--size must be ${labels.join(', ')} (${unitName(config.cardano.asset)}): the bridge only takes its fixed sizes.`);
   process.exit(2);
 }
 const quantity = BigInt(config.sizes[sizeIndex]);
@@ -65,13 +67,14 @@ const u = buildTransfer(CSL, {
   utxos,
   from,
   to: config.cardano.lockAddress,
-  assets: [{ unit: config.cardano.asset, quantity }],
+  // An ADA bridge: the lock coin is exactly the size in ADA alone (the wallet's change takes the rest and the fee).
+  ...(isAda(config.cardano.asset) ? { lovelace: quantity } : { assets: [{ unit: config.cardano.asset, quantity }] }),
   metadata: { label: BRIDGE_METADATA_LABEL, value: lockMetadata(sealed) },
   ttlSlot: t.slot + validMin * 60,
 });
 const text = JSON.stringify(u, null, 2) + '\n';
 writeFileSync(out, text);
-console.log(`Bridge lock: ${size} tUSDM to the lock address ${config.cardano.lockAddress}`);
+console.log(`Bridge lock: ${size} ${unitName(config.cardano.asset)} to the lock address ${config.cardano.lockAddress}`);
 console.log(`Mint to:     ${toShielded}  (sealed to the operator${sealedHex ? ' by the cold machine' : ''}; shown again when the operator mints)`);
 for (const l of describeUnsigned(CSL, u)) console.log(l);
 console.log(`Wrote ${out} (${text.length} bytes, SHA-256 ${sha256hex(Buffer.from(text)).slice(0, 16)}...). Sign it with cold:cardano-sign, submit with hot:cardano-submit.`);

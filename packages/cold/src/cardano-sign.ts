@@ -6,7 +6,7 @@
 //   node dist/cardano-sign.js --address        prints this wallet's Cardano preprod address and signs nothing
 // --expect-to/--expect-ada (the optical `ada` goal, where the cold side asked for the payment): refused unless the
 // transaction makes exactly that one payment, in ADA, besides change.
-//   ... --expect-lock bridge-config.json --expect-size 1|10|100 --expect-sealed <hex>     (the optical `lock` goal)
+//   ... --expect-lock bridge-config.json --expect-size <a size: 1|10|100 for tUSDM> --expect-sealed <hex>     (the optical `lock` goal)
 // refused unless it makes exactly one payment besides change: that size of the bridged token to this machine's
 // config's lock address, with at most 5 ADA beside it, and carries only the lock metadata with the destination sealed
 // here by bridge-seal.
@@ -22,6 +22,7 @@ import { type CardanoUnsigned, type ExpectedPayment, checkTransfer, deriveCardan
 import { sha256hex } from './mqr.js';
 import { BRIDGE_METADATA_LABEL, lockMetadata } from './bridgeops.js';
 import { nameNote, takeName } from './recipientname.js';
+import { isAda, isBridgeAsset, sizeLabels } from './bridgeunit.js';
 
 const args = process.argv.slice(2);
 const valued = new Set(['--out', '--name', '--expect-to', '--expect-ada', '--expect-lock', '--expect-size', '--expect-sealed']);
@@ -61,23 +62,28 @@ if ('--expect-to' in opts || '--expect-ada' in opts) {
   expect = { to: opts['--expect-to'], lovelace: BigInt(whole!) * 1_000_000n + BigInt(frac.padEnd(6, '0')) };
 }
 if ('--expect-lock' in opts || '--expect-size' in opts || '--expect-sealed' in opts) {
-  const sizeIndex = ['1', '10', '100'].indexOf(opts['--expect-size'] ?? '');
   const sealed = opts['--expect-sealed'] ?? '';
-  if (expect || !opts['--expect-lock'] || sizeIndex < 0 || !/^(?:[0-9a-f]{2}){128}$/.test(sealed)) {
-    console.error('--expect-lock <config>, --expect-size 1|10|100 and --expect-sealed <128 bytes hex> go together, without --expect-to.');
+  if (expect || !opts['--expect-lock'] || !opts['--expect-size'] || !/^(?:[0-9a-f]{2}){128}$/.test(sealed)) {
+    console.error("--expect-lock <config>, --expect-size <one of the config's sizes> and --expect-sealed <128 bytes hex> go together, without --expect-to.");
     process.exit(2);
   }
   const config = JSON.parse(readFileSync(opts['--expect-lock'], 'utf8'));
-  if (config?.kind !== 'bridge-config' || typeof config.cardano?.lockAddress !== 'string' || typeof config.cardano?.asset !== 'string') {
+  if (config?.kind !== 'bridge-config' || typeof config.cardano?.lockAddress !== 'string' || typeof config.cardano?.asset !== 'string' || !isBridgeAsset(config.cardano.asset)) {
     console.error(`${opts['--expect-lock']} is not a bridge-config file.`);
     process.exit(2);
   }
-  expect = {
-    to: config.cardano.lockAddress,
-    asset: { unit: config.cardano.asset, quantity: BigInt(config.sizes[sizeIndex]) },
-    maxLovelace: 5_000_000n,
-    metadata: { label: BRIDGE_METADATA_LABEL, value: lockMetadata(Uint8Array.from(Buffer.from(sealed, 'hex'))) },
-  };
+  const sizeIndex = sizeLabels(config.sizes).indexOf(opts['--expect-size']!);
+  if (sizeIndex < 0) {
+    console.error(`--expect-size must be one of the bridge's sizes: ${sizeLabels(config.sizes).join(', ')}.`);
+    process.exit(2);
+  }
+  const quantity = BigInt(config.sizes[sizeIndex]);
+  const metadata = { label: BRIDGE_METADATA_LABEL, value: lockMetadata(Uint8Array.from(Buffer.from(sealed, 'hex'))) };
+  // An ADA bridge: the lock pays exactly the size in ADA alone. A token bridge: exactly the size of the token, and at
+  // most 5 ADA beside it (its minimum).
+  expect = isAda(config.cardano.asset)
+    ? { to: config.cardano.lockAddress, lovelace: quantity, metadata }
+    : { to: config.cardano.lockAddress, asset: { unit: config.cardano.asset, quantity }, maxLovelace: 5_000_000n, metadata };
 }
 
 const phrase = process.env.COLD_CARDANO_MNEMONIC?.trim().split(/\s+/).join(' ');

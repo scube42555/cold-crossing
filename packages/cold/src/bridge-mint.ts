@@ -33,6 +33,7 @@ import { NETWORK, NETWORK_ID } from './config.js';
 import { toHex } from './hex.js';
 import { elapsed, localStamp } from './timefmt.js';
 import { checkFinal, importCheckedContract, loadKeyFiles, proveCall, readContractFeed, sha256hex } from './wnightcold.js';
+import { unitsText } from './bridgeunit.js';
 
 const startedAt = Date.now();
 const flag = (name: string, fallback: string): string => {
@@ -122,7 +123,7 @@ console.log(`Network:   Midnight ${NETWORK}`);
 console.log(`Contract:  bridge ${index}, ${states.address} (pinned; feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.mints} mint(s) so far, ${onChain.totalMinted} units out)`);
 console.log(`Lock:      ${lock.txHash}#${lock.index} on Cardano preprod, block ${lock.blockHeight}, ${localStamp(new Date(lock.blockTime * 1000))}`);
 console.log(`           ${notMinted.length} lock(s) not minted yet in the scan; ${picked ? 'this is the one asked for (--lock)' : 'this is the first'}.`);
-console.log(`Mint:      ${amount} units (${Number(amount) / 1e6} tUSDM) as a shielded coin of token ${color.slice(0, 8)}…${color.slice(-8)}`);
+console.log(`Mint:      ${amount} units (${unitsText(amount, config.cardano.asset)}) as a shielded coin of token ${color.slice(0, 8)}…${color.slice(-8)}`);
 console.log(`To:        ${destAddress}`);
 console.log('           (the address sealed in the lock: check it is the one the lock was meant for)');
 console.log(`Expires:   ${localStamp(ttl)}  (TTL ${ttlMinutes} minutes)`);

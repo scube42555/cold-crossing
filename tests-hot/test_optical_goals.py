@@ -857,7 +857,7 @@ class BridgeBase(GoalBase):
     """The bridge's folders on both sides, over a clean relay, with stand-ins for the bridge's scripts (no tests here)."""
 
     CONFIG = {"kind": "bridge-config", "version": 1,
-              "cardano": {"network": "preprod", "asset": "ee" * 30, "lockAddress": CARDANO_OTHER, "hotShareKeyHashHex": "44" * 28,
+              "cardano": {"network": "preprod", "asset": "e6" * 28 + "0014df10745553444d", "lockAddress": CARDANO_OTHER, "hotShareKeyHashHex": "44" * 28,
                           "coldShareKeyHashHex": "33" * 28},
               "midnight": {"network": "preview", "contractAddress": "f6" * 32},
               "operator": {"commitmentHex": "11" * 32, "encryptionPublicKeyHex": "22" * 32}, "sizes": ["1000000", "10000000", "100000000"]}
@@ -1001,9 +1001,27 @@ class G6BridgeTest(BridgeBase):
             self.run_bridge(lambda: self.cold("SHARE\nMINT").mint(), bridge=False)
         self.assertTrue(any("--bridge" in s for s in self.hot_said), self.hot_said)
 
+    def ada_bridge(self):
+        """An ADA bridge's config (cardano.asset "lovelace", sizes 5, 50 and 500 ADA) on both sides."""
+        config = dict(self.CONFIG, cardano=dict(self.CONFIG["cardano"], asset="lovelace"), sizes=["5000000", "50000000", "500000000"])
+        for d in (self.cold_dir, self.hot_dir):
+            with open(os.path.join(d, "bridge-config.json"), "w") as f:
+                json.dump(config, f)
+
+    def test_an_ada_bridge_takes_its_own_sizes_in_ada(self):
+        self.ada_bridge()
+        self.assertIn("5, 50, 500 (ADA)", self.no_hot(lambda: self.cold().lock("1")))
+        self.assertIn("5, 50, 500 (ADA)", self.no_hot(lambda: self.cold().burn("10", CARDANO_TO)))
+        receipt = self.run_bridge(lambda: self.cold("SIGN").lock("50"))
+        self.assertEqual(receipt["result"], "submitted", receipt)
+        self.assertIn("  bridged:               ADA itself (lovelace)", self.cold_said)
+        self.assertIn("  sizes:                 5, 50, 500 ADA", self.cold_said)
+        self.assertTrue(any("a lock of 50 ADA to" in s for s in self.cold_said), self.cold_said)
+        self.assertTrue(any('"--size","50"' in s for s in self.hot_said), "the hot side's bridge-lock got the size by name")
+
     def test_bad_requests_stop_before_the_hot_side(self):
-        self.assertIn("1, 10 or 100", self.no_hot(lambda: self.cold().lock("5")))
-        self.assertIn("1, 10 or 100", self.no_hot(lambda: self.cold().burn("7", CARDANO_TO)))
+        self.assertIn("1, 10, 100 (tUSDM)", self.no_hot(lambda: self.cold().lock("5")))
+        self.assertIn("1, 10, 100 (tUSDM)", self.no_hot(lambda: self.cold().burn("7", CARDANO_TO)))
         os.remove("bridge-config.json")
         self.assertIn("bridge-config.json", self.no_hot(lambda: self.cold().mint()))
         del os.environ["BRIDGE_OPERATOR_MNEMONIC"]
@@ -1065,9 +1083,9 @@ class G7SettleTest(BridgeBase):
         self.assertIn("\nThis round: 2 mint(s) and 1 payout(s) in random order, then up to 2 mark(s). Each asks for its own word; "
                       "anything but that word ends the round there (what is done stays done).", self.cold_said)
         acts = [s for s in self.cold_said if s.startswith("\n== Act")]
-        self.assertEqual(acts, ["\n== Act 1 of 3: pay out burn %s... (1.0 tUSDM)" % self.B1[:16],
-                                "\n== Act 2 of 3: mint lock %s...#1 (10.0 tUSDM)" % self.L2[:16],
-                                "\n== Act 3 of 3: mint lock %s...#0 (10.0 tUSDM)" % self.L1[:16]])
+        self.assertEqual(acts, ["\n== Act 1 of 3: pay out burn %s... (1 tUSDM)" % self.B1[:16],
+                                "\n== Act 2 of 3: mint lock %s...#1 (10 tUSDM)" % self.L2[:16],
+                                "\n== Act 3 of 3: mint lock %s...#0 (10 tUSDM)" % self.L1[:16]])
         self.assertIn("\nRound: 2 minted, 1 paid out, 2 marked.", self.cold_said)
         hot = self.sessions(self.hot_dir)
         self.assertEqual(sorted(os.listdir(hot)), ["01-pay", "02-mint", "03-mint", "04-mark", "05-mark", "bridge-payout-input.json",

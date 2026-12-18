@@ -5,7 +5,8 @@ Status: **in progress** (2026-12-05). The round trip works: B4 done (1 tUSDM bur
 ## 1. What it is
 
 A two-way bridge for one Cardano native token, first **tUSDM** on **Cardano Preprod**, to and from **Midnight Preview**,
-run by a trusted operator: you. What is new compared with VIA's USDM bridge and the official NIGHT bridge:
+run by a trusted operator: you. Since 2026-12-18 a bridge can also move **ADA itself** (`cardano.asset` "lovelace";
+README section 16, "An ADA bridge"): the same contract, deployed with ADA's asset id and sizes in lovelace. What is new compared with VIA's USDM bridge and the official NIGHT bridge:
 
 - **Shielded on arrival.** The Midnight side mints **shielded** coins straight to the recipient. No unshielded stop and
   no wrap step.

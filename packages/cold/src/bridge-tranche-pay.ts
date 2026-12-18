@@ -28,6 +28,7 @@ import { toHex } from './hex.js';
 import { sha256hex } from './mqr.js';
 import { localStamp } from './timefmt.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
+import { unitsText } from './bridgeunit.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -149,7 +150,7 @@ for (const [i, burn] of chosen.entries()) {
 }
 
 const at = (slot: number) => localStamp(preprodTimeOf(slot));
-const tusdm = (u: bigint) => `${Number(u) / 1e6} tUSDM`;
+const tusdm = (u: bigint) => unitsText(u, config.cardano.asset);
 const longest = Math.min(2 * validMin, WINDOW_MAX_MIN);
 console.log(`\nTranche:   ${made.length} payout(s) held for later, each valid ${validMin === longest ? `${validMin} min` : `${validMin} to ${longest} min (its own length)`} from its opening; the hot side submits each when it opens.`);
 for (const [i, m] of made.entries()) {

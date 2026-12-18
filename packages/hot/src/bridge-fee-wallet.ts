@@ -11,6 +11,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgeIndexOf, deriveHotShare } from './bridgeops.js';
 import { amountText } from './cardano.js';
 import { demeter, utxosAt } from './demeter.js';
+import { isAda } from './bridgeunit.js';
 
 const i = process.argv.indexOf('--config');
 const configFile = i > 0 ? process.argv[i + 1]! : 'bridge-config.json';
@@ -37,4 +38,4 @@ const utxos = await utxosAt(d, hot.address);
 const total = new Map<string, bigint>();
 for (const u of utxos) for (const a of u.amount) total.set(a.unit, (total.get(a.unit) ?? 0n) + BigInt(a.quantity));
 console.log(`Holds:       ${utxos.length === 0 ? 'nothing yet' : `${amountText(total)} in ${utxos.length} coin(s)`}`);
-if ([...total.keys()].some((u) => u === config.cardano.asset)) console.warn('WARNING:     it holds the bridged token; payouts take tokens only from the lock address.');
+if (!isAda(config.cardano.asset) && [...total.keys()].some((u) => u === config.cardano.asset)) console.warn('WARNING:     it holds the bridged token; payouts take tokens only from the lock address.');

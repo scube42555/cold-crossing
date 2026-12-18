@@ -28,6 +28,7 @@ import {
 import { amountText, assetNameText } from './cardano.js';
 import { addressHistory, demeter, txMetadata, txUtxos, utxosAt } from './demeter.js';
 import { localStamp } from './timefmt.js';
+import { isAda } from './bridgeunit.js';
 
 const args = process.argv.slice(2);
 const gi = args.indexOf('--gap');
@@ -53,7 +54,7 @@ if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_HOT_MNEMONIC is
 
 const d = demeter();
 console.log(`Cardano preprod, through Demeter (${d.host}). Bridges ${ops![0]!.bridgeIndex} to ${ops!.at(-1)!.bridgeIndex} of these phrases, stopping after ${gap} unused in a row.`);
-const tokenName = (unit: string) => `${unit.slice(0, 8)}….${assetNameText(unit.slice(56))}`;
+const tokenName = (unit: string) => (isAda(unit) ? 'ADA itself' : `${unit.slice(0, 8)}….${assetNameText(unit.slice(56))}`);
 let unusedRun = 0;
 let lastChecked = -1;
 const found: number[] = [];

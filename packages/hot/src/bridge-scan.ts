@@ -10,6 +10,7 @@ import { type BridgePending, locksInTransaction } from './bridgeops.js';
 import { demeter, tip } from './demeter.js';
 import { sha256hex } from './mqr.js';
 import { localStamp } from './timefmt.js';
+import { unitsText } from './bridgeunit.js';
 
 const flag = (name: string): string | undefined => {
   const i = process.argv.indexOf(`--${name}`);
@@ -53,7 +54,10 @@ const pending: BridgePending = {
 let shallow = 0;
 for (const h of history) {
   const deep = t.height - h.block_height + 1;
-  const utxos = await d.get<{ outputs: { address: string; output_index: number; amount: { unit: string; quantity: string }[] }[] }>(`/txs/${h.tx_hash}/utxos`);
+  const utxos = await d.get<{ inputs: { address: string }[]; outputs: { address: string; output_index: number; amount: { unit: string; quantity: string }[] }[] }>(`/txs/${h.tx_hash}/utxos`);
+  // A transaction that spends from the lock address needs both shares: it is one of the operator's payouts, and an output
+  // of it back to the lock is a payout's leftover, never a lock (it would otherwise be listed as a rejected one).
+  if (utxos.inputs.some((i) => i.address === lockAddress)) continue;
   const metadata = await d.get<{ label: string; json_metadata: unknown }[]>(`/txs/${h.tx_hash}/metadata`, { notFound: [] });
   const found = locksInTransaction({ txHash: h.tx_hash, blockHeight: h.block_height, blockTime: h.block_time }, utxos.outputs, metadata, { lockAddress, asset: config.cardano.asset, sizes: config.sizes });
   if (deep < depth) {
@@ -67,7 +71,7 @@ for (const h of history) {
 }
 const text = JSON.stringify(pending, null, 2) + '\n';
 writeFileSync(out, text);
-const tusdm = (q: string) => `${Number(BigInt(q) / 1_000_000n)} tUSDM`;
+const tusdm = (q: string) => unitsText(BigInt(q), config.cardano.asset);
 console.log(`Lock address ${lockAddress}: ${history.length} transaction(s); tip block ${t.height}.`);
 for (const l of pending.locks) console.log(`  lock    ${l.txHash.slice(0, 16)}…#${l.index}  ${tusdm(l.quantity)}  block ${l.blockHeight}, ${localStamp(new Date(l.blockTime * 1000))}  (destination sealed)`);
 for (const r of pending.rejected) console.log(`  REJECTED ${r.txHash.slice(0, 16)}…#${r.index}: ${r.reason}`);

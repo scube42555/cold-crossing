@@ -587,6 +587,8 @@ parsing it.
   a window missed (submitter stopped or asleep), a refused payout signed again, Preprod refusing a payout submitted
   before its window (the submitter waits, so it was not tried), and the windows of their own length, to the second
   (changed after T67: unit tests only).
+- **An ADA bridge (section 16): unit and helper tests only; not yet run on a network.** Next: bridge 1 on Preprod and
+  Preview with `--asset lovelace`, then one lock, mint, burn, payout and mark over light. Mainnet comes after that.
 - **Several bridges, `bridge-register`, `bridge-discover` (section 16): recovery of bridge 0 passed on Preprod (2026-12-08,
   T64)**: registered, found again from the two phrases, and its config rebuilt identical apart from `bridgeIndex` and
   `deployedAt`. Not run: a second bridge (N ≥ 1, its own account and labels), and a bridge step from a rebuilt config.
@@ -1297,6 +1299,17 @@ one there was before numbers existed (its files have no `bridgeIndex`; its keys 
 `bridge-operator.json` and `bridge-config.json`; every script takes it from there, and the cold ones accept only the
 contract pinned for that number (`core/bridgepins.ts` pins one contract per number, all running the same compiled code).
 Give each bridge its own folder (`~/bridge-work/bridge-1`, ...).
+
+**An ADA bridge** (2026-12-18; unit and helper tests only, not yet run on a network). `hot:bridge-config --asset lovelace`
+makes a bridge that moves ADA itself; its sizes default to 5, 50 and 500 ADA (`--sizes a,b,c` in lovelace, each at
+least 2 ADA). The Midnight contract is the same code, deployed with ADA's asset id (SHA-256 of no bytes: ADA has no
+policy id and no name) and those sizes. On Cardano everything is lovelace, so the scripts tell it apart this way: a lock
+is exactly one size in ADA alone (no token beside it); a payout pays exactly the size from the lock coins (one of exactly
+that size if there is one, so nothing goes back to the lock), and the fee and its change stay with the fee wallet; the
+books count the lock address's lovelace. Sizes are named in whole units everywhere (`lock 50`, `burn 5`), from the
+config, and the scripts name the unit (ADA, or the token's name). A token bridge is unchanged, apart from one thing for
+both: `bridge-scan` now skips transactions that spend from the lock address (only both shares can sign one: they are
+the operator's payouts), so a payout's leftover back to the lock is no longer listed as a rejected lock.
 
 **If everything but the phrases is lost.** The numbers and files can be found again from public Cardano data:
 

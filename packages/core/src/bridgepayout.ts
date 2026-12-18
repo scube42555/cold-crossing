@@ -12,6 +12,7 @@
 // to the operator, so a payout on chain is recognised by the operator only, and a burn is never paid twice.
 import type * as CSLNode from '@emurgo/cardano-serialization-lib-nodejs';
 import { SEALED_LENGTH } from './bridgeops.js';
+import { bridgedIn, isAda, onlyBridged, unitsText } from './bridgeunit.js';
 import { type CSL, type CardanoParams, type CardanoUtxo, amountText, preprodTimeOf } from './cardano.js';
 
 export const PAYOUT_METADATA_LABEL = 8546;
@@ -81,7 +82,24 @@ const valueOf = (csl: CSL, amount: { unit: string; quantity: string }[]): CSLNod
   }
   return v;
 };
-const tokenOf = (u: CardanoUtxo, asset: string): bigint => BigInt(u.amount.find((a) => a.unit === asset)?.quantity ?? '0');
+const tokenOf = (u: CardanoUtxo, asset: string): bigint => bridgedIn(u.amount, asset);
+
+/** The bridged unit an output of a built transaction holds (the token's quantity, or its lovelace for an ADA bridge). */
+export const bridgedInOutput = (csl: CSL, o: CSLNode.TransactionOutput, asset: string): bigint => {
+  if (isAda(asset)) return BigInt(o.amount().coin().to_str());
+  const q = o.amount().multiasset()?.get_asset(csl.ScriptHash.from_hex(asset.slice(0, 56)), csl.AssetName.new(Buffer.from(asset.slice(56), 'hex')));
+  return q ? BigInt(q.to_str()) : 0n;
+};
+
+/** An output's value as a map for amountText: lovelace, and the token if the bridge has one. */
+export const outputTotals = (csl: CSL, o: CSLNode.TransactionOutput, asset: string): Map<string, bigint> => {
+  const m = new Map<string, bigint>([['lovelace', BigInt(o.amount().coin().to_str())]]);
+  if (!isAda(asset)) {
+    const q = bridgedInOutput(csl, o, asset);
+    if (q !== 0n) m.set(asset, q);
+  }
+  return m;
+};
 
 /** The payout for `amount` of the token to `destination`, as described in the header. Unsigned; the lock script is in the witness set. */
 export const buildPayout = (
@@ -124,19 +142,25 @@ export const buildPayout = (
   }
   const free = (u: CardanoUtxo) => !opts.reserved?.has(`${u.txHash}#${u.index}`);
 
-  // Lock coins: only those holding just the bridged token and ADA, largest first, enough for the amount.
+  // Lock coins: only those holding just the bridged unit (and ADA beside a token), largest first, enough for the amount.
+  // An ADA bridge takes a coin of exactly the amount if there is one: then nothing goes back to the lock, and no
+  // leftover can fall below a coin's minimum ADA. (A token bridge keeps the order it was verified with.)
+  const ada = isAda(input.asset);
   const lockCoins = input.lockUtxos
-    .filter((u) => free(u) && u.address === input.lockAddress && u.amount.every((a) => a.unit === 'lovelace' || a.unit === input.asset) && tokenOf(u, input.asset) > 0n)
+    .filter((u) => free(u) && u.address === input.lockAddress && onlyBridged(u.amount, input.asset) && tokenOf(u, input.asset) > 0n)
     .sort((a, b) => (tokenOf(b, input.asset) > tokenOf(a, input.asset) ? 1 : -1));
+  const exact = ada ? lockCoins.find((u) => tokenOf(u, input.asset) === opts.amount) : undefined;
   const chosen: CardanoUtxo[] = [];
   let have = 0n;
-  for (const u of lockCoins) {
+  for (const u of exact ? [exact] : lockCoins) {
     if (have >= opts.amount) break;
     chosen.push(u);
     have += tokenOf(u, input.asset);
   }
   if (have < opts.amount) {
-    throw new Error(`The lock address holds ${have} of the token${opts.reserved?.size ? ' not spent by the other payouts signed here' : ''}, less than the ${opts.amount} to pay.`);
+    const held = ada ? unitsText(have, input.asset) : `${have} of the token`;
+    const wanted = ada ? unitsText(opts.amount, input.asset) : `${opts.amount}`;
+    throw new Error(`The lock address holds ${held}${opts.reserved?.size ? ' not spent by the other payouts signed here' : ''}, less than the ${wanted} to pay.`);
   }
   const inputs = csl.TxInputsBuilder.new();
   for (const u of chosen) {
@@ -161,10 +185,20 @@ export const buildPayout = (
     v.set_coin(csl.min_ada_for_output(csl.TransactionOutput.new(address, v), dataCost));
     return csl.TransactionOutput.new(address, v);
   };
-  const toDest = tokenOut(dest, opts.amount);
+  // An ADA bridge: the destination gets exactly the amount, the leftover goes back to the lock in ADA alone, and the lock
+  // coins pay no fee and no minimum (the fee wallet does): what leaves the lock address is exactly what is paid.
+  const adaOut = (address: CSLNode.Address, q: bigint) => {
+    const o = csl.TransactionOutput.new(address, csl.Value.new(csl.BigNum.from_str(q.toString())));
+    if (q < BigInt(csl.min_ada_for_output(o, dataCost).to_str())) {
+      throw new Error(`${unitsText(q, input.asset)} is below a coin's minimum ADA: this payout cannot be built from these lock coins.`);
+    }
+    return o;
+  };
+  const out = ada ? adaOut : tokenOut;
+  const toDest = out(dest, opts.amount);
   builder.add_output(toDest);
   const leftover = have - opts.amount;
-  if (leftover > 0n) builder.add_output(tokenOut(lockAddr, leftover));
+  if (leftover > 0n) builder.add_output(out(lockAddr, leftover));
   const md = csl.GeneralTransactionMetadata.new();
   const list = csl.MetadataList.new();
   for (const s of payoutMetadata(opts.sealedBurnId).b) list.add(csl.TransactionMetadatum.new_text(s));
@@ -187,14 +221,11 @@ export const buildPayout = (
   const bodyHashHex = csl.FixedTransaction.from_hex(tx.to_hex()).transaction_hash().to_hex();
 
   const outs = body.outputs();
-  const lines = [`From lock: ${chosen.length} coin(s) at ${input.lockAddress}, ${have} of the token`];
+  const lines = [`From lock: ${chosen.length} coin(s) at ${input.lockAddress}, ${ada ? unitsText(have, input.asset) : `${have} of the token`}`];
   for (let i = 0; i < outs.len(); i++) {
     const o = outs.get(i);
     const a = o.address().to_bech32('addr_test');
-    const v = o.amount();
-    const m = new Map<string, bigint>([['lovelace', BigInt(v.coin().to_str())]]);
-    const q = v.multiasset()?.get_asset(csl.ScriptHash.from_hex(input.asset.slice(0, 56)), csl.AssetName.new(Buffer.from(input.asset.slice(56), 'hex')));
-    if (q && q.to_str() !== '0') m.set(input.asset, BigInt(q.to_str()));
+    const m = outputTotals(csl, o, input.asset);
     const role = a === opts.destination ? 'Pay to:  ' : a === input.lockAddress ? 'Back to lock:' : a === input.feeAddress ? 'Fee change:' : 'OTHER:   ';
     lines.push(`${role} ${a}  ${amountText(m)}`);
   }
@@ -298,7 +329,7 @@ export const buildFeeSplit = (
 export const heldFromReport = (
   csl: CSL,
   report: { txHex: string; coldWitnessHex: string }[],
-  opts: { coldKeyHashHex: string; lockAddress: string; asset: string; openBurnId: (sealed: Uint8Array) => Uint8Array },
+  opts: { coldKeyHashHex: string; lockAddress: string; asset: string; openBurnId: (sealed: Uint8Array) => Uint8Array; feeAddress?: string },
 ): { held: { burn: string; txHash: string; amount: string; fromSlot: number; ttlSlot: number; spent: string[] }[]; refused: string[] } => {
   const held: { burn: string; txHash: string; amount: string; fromSlot: number; ttlSlot: number; spent: string[] }[] = [];
   const refused: string[] = [];
@@ -318,13 +349,15 @@ export const heldFromReport = (
       const md = tx.auxiliary_data()?.metadata()?.get(csl.BigNum.from_str(String(PAYOUT_METADATA_LABEL)));
       if (!md) throw new Error('no sealed burn id');
       const burn = Buffer.from(opts.openBurnId(sealedFromPayoutMetadata(JSON.parse(csl.decode_metadatum_to_json_str(md, csl.MetadataJsonSchema.NoConversions))))).toString('hex');
+      if (isAda(opts.asset) && !opts.feeAddress) throw new Error('an ADA bridge needs the fee wallet to tell the payout from the change');
       let amount = 0n;
       const outs = body.outputs();
       for (let j = 0; j < outs.len(); j++) {
         const o = outs.get(j);
-        if (o.address().to_bech32('addr_test') === opts.lockAddress) continue;
-        const q = o.amount().multiasset()?.get_asset(csl.ScriptHash.from_hex(opts.asset.slice(0, 56)), csl.AssetName.new(Buffer.from(opts.asset.slice(56), 'hex')));
-        if (q) amount += BigInt(q.to_str());
+        const to = o.address().to_bech32('addr_test');
+        // Back to the lock is not paid out; with ADA the fee wallet's change is lovelace too, and is not paid out either.
+        if (to === opts.lockAddress || (isAda(opts.asset) && to === opts.feeAddress)) continue;
+        amount += bridgedInOutput(csl, o, opts.asset);
       }
       const spent: string[] = [];
       const ins = body.inputs();

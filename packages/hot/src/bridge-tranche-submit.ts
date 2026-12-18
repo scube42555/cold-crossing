@@ -13,7 +13,7 @@ import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgeIndexOf, deriveHotShare } from './bridgeops.js';
-import { assemblePayout, payoutWindow, signPayout } from './bridgepayout.js';
+import { assemblePayout, payoutWindow, signPayout, outputTotals } from './bridgepayout.js';
 import { parseTranche } from './bridgetranche.js';
 import { amountText, preprodSlotOf, preprodTimeOf } from './cardano.js';
 import { demeter } from './demeter.js';
@@ -58,9 +58,7 @@ const items = tranche!.payouts.map((p, i) => {
   for (let j = 0; j < outs.len(); j++) {
     const o = outs.get(j);
     const a = o.address().to_bech32('addr_test');
-    const m = new Map<string, bigint>([['lovelace', BigInt(o.amount().coin().to_str())]]);
-    const q = o.amount().multiasset()?.get_asset(CSL.ScriptHash.from_hex(asset.slice(0, 56)), CSL.AssetName.new(Buffer.from(asset.slice(56), 'hex')));
-    if (q && q.to_str() !== '0') m.set(asset, BigInt(q.to_str()));
+    const m = outputTotals(CSL, o, asset);
     const role = a === config.cardano.lockAddress ? 'back to lock' : a === hot.address ? 'fee change  ' : 'pay to      ';
     lines.push(`     ${role} ${a}  ${amountText(m)}`);
   }
