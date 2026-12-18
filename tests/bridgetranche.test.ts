@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomInt } from 'node:crypto';
-import { addHeld, emptyHeld, mergeHeld, parseHeld, parseTranche, pickOpenings, stillHeld, TRANCHE_MAX, type HeldPayout } from 'cold-crossing/bridgetranche.js';
+import { addHeld, emptyHeld, mergeHeld, parseHeld, parseTranche, pickWindows, stillHeld, TRANCHE_MAX, type HeldPayout } from 'cold-crossing/bridgetranche.js';
 import { makePlan } from 'cold-crossing/bridgesettle.js';
 
 const hex = (n: number) => randomBytes(n).toString('hex');
@@ -42,16 +42,33 @@ test('the record refuses a burn held twice, drops what is closed, and is checked
 test('opening times: sorted, inside the range, at least the gap apart, and refused when they do not fit', () => {
   for (let k = 0; k < 200; k++) {
     const n = 1 + randomInt(10);
-    const t = pickOpenings(n, 30, 2880, 20, (m) => randomInt(m));
+    const w = pickWindows(n, 30, 2880, 20, 360, (m) => randomInt(m));
+    const t = w.map((x) => x.openSec);
     assert.equal(t.length, n);
-    assert.ok(t[0]! >= 30 && t[n - 1]! <= 2880, `${t}`);
-    for (let i = 1; i < n; i++) assert.ok(t[i]! - t[i - 1]! >= 20, `${t}`);
+    assert.ok(t[0]! >= 30 * 60 && t[n - 1]! <= 2880 * 60, `${t}`);
+    for (let i = 1; i < n; i++) assert.ok(t[i]! - t[i - 1]! >= 20 * 60, `${t}`);
+    for (const x of w) assert.ok(x.lengthSec >= 360 * 60 && x.lengthSec <= 720 * 60, `${x.lengthSec}`);
   }
-  // The extremes of the source give the extremes of the range.
-  assert.deepEqual(pickOpenings(3, 30, 100, 20, () => 0), [30, 50, 70]);
-  assert.deepEqual(pickOpenings(3, 30, 100, 20, (m) => m - 1), [60, 80, 100]);
-  assert.throws(() => pickOpenings(4, 30, 80, 20, () => 0), /do not fit/);
-  assert.throws(() => pickOpenings(TRANCHE_MAX + 1, 0, 43200, 20, () => 0), /1 to 20/);
+  // The extremes of the source give the extremes of the range, to the second.
+  assert.deepEqual(pickWindows(3, 30, 100, 20, 60, () => 0), [1800, 3000, 4200].map((openSec) => ({ openSec, lengthSec: 3600 })));
+  assert.deepEqual(pickWindows(3, 30, 100, 20, 60, (m) => m - 1), [3600, 4800, 6000].map((openSec) => ({ openSec, lengthSec: 7200 })));
+  assert.deepEqual(pickWindows(1, 10, 40, 15, 1000, (m) => m - 1), [{ openSec: 2400, lengthSec: 1440 * 60 }], 'at most 24 h');
+  assert.throws(() => pickWindows(4, 30, 80, 20, 60, () => 0), /do not fit/);
+  assert.throws(() => pickWindows(2, 10, 10, 15, 60, () => 0), /between 10 and 10 min/);
+  assert.throws(() => pickWindows(TRANCHE_MAX + 1, 0, 43200, 20, 60, () => 0), /1 to 20/);
+});
+
+test('the windows on chain do not group a tranche: no shared length, openings not whole minutes apart', () => {
+  let sameLength = 0;
+  let wholeMinutes = 0;
+  for (let k = 0; k < 200; k++) {
+    const [a, b] = pickWindows(2, 10, 40, 15, 60, (m) => randomInt(m));
+    if (a!.lengthSec === b!.lengthSec) sameLength++;
+    if ((b!.openSec - a!.openSec) % 60 === 0) wholeMinutes++;
+  }
+  // By chance: about 200/3601 same lengths and 200/60 whole-minute gaps; before the fix both were 200.
+  assert.ok(sameLength < 10, `${sameLength} of 200 with one length`);
+  assert.ok(wholeMinutes < 20, `${wholeMinutes} of 200 whole minutes apart`);
 });
 
 test('the tranche file: bridge-payouts only, each burn once, at most twenty', () => {

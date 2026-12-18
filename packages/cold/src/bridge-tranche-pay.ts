@@ -4,8 +4,10 @@
 //        [--config bridge-config.json] [--input bridge-payout-input.json] [--feed cold-contract.feed.json]
 //        [--bridge <folder with the bridge contract's files>] [--held bridge-held.json] [--out bridge-tranche.json]
 // Takes up to --count burns waiting to be paid (all, up to 20, if not given; chosen at random when fewer), gives each
-// a window opening at a random time between --first and --last minutes from the payout input's reading, at least --gap
-// minutes apart, valid --valid-min minutes from its opening, and each its own lock coin and fee coin. One summary of
+// a window opening at a random second between --first and --last minutes from the payout input's reading, at least --gap
+// minutes apart, valid for a random length between --valid-min minutes and twice that (at most 24 h), each its own (the
+// windows are public on Cardano: one length for all, or whole minutes apart, would group the tranche), and each its own
+// lock coin and fee coin. One summary of
 // every payout, one typed PAY, then every payout is signed with the cold share. The held payouts are recorded in
 // bridge-held.json before the file is written: until each window closes, its burn is not paid again. The hot side
 // submits each one alone when its window opens (hot:bridge-tranche-submit).
@@ -20,7 +22,7 @@ import { bridgePinsFor } from './bridgecontracts.js';
 import { heldNow, readHeld, writeHeld } from './bridgeheld.js';
 import { bridgeIndexOf, deriveOperatorKeys, openAsOperator, operatorCommitmentOf, sealToOperator } from './bridgeops.js';
 import { type PayoutInput, buildPayout, signPayout } from './bridgepayout.js';
-import { type HeldPayout, type TrancheFile, HELD_FILE, TRANCHE_MAX, addHeld, pickOpenings } from './bridgetranche.js';
+import { type HeldPayout, type TrancheFile, HELD_FILE, TRANCHE_MAX, addHeld, pickWindows, WINDOW_MAX_MIN } from './bridgetranche.js';
 import { preprodSlotOf, preprodTimeOf } from './cardano.js';
 import { toHex } from './hex.js';
 import { sha256hex } from './mqr.js';
@@ -44,7 +46,7 @@ const countAsked = flag('count', '') ? whole('count', '', 1, TRANCHE_MAX) : unde
 const first = whole('first', '30', 0, 43200);
 const last = whole('last', '2880', 1, 43200);
 const gap = whole('gap', '20', 1, 1440);
-const validMin = whole('valid-min', '360', 10, 1440);
+const validMin = whole('valid-min', '360', 10, WINDOW_MAX_MIN);
 const heldFile = flag('held', HELD_FILE);
 const out = flag('out', 'bridge-tranche.json');
 
@@ -108,9 +110,9 @@ for (let i = toPay.length - 1; i > 0; i--) {
   [toPay[i], toPay[j]] = [toPay[j]!, toPay[i]!];
 }
 const chosen = toPay.slice(0, Math.min(countAsked ?? TRANCHE_MAX, toPay.length));
-let openings: number[] = [];
+let windows: ReturnType<typeof pickWindows> = [];
 try {
-  openings = pickOpenings(chosen.length, first, last, gap, (n) => randomInt(n));
+  windows = pickWindows(chosen.length, first, last, gap, validMin, (n) => randomInt(n));
 } catch (e) {
   stop(`${e instanceof Error ? e.message : String(e)} (--first, --last, --gap). Nothing was signed.`, 2);
 }
@@ -126,8 +128,8 @@ for (const [i, burn] of chosen.entries()) {
   } catch (e) {
     stop(`Burn ${burn.id.slice(0, 16)}…: its destination does not open (${e instanceof Error ? e.message : String(e)}). Nothing was signed.`);
   }
-  const fromSlot = input.tipSlot + openings[i]! * 60;
-  const ttlSlot = fromSlot + validMin * 60;
+  const fromSlot = input.tipSlot + windows[i]!.openSec;
+  const ttlSlot = fromSlot + windows[i]!.lengthSec;
   let built: ReturnType<typeof buildPayout>;
   try {
     built = buildPayout(CSL, input, {
@@ -148,12 +150,13 @@ for (const [i, burn] of chosen.entries()) {
 
 const at = (slot: number) => localStamp(preprodTimeOf(slot));
 const tusdm = (u: bigint) => `${Number(u) / 1e6} tUSDM`;
-console.log(`\nTranche:   ${made.length} payout(s) held for later, each valid ${validMin} min from its opening; the hot side submits each when it opens.`);
+const longest = Math.min(2 * validMin, WINDOW_MAX_MIN);
+console.log(`\nTranche:   ${made.length} payout(s) held for later, each valid ${validMin === longest ? `${validMin} min` : `${validMin} to ${longest} min (its own length)`} from its opening; the hot side submits each when it opens.`);
 for (const [i, m] of made.entries()) {
   console.log(`\n  ${i + 1}. burn ${m.burn.id.slice(0, 16)}…  ${tusdm(m.burn.amount)}`);
   console.log(`     to      ${m.destination}  (sealed in the burn)`);
   console.log(`     opens   ${at(m.fromSlot)}`);
-  console.log(`     closes  ${at(m.ttlSlot)}`);
+  console.log(`     closes  ${at(m.ttlSlot)}  (${((m.ttlSlot - m.fromSlot) / 60).toFixed(0)} min)`);
   console.log(`     ${m.built.lines.find((l) => l.startsWith('Fee:'))}`);
 }
 console.log(`\n  Total:   ${tusdm(made.reduce((s, m) => s + m.burn.amount, 0n))} in ${made.length} payout(s), from ${at(made[0]!.fromSlot)} to ${at(made[made.length - 1]!.fromSlot)}`);

@@ -78,20 +78,37 @@ export const mergeHeld = (rec: HeldRecord, reported: HeldPayout[]): { record: He
   return { record: { kind: 'bridge-held', version: 1, held: [...rec.held, ...added] }, added };
 };
 
+/** The longest window a held payout gets (minutes): a missed one holds its burn no longer than this past its opening. */
+export const WINDOW_MAX_MIN = 1440;
+
 /**
- * `count` opening times, in minutes from now, spread at random between `firstMin` and `lastMin`, sorted, at least
- * `gapMin` apart (so two payouts never land in one block, which would link them). `randInt(n)` gives 0 to n-1 and must
- * be a cryptographic source (node:crypto randomInt): the times must not be guessable from the burns.
+ * `count` windows, in seconds from now (one Cardano preprod slot is one second): openings spread at random between
+ * `firstMin` and `lastMin` minutes, sorted, at least `gapMin` apart (so two payouts never land in one block, which would
+ * link them), and each its own length between `validMin` and twice that (at most WINDOW_MAX_MIN).
+ * Every window is public on Cardano (invalid_before, invalid_hereafter). To the second, and each of its own length, so
+ * a tranche's payouts cannot be grouped by windows of one length, or by openings a whole number of minutes apart from
+ * the tip they were signed at. `randInt(n)` gives 0 to n-1 and must be a cryptographic source (node:crypto randomInt):
+ * the times must not be guessable from the burns.
  */
-export const pickOpenings = (count: number, firstMin: number, lastMin: number, gapMin: number, randInt: (n: number) => number): number[] => {
+export const pickWindows = (
+  count: number,
+  firstMin: number,
+  lastMin: number,
+  gapMin: number,
+  validMin: number,
+  randInt: (n: number) => number,
+): { openSec: number; lengthSec: number }[] => {
   if (!(Number.isInteger(count) && count >= 1 && count <= TRANCHE_MAX)) throw new Error(`a tranche is 1 to ${TRANCHE_MAX} payouts`);
-  const room = lastMin - firstMin - (count - 1) * gapMin;
-  if (!(Number.isInteger(firstMin) && Number.isInteger(lastMin) && firstMin >= 0 && room >= 0)) {
+  const room = (lastMin - firstMin - (count - 1) * gapMin) * 60;
+  if (!(Number.isInteger(firstMin) && Number.isInteger(lastMin) && Number.isInteger(gapMin) && firstMin >= 0 && gapMin >= 1 && room >= 0)) {
     throw new Error(`${count} payouts at least ${gapMin} min apart do not fit between ${firstMin} and ${lastMin} min: give them more time`);
   }
+  if (!(Number.isInteger(validMin) && validMin >= 1 && validMin <= WINDOW_MAX_MIN)) throw new Error(`a window is 1 to ${WINDOW_MAX_MIN} min`);
+  const shortest = validMin * 60;
+  const longest = Math.min(2 * validMin, WINDOW_MAX_MIN) * 60;
   // Points in the room left once the gaps are taken out, sorted; adding the gaps back keeps them apart and uniform.
   const points = Array.from({ length: count }, () => randInt(room + 1)).sort((a, b) => a - b);
-  return points.map((p, i) => firstMin + p + i * gapMin);
+  return points.map((p, i) => ({ openSec: firstMin * 60 + p + i * gapMin * 60, lengthSec: shortest + randInt(longest - shortest + 1) }));
 };
 
 /** The tranche file, checked on arrival (hot) before anything in it is used. */

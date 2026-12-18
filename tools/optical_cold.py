@@ -1285,7 +1285,7 @@ def main(argv=None):
             p.add_argument("--first", type=int, help="the earliest opening, in minutes from now (default 30)")
             p.add_argument("--last", type=int, help="the latest opening, in minutes from now (default 2880, two days; at most 30 days)")
             p.add_argument("--gap", type=int, help="minutes at least between two openings (default 20)")
-            p.add_argument("--valid-min", type=int, help="minutes each payout stays valid after it opens (default 360)")
+            p.add_argument("--valid-min", type=int, help="the shortest a payout stays valid after it opens, in minutes (default 360); each gets its own length up to twice that, at most 24 h")
         p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
         p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
         p.add_argument("--public", default="cold-public.json")
