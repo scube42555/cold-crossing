@@ -27,6 +27,8 @@ import { type CardanoParams, assembleTransfer, assetNameText, buildTransfer, des
 import { addressHistory, demeter, tip, txMetadata, txUtxos, utxosAt } from './demeter.js';
 import { localStamp } from './timefmt.js';
 import { isAda } from './bridgeunit.js';
+import { netsOfConfig } from './bridgenetcli.js';
+import { CARDANO_NETWORKS } from './cardano.js';
 
 const args = process.argv.slice(2);
 const ci = args.indexOf('--config');
@@ -37,6 +39,7 @@ const stop = (why: string, code = 1): never => {
   process.exit(code);
 };
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
+const nets = netsOfConfig(config, configFile);
 if (config?.kind !== 'bridge-config' || !/^[0-9a-f]{64}$/.test(config.midnight?.contractAddress ?? '') || !/^[0-9a-f]{64}$/.test(config.midnight?.tokenColorHex ?? '')) {
   stop(`${configFile} is not a bridge-config file with a deployed contract and its token color (run wnight-cli bridge-deploy first).`, 2);
 }
@@ -46,15 +49,15 @@ try {
 } catch (e) {
   stop(`${configFile}: ${e instanceof Error ? e.message : String(e)}`, 2);
 }
-if (pinnedBridgeIndex('preview', config.midnight.contractAddress) !== index) {
+if (pinnedBridgeIndex(nets.midnight, config.midnight.contractAddress) !== index) {
   stop(`${configFile}'s contract is not pinned as bridge ${index}. Run npm run pin:bridge with this config and rebuild first: a registration is permanent.`, 2);
 }
 const phrase = process.env.BRIDGE_HOT_MNEMONIC?.trim().split(/\s+/).join(' ');
 delete process.env.BRIDGE_HOT_MNEMONIC;
 if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_HOT_MNEMONIC is not set or not a valid phrase. Set it with: read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC', 2);
-const hot = deriveHotShare(CSL, phrase!, index);
+const hot = deriveHotShare(CSL, phrase!, index, nets.cardano);
 if (hot.paymentKeyHashHex !== config.cardano.hotShareKeyHashHex) stop(`This phrase's bridge ${index} hot share is not the one in ${configFile}.`);
-const lock = lockScript(CSL, hot.paymentKeyHashHex, config.cardano.coldShareKeyHashHex);
+const lock = lockScript(CSL, hot.paymentKeyHashHex, config.cardano.coldShareKeyHashHex, nets.cardano);
 if (lock.address !== config.cardano.lockAddress || lock.scriptHex !== config.cardano.lockScriptHex) stop(`${configFile}'s lock address is not the one its two shares make.`);
 
 const registration: BridgeRegistration = {
@@ -62,13 +65,13 @@ const registration: BridgeRegistration = {
   lockScriptHashHex: lock.scriptHashHex,
   asset: config.cardano.asset,
   sizes: config.sizes,
-  midnightNetwork: 'preview',
+  midnightNetwork: nets.midnight,
   contractAddress: config.midnight.contractAddress,
   tokenColorHex: config.midnight.tokenColorHex,
 };
 const metadata = registrationMetadata(registration);
 
-const d = demeter();
+const d = demeter(nets.cardano);
 // Registered already? Look through the fee wallet's own transactions.
 for (const h of await addressHistory(d, hot.address)) {
   const m = (await txMetadata(d, h.tx_hash)).find((x) => x.label === String(REGISTRATION_METADATA_LABEL));
@@ -97,12 +100,12 @@ const u = buildTransfer(CSL, {
   metadata: { label: REGISTRATION_METADATA_LABEL, value: metadata },
   ttlSlot: t.slot + 30 * 60,
 });
-console.log(`Cardano preprod, through Demeter (${d.host}). Registration of bridge ${index}, from its fee wallet back to itself:`);
+console.log(`${CARDANO_NETWORKS[nets.cardano].label}, through Demeter (${d.host}). Registration of bridge ${index}, from its fee wallet back to itself:`);
 for (const l of describeUnsigned(CSL, u)) console.log(`  ${l}`);
 console.log(`  Records:  bridge ${index}, lock ${config.cardano.lockAddress}`);
 console.log(isAda(registration.asset) ? '            ADA itself (lovelace)' : `            token ${assetNameText(registration.asset.slice(56))}: policy ${registration.asset.slice(0, 56)}, name ${registration.asset.slice(56)}`);
 console.log(`            sizes ${registration.sizes.join(' / ')} units`);
-console.log(`            Midnight preview contract ${registration.contractAddress}, token color ${registration.tokenColorHex}`);
+console.log(`            Midnight ${nets.midnight} contract ${registration.contractAddress}, token color ${registration.tokenColorHex}`);
 const { signedHex, txHashHex } = assembleTransfer(CSL, u, [signTransfer(CSL, u, hot)]);
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 const answer = await rl.question('This is public and permanent. Submit it? Type SUBMIT: ');

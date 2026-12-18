@@ -3,9 +3,9 @@
 // while that payout could still land, and the coins it spends are left alone.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type CSL from '@emurgo/cardano-serialization-lib-nodejs';
-import { type PayoutInput, heldFromReport } from './bridgepayout.js';
+import { type PayoutInput, heldFromReport, networkOfAddress } from './bridgepayout.js';
 import { type HeldPayout, type HeldRecord, HELD_FILE, emptyHeld, mergeHeld, parseHeld, stillHeld } from './bridgetranche.js';
-import { preprodSlotOf } from './cardano.js';
+import { slotOf } from './cardano.js';
 
 /** The record, or an empty one if there is none yet. A damaged one throws: paying without it could pay a burn twice. */
 export const readHeld = (path = HELD_FILE): HeldRecord => {
@@ -40,7 +40,7 @@ export const heldNow = (
   for (const r of report.refused) say(`  ${r}; ignored`);
   const { record, added } = mergeHeld(rec, report.held);
   const paid = new Set(input.payouts.map((p) => p.txHash));
-  const now = stillHeld(record, input.tipSlot, preprodSlotOf(new Date()), paid);
+  const now = stillHeld(record, input.tipSlot, slotOf(networkOfAddress(csl, input.lockAddress), new Date()), paid);
   const live = added.filter((a) => now.some((h) => h.txHash === a.txHash));
   if (live.length) {
     writeHeld(record, path);

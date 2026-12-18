@@ -146,6 +146,25 @@ class Runner:
             self.proc.terminate()
 
 
+BRIDGE_PAIRS = {"preprod": ("preview", "preprod"), "mainnet": ("mainnet",)}  # as core/bridgenet.ts
+
+
+def bridge_networks(path):
+    """The (Cardano, Midnight) networks a bridge-config.json names: a pair these scripts bridge, mainnet only with
+    ALLOW_MAINNET=1. The scripts check the same again."""
+    try:
+        with open(path) as f:
+            c = json.load(f)
+        cnet, mnet = c["cardano"]["network"], c["midnight"]["network"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Step("%s names no networks (cardano.network, midnight.network)" % path)
+    if mnet not in BRIDGE_PAIRS.get(cnet, ()):
+        raise Step("%s names Cardano %s and Midnight %s: not a pair these scripts bridge" % (path, str(cnet)[:12], str(mnet)[:12]))
+    if "mainnet" in (cnet, mnet) and os.environ.get("ALLOW_MAINNET") != "1":
+        raise Step("this bridge is on MAINNET, which moves real funds: set ALLOW_MAINNET=1 to go on")
+    return cnet, mnet
+
+
 class Hot:
     def __init__(self, link, directory, node="node", dist=None, confirm_submit=False, ask=input, echo=print, recipient=None,
                  bridge=False):
@@ -158,7 +177,10 @@ class Hot:
         self.env = dict(os.environ)
         for name in ("COLD_PUBLIC_FILE", "SNAPSHOT_FILE", "COLD_TX_LIST", "npm_config_dry_run") + HOT_SHARE_SECRETS:
             self.env.pop(name, None)
-        self.bridge = bridge  # --bridge: the bridge goals, in the bridge folder (its bridge-config.json), on preview
+        self.bridge = bridge  # --bridge: the bridge goals, in the bridge folder (its bridge-config.json), on its networks
+        self.cardano_net, self.midnight_net = "preprod", "preview"  # a bridge's, from its config (bridge_networks)
+        if bridge:
+            self.cardano_net, self.midnight_net = bridge_networks(os.path.join(self.dir, BRIDGE_CONFIG))
         self.recipient = recipient  # --recipient: proposed to a cold side that asks, when its kind fits
         self.sync = None  # the background sponsor-sync, kept across sessions: one at a time
         self.sync_started = None
@@ -444,7 +466,7 @@ class Hot:
         m = CARDANO_SUBMITTED.search(r.output())
         if m:
             on_chain = "On chain:" in r.output()
-            return {"result": "submitted", "tx": m.group(1), "chain": "cardano-preprod",
+            return {"result": "submitted", "tx": m.group(1), "chain": "cardano-%s" % self.cardano_net,
                     **({} if on_chain else {"note": last_line(r.output())})}
         if answered and self.confirm_submit and "Cancelled" in r.output():
             return {"result": "cancelled", "reason": "not confirmed on the hot machine"}
@@ -470,10 +492,10 @@ class Hot:
         req = json.loads(data)
         try:
             frm, to = ad.classify(req["from"]), ad.classify(req["toShielded"])
-            if frm.chain != "cardano" or frm.network == "mainnet":
-                raise ad.AddressError("from: not a Cardano test-network address")
-            if to.place != "midnight-preview" or to.kind != "shielded":
-                raise ad.AddressError("mint to: not a Midnight preview shielded address")
+            if frm.chain != "cardano" or (frm.network == "mainnet") != (self.cardano_net == "mainnet"):
+                raise ad.AddressError("from: not a Cardano %s address" % self.cardano_net)
+            if to.place != "midnight-%s" % self.midnight_net or to.kind != "shielded":
+                raise ad.AddressError("mint to: not a Midnight %s shielded address" % self.midnight_net)
         except ad.AddressError as e:
             self.link.event("refused", str(e))
             raise Step("the cold side's lock: %s" % e)
@@ -759,16 +781,21 @@ def main(argv=None):
     ap.add_argument("--node", default="node", help="path to Node 22")
     ap.add_argument("--dist", default=None, help="folder with the built scripts (default: dist/ of this repository)")
     ap.add_argument("--recipient", help="an address to propose when the cold side asks (--to-from-hot); asked here otherwise")
-    ap.add_argument("--bridge", action="store_true", help="also answer the bridge goals: run in the hot bridge folder (--dir), on preview")
+    ap.add_argument("--bridge", action="store_true", help="also answer the bridge goals: run in the hot bridge folder (--dir), on the networks its config names")
     a = ap.parse_args(argv)
     if a.baud not in ol.BAUDS:
         raise SystemExit("--baud must be one of %s." % ", ".join(map(str, sorted(ol.BAUDS))))
     if not os.path.isdir(a.dir):
         raise SystemExit("No folder %s." % a.dir)
-    if a.bridge and os.environ.get("MIDNIGHT_NETWORK") != "preview":
-        raise SystemExit("--bridge: the bridge is on Midnight preview; set MIDNIGHT_NETWORK=preview.")
     if a.bridge and not os.path.isfile(os.path.join(a.dir, BRIDGE_CONFIG)):
         raise SystemExit("--bridge: %s is not in %s. Run it in the bridge's own folder (README section 16)." % (BRIDGE_CONFIG, a.dir))
+    if a.bridge:
+        try:
+            cnet, mnet = bridge_networks(os.path.join(a.dir, BRIDGE_CONFIG))
+        except Step as e:
+            raise SystemExit("--bridge: %s" % e)
+        if os.environ.get("MIDNIGHT_NETWORK") != mnet:
+            raise SystemExit("--bridge: this bridge is on Cardano %s <-> Midnight %s; set MIDNIGHT_NETWORK=%s." % (cnet, mnet, mnet))
     a.port = ol.choose_port(a.port)
     fd = ol.open_port(a.port, a.baud, True)
     link = ol.Link(fd, a.baud, "hot", goals=GOALS, log=lambda t: print("  link: " + t))

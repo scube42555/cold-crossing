@@ -24,11 +24,12 @@ import { type PayoutInput, type PayoutSigned, buildPayout, signPayout } from './
 import { heldNow, readHeld, writeHeld } from './bridgeheld.js';
 import { BURN_ID } from './bridgesettle.js';
 import { HELD_FILE, addHeld } from './bridgetranche.js';
-import { preprodSlotOf } from './cardano.js';
+import { slotOf } from './cardano.js';
 import { toHex } from './hex.js';
 import { sha256hex } from './mqr.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
 import { unitsText } from './bridgeunit.js';
+import { type BridgeNetworks, bridgeNetworksOf } from './bridgenet.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -48,13 +49,15 @@ if (picked && !BURN_ID.test(picked)) stop('--burn is a burn id: 64 lowercase hex
 if (config?.kind !== 'bridge-config') stop('The config is not a bridge-config file.');
 let index = 0;
 let pins: ReturnType<typeof bridgePinsFor>;
+let nets: BridgeNetworks;
 try {
   index = bridgeIndexOf(config);
-  pins = bridgePinsFor('preview', index);
+  nets = bridgeNetworksOf(config, process.env.ALLOW_MAINNET === '1');
+  pins = bridgePinsFor(nets.midnight, index);
 } catch (e) {
   stop(`The config: ${e instanceof Error ? e.message : String(e)}`);
 }
-const pinned = pins!.contracts.preview!;
+const pinned = pins!.contracts[nets!.midnight]!;
 if (config.midnight?.contractAddress !== pinned) stop(`The config is not for bridge ${index}'s pinned contract.`);
 if (input.kind !== 'bridge-payout-input' || input.version !== 1 || input.contractAddress !== pinned || input.lockAddress !== config.cardano.lockAddress || input.lockScriptHex !== config.cardano.lockScriptHex || input.asset !== config.cardano.asset) {
   stop('The payout input is not for this bridge (its contract, lock address, lock script or token differ from the config).');
@@ -63,7 +66,7 @@ if (!(validMin >= 10 && validMin <= 1440)) stop('--valid-min is from 10 to 1440 
 // 30 days at most: a protocol change before the window opens would make the payout fail (harmlessly), and the longer
 // it waits, the likelier its reserved coins are spent some other way.
 if (!(Number.isInteger(startIn) && startIn >= 0 && startIn <= 43200)) stop('--start-in is whole minutes from 0 to 43200 (30 days).');
-const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), 'preview', new Date(), pins!);
+const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), nets!.midnight, new Date(), pins!);
 // The contract's state, read with its own compiled code (accepted by hash; nothing is proved here).
 type Burn = { amount: bigint; dest: Uint8Array };
 const { ledger } = await importPinnedContract<{ ledger: (s: unknown) => { operator: Uint8Array; burns: { [Symbol.iterator](): Iterator<[Uint8Array, Burn]> } } }>(
@@ -114,7 +117,7 @@ if (!burn) {
 }
 let destination: string;
 try {
-  destination = CSL.Address.from_bytes(openAsOperator(op.encryptionSecret, burn.dest)).to_bech32('addr_test');
+  destination = CSL.Address.from_bytes(openAsOperator(op.encryptionSecret, burn.dest)).to_bech32(nets!.prefix);
 } catch (e) {
   stop(`Burn ${burn.id.slice(0, 16)}…: its destination does not open (${e instanceof Error ? e.message : String(e)}). Not paying it.`);
 }
@@ -153,7 +156,7 @@ const signed: PayoutSigned = {
 if (validFromSlot !== undefined) {
   const heldFile = flag('held', HELD_FILE);
   writeHeld(addHeld(readHeld(heldFile), [{ burn: burn.id, txHash: built.bodyHashHex, amount: burn.amount.toString(), fromSlot: validFromSlot, ttlSlot, spent: built.spent }],
-    input.tipSlot, preprodSlotOf(new Date()), new Set(input.payouts.map((p) => p.txHash))), heldFile);
+    input.tipSlot, slotOf(nets!.cardano, new Date()), new Set(input.payouts.map((p) => p.txHash))), heldFile);
   console.log(`Recorded in ${heldFile}: until its window closes, burn ${burn.id.slice(0, 16)}… is not paid again.`);
 }
 const text = JSON.stringify(signed, null, 2) + '\n';

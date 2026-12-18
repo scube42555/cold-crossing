@@ -29,7 +29,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { mnemonicToEntropy, mnemonicToSeedSync } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { ADA_SIZE_MIN, LOVELACE, bridgedIn, isAda, onlyBridged, TOKEN_SIZES } from './bridgeunit.js';
-import { type CSL, CARDANO_NETWORK_ID, deriveCardanoAccount } from './cardano.js';
+import { type CSL, type CardanoNetwork, CARDANO_NETWORKS, deriveCardanoAccount } from './cardano.js';
+import { type BridgeNetworks, type MidnightBridgeNetwork, MIDNIGHT_BRIDGE_NETWORKS } from './bridgenet.js';
 
 const te = new TextEncoder();
 const label = (purpose: string): Uint8Array => te.encode(`cold-crossing bridge v1: ${purpose}`);
@@ -76,7 +77,7 @@ export type OperatorKeys = {
 };
 
 /** Bridge `index`'s operator keys from the operator recovery phrase (cold machine only). */
-export const deriveOperatorKeys = (csl: CSL, phrase: string, index = 0): OperatorKeys => {
+export const deriveOperatorKeys = (csl: CSL, phrase: string, index = 0, net: CardanoNetwork = 'preprod'): OperatorKeys => {
   checkBridgeIndex(index);
   const seed = mnemonicToSeedSync(phrase, '');
   const encryptionSecret = derive(seed, forBridge('x25519 encryption key', index));
@@ -85,22 +86,24 @@ export const deriveOperatorKeys = (csl: CSL, phrase: string, index = 0): Operato
     lockSalt: derive(seed, forBridge('lock key salt', index)),
     encryptionSecret,
     encryptionPublicKey: x25519.getPublicKey(encryptionSecret),
-    coldShare: deriveCardanoAccount(csl, mnemonicToEntropy(phrase, wordlist), false, index),
+    // The cold share's key is the same on every network; only its address (unused by the bridge) differs.
+    coldShare: deriveCardanoAccount(csl, mnemonicToEntropy(phrase, wordlist), net === 'mainnet', index),
   };
 };
 
 /** Bridge `index`'s hot share of the lock address, from the second (hot) phrase. Its own address is the bridge's fee wallet. */
-export const deriveHotShare = (csl: CSL, phrase: string, index = 0) => deriveCardanoAccount(csl, mnemonicToEntropy(phrase, wordlist), false, checkBridgeIndex(index));
+export const deriveHotShare = (csl: CSL, phrase: string, index = 0, net: CardanoNetwork = 'preprod') =>
+  deriveCardanoAccount(csl, mnemonicToEntropy(phrase, wordlist), net === 'mainnet', checkBridgeIndex(index));
 
 // ---------------------------------------------------------------- the Cardano lock address
 
 /** The lock address's script: both shares must sign. Its hash is the address's payment credential (no stake part). */
-export const lockScript = (csl: CSL, hotKeyHashHex: string, coldKeyHashHex: string) => {
+export const lockScript = (csl: CSL, hotKeyHashHex: string, coldKeyHashHex: string, net: CardanoNetwork = 'preprod') => {
   if (hotKeyHashHex === coldKeyHashHex) throw new Error('The hot and cold shares are the same key: they must come from two different phrases.');
   const scripts = csl.NativeScripts.new();
   for (const h of [hotKeyHashHex, coldKeyHashHex]) scripts.add(csl.NativeScript.new_script_pubkey(csl.ScriptPubkey.new(csl.Ed25519KeyHash.from_hex(h))));
   const script = csl.NativeScript.new_script_all(csl.ScriptAll.new(scripts));
-  const address = csl.EnterpriseAddress.new(CARDANO_NETWORK_ID, csl.Credential.from_scripthash(script.hash())).to_address().to_bech32('addr_test');
+  const address = csl.EnterpriseAddress.new(CARDANO_NETWORKS[net].id, csl.Credential.from_scripthash(script.hash())).to_address().to_bech32(CARDANO_NETWORKS[net].prefix);
   return { script, scriptHex: script.to_hex(), scriptHashHex: script.hash().to_hex(), address };
 };
 
@@ -347,7 +350,8 @@ export type BridgeRegistration = {
   /** The Cardano token, policy id and asset name hex; or "lovelace" for an ADA bridge. */
   asset: string;
   sizes: string[];
-  midnightNetwork: 'preview';
+  /** Where the contract is (the registration itself is on the bridge's Cardano network). */
+  midnightNetwork: MidnightBridgeNetwork;
   contractAddress: string;
   tokenColorHex: string;
 };
@@ -365,7 +369,7 @@ const checkRegistration = (r: BridgeRegistration): BridgeRegistration => {
   cardanoAssetId(r.asset);
   if (!/^[0-9a-f]{56}$/.test(r.lockScriptHashHex)) throw new Error('A registration names its lock script by a 28-byte hash.');
   checkSizes(r.sizes, r.asset);
-  if (r.midnightNetwork !== 'preview') throw new Error('A registration is for a contract on Midnight Preview.');
+  if (!MIDNIGHT_BRIDGE_NETWORKS.includes(r.midnightNetwork)) throw new Error('A registration names a contract on Midnight preview, preprod or mainnet.');
   if (!/^[0-9a-f]{64}$/.test(r.contractAddress) || !/^[0-9a-f]{64}$/.test(r.tokenColorHex)) throw new Error('A registration names a 32-byte contract address and token color.');
   return r;
 };
@@ -377,7 +381,7 @@ export const registrationFromMetadata = (json: unknown): BridgeRegistration => {
   if (m?.v !== 1 || typeof m.n !== 'number' || typeof m.l !== 'string' || !strings(m.a) || !strings(m.z) || typeof m.c !== 'string' || typeof m.t !== 'string') {
     throw new Error('Not a bridge registration (label 8547, version 1).');
   }
-  return checkRegistration({ bridgeIndex: m.n, lockScriptHashHex: m.l, asset: m.a.join(''), sizes: m.z, midnightNetwork: m.m as 'preview', contractAddress: m.c, tokenColorHex: m.t });
+  return checkRegistration({ bridgeIndex: m.n, lockScriptHashHex: m.l, asset: m.a.join(''), sizes: m.z, midnightNetwork: m.m as MidnightBridgeNetwork, contractAddress: m.c, tokenColorHex: m.t });
 };
 
 /**
@@ -402,12 +406,14 @@ export const bridgeConfigOf = (
   asset: string,
   sizes: readonly string[],
   midnight: { contractAddress: string; tokenColorHex: string; deployedAt?: string } | null,
+  /** Preprod and preview unless given (bridgenet.ts checks the pair). */
+  nets: Pick<BridgeNetworks, 'cardano' | 'midnight'> = { cardano: 'preprod', midnight: 'preview' },
 ) => ({
   kind: 'bridge-config' as const,
   version: 1 as const,
   bridgeIndex: op.bridgeIndex,
-  cardano: { network: 'preprod', asset, lockAddress: lock.address, lockScriptHex: lock.scriptHex, hotShareKeyHashHex, coldShareKeyHashHex: op.coldShareKeyHashHex },
-  midnight: midnight ? { network: 'preview', ...midnight } : { network: 'preview', contractAddress: null as string | null },
+  cardano: { network: nets.cardano, asset, lockAddress: lock.address, lockScriptHex: lock.scriptHex, hotShareKeyHashHex, coldShareKeyHashHex: op.coldShareKeyHashHex },
+  midnight: midnight ? { network: nets.midnight, ...midnight } : { network: nets.midnight, contractAddress: null as string | null },
   operator: { commitmentHex: op.operatorCommitmentHex, encryptionPublicKeyHex: op.encryptionPublicKeyHex },
   cardanoAssetIdHex: Buffer.from(cardanoAssetId(asset)).toString('hex'),
   sizes: checkSizes(sizes, asset),

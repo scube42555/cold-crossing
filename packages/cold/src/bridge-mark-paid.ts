@@ -22,6 +22,7 @@ import { NETWORK } from './config.js';
 import { toHex } from './hex.js';
 import { elapsed, localStamp } from './timefmt.js';
 import { checkFinal, importCheckedContract, loadKeyFiles, proveCall, readContractFeed, sha256hex } from './wnightcold.js';
+import { type BridgeNetworks, bridgeNetworksHere } from './bridgenet.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -31,20 +32,21 @@ const stop = (why: string): never => {
   console.error(why);
   process.exit(1);
 };
-if (NETWORK !== 'preview') stop('The bridge is on Midnight Preview: set MIDNIGHT_NETWORK=preview.');
 const startedAt = Date.now();
 const now = new Date();
 const config = JSON.parse(readFileSync(flag('config', 'bridge-config.json'), 'utf8'));
 if (config?.kind !== 'bridge-config') stop('The config is not a bridge-config file.');
 let index = 0;
 let pins: ReturnType<typeof bridgePinsFor>;
+let nets: BridgeNetworks;
 try {
   index = bridgeIndexOf(config);
-  pins = bridgePinsFor('preview', index);
+  nets = bridgeNetworksHere(config, NETWORK, process.env.ALLOW_MAINNET === '1');
+  pins = bridgePinsFor(nets.midnight, index);
 } catch (e) {
   stop(`The config: ${e instanceof Error ? e.message : String(e)}`);
 }
-const pinned = pins!.contracts.preview!;
+const pinned = pins!.contracts[nets!.midnight]!;
 const input = JSON.parse(readFileSync(flag('input', 'bridge-payout-input.json'), 'utf8')) as PayoutInput;
 if (config.midnight?.contractAddress !== pinned || input.kind !== 'bridge-payout-input' || input.contractAddress !== pinned || input.lockAddress !== config.cardano.lockAddress) {
   stop('The config or the payout input is not for the pinned bridge contract.');
@@ -80,7 +82,7 @@ if (!burn) {
 }
 const ttl = new Date(now.getTime() + 60 * 60_000);
 console.log(`Contract:  bridge ${index}, ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago)`);
-console.log(`Burn:      ${burn.id}  (${burn.amount} units), paid on Cardano preprod in ${paidOnCardano.get(burn.id)}`);
+console.log(`Burn:      ${burn.id}  (${burn.amount} units), paid on Cardano ${nets!.cardano} in ${paidOnCardano.get(burn.id)}`);
 console.log(`Expires:   ${localStamp(ttl)}`);
 console.log('Proving:   here, in WebAssembly: about 1 minute (58 s on Tails, 2026-12-14)');
 const rl = createInterface({ input: process.stdin, output: process.stdout });

@@ -1,16 +1,24 @@
-// Read-only: what a Cardano preprod address holds, through Demeter. Checks the Demeter settings, too.
-//   node dist/cardano-balance.js <addr_test1...>
-import { CARDANO_NETWORK, amountText, assetNameText } from './cardano.js';
+// Read-only: what a Cardano address holds, through Demeter (preprod for addr_test1..., mainnet for addr1... with
+// ALLOW_MAINNET=1). Checks that network's Demeter settings, too.
+//   node dist/cardano-balance.js <addr...>
+import { CARDANO_NETWORKS, amountText, assetNameText, networkOfAddressText } from './cardano.js';
 import { demeter, tip, utxosAt } from './demeter.js';
 import { localStamp } from './timefmt.js';
 
 const address = process.argv[2];
-if (!address || !/^addr_test1[0-9a-z]+$/.test(address)) {
-  console.error('Usage: node dist/cardano-balance.js <addr_test1...>   (a Cardano preprod address)');
+let network: ReturnType<typeof networkOfAddressText>;
+try {
+  network = networkOfAddressText(address, process.env.ALLOW_MAINNET === '1');
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
   process.exit(2);
 }
-const d = demeter();
-console.log(`Network:  Cardano ${CARDANO_NETWORK}, through Demeter (${d.host})`);
+if (!network) {
+  console.error('Usage: node dist/cardano-balance.js <addr...>   (addr_test1... Cardano preprod, addr1... mainnet)');
+  process.exit(2);
+}
+const d = demeter(network);
+console.log(`Network:  ${CARDANO_NETWORKS[network].label}, through Demeter (${d.host})`);
 const t = await tip(d);
 console.log(`Tip:      block ${t.height}, slot ${t.slot}, ${localStamp(new Date(t.time * 1000))}`);
 const utxos = await utxosAt(d, address);

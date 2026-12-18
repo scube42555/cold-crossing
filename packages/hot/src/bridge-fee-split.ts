@@ -14,6 +14,8 @@ import { assemblePayout, buildFeeSplit, signPayout } from './bridgepayout.js';
 import type { CardanoParams } from './cardano.js';
 import { demeter, tip, utxosAt } from './demeter.js';
 import { localStamp } from './timefmt.js';
+import { netsOfConfig } from './bridgenetcli.js';
+import { CARDANO_NETWORKS } from './cardano.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -30,14 +32,15 @@ if (!/^\d{1,4}(\.\d{1,6})?$/.test(eachText)) stop('--each is ADA, for example 3 
 const [whole, frac = ''] = eachText.split('.');
 const each = BigInt(whole!) * 1_000_000n + BigInt(frac.padEnd(6, '0'));
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
+const nets = netsOfConfig(config, configFile);
 if (config.kind !== 'bridge-config') stop(`${configFile} is not a bridge-config file.`, 2);
 const phrase = process.env.BRIDGE_HOT_MNEMONIC?.trim().split(/\s+/).join(' ');
 delete process.env.BRIDGE_HOT_MNEMONIC;
 if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_HOT_MNEMONIC is not set or not a valid phrase.', 2);
-const hot = deriveHotShare(CSL, phrase!, bridgeIndexOf(config));
+const hot = deriveHotShare(CSL, phrase!, bridgeIndexOf(config), nets.cardano);
 if (hot.paymentKeyHashHex !== config.cardano.hotShareKeyHashHex) stop(`This phrase is not the bridge's hot share (its key hash is not the one in ${configFile}).`);
 
-const d = demeter();
+const d = demeter(nets.cardano);
 const [params, t, utxos] = await Promise.all([d.get<CardanoParams>('/epochs/latest/parameters'), tip(d), utxosAt(d, hot.address)]);
 const plain = utxos.filter((u) => u.plain);
 let built: ReturnType<typeof buildFeeSplit>;
@@ -47,14 +50,14 @@ try {
   stop(e instanceof Error ? e.message : String(e));
 }
 const ada = (l: bigint) => `${(Number(l) / 1e6).toFixed(6)} ADA`;
-console.log('Network:  Cardano preprod');
+console.log(`Network:  ${CARDANO_NETWORKS[nets.cardano].label}`);
 console.log(`Fee wallet: ${hot.address}`);
 console.log(`  now:    ${plain.length} plain coin(s), ${ada(built!.spent)}`);
 console.log(`  after:  ${count} coin(s) of ${ada(each)} and ${ada(built!.spent - BigInt(count) * each - built!.fee)} change, all back to the fee wallet`);
 console.log(`  fee:    ${ada(built!.fee)}`);
 const { signedHex, txHashHex } = assemblePayout(CSL, built!.txHex, [signPayout(CSL, built!.txHex, hot.paymentKey)]);
 const rl = createInterface({ input: process.stdin, output: process.stdout });
-const answer = await rl.question(`Submit to Cardano preprod through Demeter (${d.host})? Type SUBMIT: `);
+const answer = await rl.question(`Submit to ${CARDANO_NETWORKS[nets.cardano].label} through Demeter (${d.host})? Type SUBMIT: `);
 rl.close();
 if (answer.trim() !== 'SUBMIT') stop('Cancelled. Nothing was submitted.');
 const id = await d.submit(Buffer.from(signedHex, 'hex'));

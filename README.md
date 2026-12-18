@@ -587,6 +587,9 @@ parsing it.
   a window missed (submitter stopped or asleep), a refused payout signed again, Preprod refusing a payout submitted
   before its window (the submitter waits, so it was not tried), and the windows of their own length, to the second
   (changed after T67: unit tests only).
+- **A bridge's networks (section 16): unit and helper tests only; not yet run on a network.** Each bridge takes its
+  Cardano and Midnight networks from its config; mainnet behind `ALLOW_MAINNET=1`. Next: a test bridge again on Preprod
+  and Preview with this build (nothing should change for it), then the owner's mainnet setup.
 - **An ADA bridge (section 16): unit and helper tests only; not yet run on a network.** Next: bridge 1 on Preprod and
   Preview with `--asset lovelace`, then one lock, mint, burn, payout and mark over light. Mainnet comes after that.
 - **Several bridges, `bridge-register`, `bridge-discover` (section 16): recovery of bridge 0 passed on Preprod (2026-12-08,
@@ -1262,7 +1265,8 @@ Preprod (T41, T52).
 ## 16. Bridge: Cardano Preprod ↔ Midnight Preview, shielded on arrival
 
 A two-way bridge for one Cardano token (tUSDM) run by a trusted operator: you. The design, its keys and its limits are in
-`BRIDGE-DESIGN.md`; this section is how to run it. Test networks only: Cardano **Preprod** and Midnight **Preview**.
+`BRIDGE-DESIGN.md`; this section is how to run it. Tested on Cardano **Preprod** and Midnight **Preview**; a bridge's
+config can name mainnet too ("A bridge's networks" below), untested and only with `ALLOW_MAINNET=1`.
 
 **Keep the bridge in a folder of its own** (for example `~/bridge-work`), apart from the Preprod wallet's files: the scripts
 read and write files in the current folder, and Preprod and Preview files side by side trip the network cross-checks. Run
@@ -1310,6 +1314,27 @@ books count the lock address's lovelace. Sizes are named in whole units everywhe
 config, and the scripts name the unit (ADA, or the token's name). A token bridge is unchanged, apart from one thing for
 both: `bridge-scan` now skips transactions that spend from the lock address (only both shares can sign one: they are
 the operator's payouts), so a payout's leftover back to the lock is no longer listed as a rejected lock.
+
+**A bridge's networks** (2026-12-18; unit and helper tests only, not yet run on a network). Every bridge script takes
+the Cardano and Midnight networks from the bridge's `bridge-config.json` (`cardano.network`, `midnight.network`), so a
+test bridge and a mainnet bridge can sit side by side, each in its own folder. `hot:bridge-config` writes them:
+Cardano preprod and Midnight preview by default, `--midnight preprod` for Midnight Preprod, `--cardano mainnet` for a
+mainnet bridge (Midnight mainnet with it). Only these pairs are accepted: a test network with a test network, mainnet with
+mainnet. **Mainnet needs `ALLOW_MAINNET=1`** on both machines: every script and both optical helpers refuse a mainnet
+config without it, and the cold panel says `** MAINNET: real funds **`. What changes on mainnet:
+- addresses are `addr1...` (the keys and the lock script are the same; only the address's network differs), and the
+  slot clock is mainnet's (slot = Unix seconds - 1591566291, from the Shelley start: slot 4492800 at 2020-07-29 21:44:51 UTC);
+- Demeter has one pair of settings per network: `DEMETER_CARDANO_MAINNET_URL` and `DEMETER_CARDANO_MAINNET_KEY` beside the
+  preprod ones. Before its first call each script asks the endpoint which network it serves (`/genesis`, network magic
+  764824073 for mainnet, 1 for preprod) and stops if it is the other one, so a preprod URL in the mainnet settings
+  reads and sends nothing;
+- `cardano-sign` signs for preprod unless given `--network mainnet` (and `ALLOW_MAINNET=1`): the cold machine's choice,
+  never the file's. A transfer for the other network, an output or an expected address of the other network, or a
+  signing wallet of the other network is refused. The cold helper passes the bridge's network; `ada` stays on preprod;
+- `cardano-build`, `cardano-balance` take the network from the addresses (`addr1...` is mainnet), `cardano-submit` from the
+  unsigned file; `bridge-discover --cardano mainnet`; the registration names its contract's Midnight network;
+- `wnight-cli bridge-deploy` deploys to the config's Midnight network (`MIDNIGHT_NETWORK` must match; it defaults to
+  preview), and `npm run pin:bridge` pins the contract under that network.
 
 **If everything but the phrases is lost.** The numbers and files can be found again from public Cardano data:
 

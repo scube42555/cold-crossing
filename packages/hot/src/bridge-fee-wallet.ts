@@ -12,10 +12,12 @@ import { bridgeIndexOf, deriveHotShare } from './bridgeops.js';
 import { amountText } from './cardano.js';
 import { demeter, utxosAt } from './demeter.js';
 import { isAda } from './bridgeunit.js';
+import { netsOfConfig } from './bridgenetcli.js';
 
 const i = process.argv.indexOf('--config');
 const configFile = i > 0 ? process.argv[i + 1]! : 'bridge-config.json';
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
+const nets = netsOfConfig(config, configFile);
 if (config.kind !== 'bridge-config') {
   console.error(`${configFile} is not a bridge-config file.`);
   process.exit(2);
@@ -26,14 +28,14 @@ if (!phrase || !validateMnemonic(phrase, wordlist)) {
   console.error('BRIDGE_HOT_MNEMONIC is not set or not a valid phrase. Set it with: read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC');
   process.exit(2);
 }
-const hot = deriveHotShare(CSL, phrase, bridgeIndexOf(config));
+const hot = deriveHotShare(CSL, phrase, bridgeIndexOf(config), nets.cardano);
 if (hot.paymentKeyHashHex !== config.cardano.hotShareKeyHashHex) {
   console.error(`This phrase is not the bridge's hot share: its key hash is not the one in ${configFile}.`);
   process.exit(1);
 }
 console.log(`Fee wallet:  ${hot.address}`);
 console.log('             (the hot share\'s own address; fund it with tADA from another wallet)');
-const d = demeter();
+const d = demeter(nets.cardano);
 const utxos = await utxosAt(d, hot.address);
 const total = new Map<string, bigint>();
 for (const u of utxos) for (const a of u.amount) total.set(a.unit, (total.get(a.unit) ?? 0n) + BigInt(a.quantity));

@@ -16,16 +16,52 @@
 
 import type * as CSLNode from '@emurgo/cardano-serialization-lib-nodejs';
 
+/**
+ * The network of a Cardano address by its prefix, for scripts given only an address: addr_test1… is preprod, addr1… is
+ * mainnet (with `allowMainnet` only). Undefined for anything that is not shaped like either.
+ */
+export const networkOfAddressText = (address: string | undefined, allowMainnet: boolean): CardanoNetwork | undefined => {
+  if (!address) return undefined;
+  if (/^addr_test1[0-9a-z]+$/.test(address)) return 'preprod';
+  if (/^addr1[0-9a-z]+$/.test(address)) return cardanoNetworkOf('mainnet', allowMainnet);
+  return undefined;
+};
+
 /** The CSL module: the Node build's types; the browser build has the same API. */
 export type CSL = Omit<typeof CSLNode, 'default'>;
 
-/** Only Cardano Preprod for now (network id 0, `addr_test` addresses). */
+/**
+ * The Cardano networks the scripts know. Preprod is the default everywhere; mainnet only where a caller asks for it (the
+ * bridge, from its bridge-config.json, and only with ALLOW_MAINNET=1: cardanoNetworkOf). Each one's network id, address
+ * prefix and slot clock (Shelley-era slots of 1 s: slot = Unix seconds - offset).
+ */
+export type CardanoNetwork = 'preprod' | 'mainnet';
+export const CARDANO_NETWORKS: Record<CardanoNetwork, { id: number; prefix: 'addr_test' | 'addr'; slotOffset: number; label: string }> = {
+  // Preprod's Shelley era starts at slot 86400, Unix 1655769600: offset 1655683200.
+  preprod: { id: 0, prefix: 'addr_test', slotOffset: 1_655_683_200, label: 'Cardano preprod' },
+  // Mainnet's Shelley era starts at slot 4492800, Unix 1596059091 (2020-07-29 21:44:51 UTC): offset 1591566291.
+  mainnet: { id: 1, prefix: 'addr', slotOffset: 1_591_566_291, label: 'Cardano MAINNET' },
+};
+/** The default network, and what the scripts that know no other use. */
 export const CARDANO_NETWORK = 'preprod' as const;
 export const CARDANO_NETWORK_ID = 0;
-/** Cardano Preprod's slot clock: slot = Unix seconds - 1655683200 (Shelley-era slots of 1 s). */
-const PREPROD_SLOT_OFFSET = 1_655_683_200;
-export const preprodSlotOf = (d: Date): number => Math.floor(d.getTime() / 1000) - PREPROD_SLOT_OFFSET;
-export const preprodTimeOf = (slot: number): Date => new Date((slot + PREPROD_SLOT_OFFSET) * 1000);
+export const slotOf = (net: CardanoNetwork, d: Date): number => Math.floor(d.getTime() / 1000) - CARDANO_NETWORKS[net].slotOffset;
+export const timeOf = (net: CardanoNetwork, slot: number): Date => new Date((slot + CARDANO_NETWORKS[net].slotOffset) * 1000);
+export const preprodSlotOf = (d: Date): number => slotOf('preprod', d);
+export const preprodTimeOf = (slot: number): Date => timeOf('preprod', slot);
+
+/**
+ * A network name from a file (bridge-config.json `cardano.network`, an unsigned transaction's `network`), checked:
+ * preprod, or mainnet when `allowMainnet` (the environment's ALLOW_MAINNET=1, read by the caller). Anything else throws.
+ */
+export const cardanoNetworkOf = (name: unknown, allowMainnet: boolean): CardanoNetwork => {
+  if (name === 'preprod') return 'preprod';
+  if (name === 'mainnet') {
+    if (!allowMainnet) throw new Error('This is for Cardano mainnet, which moves real funds: set ALLOW_MAINNET=1 to go on (only after the Preprod tests have passed).');
+    return 'mainnet';
+  }
+  throw new Error(`Not a Cardano network these scripts know: ${JSON.stringify(name)?.slice(0, 20)} (preprod or mainnet).`);
+};
 
 /** A sanity cap on the fee the cold side signs: a plain transfer costs about 0.17–0.2 ADA. */
 export const MAX_FEE_LOVELACE = 2_000_000n;
@@ -84,7 +120,7 @@ export type CardanoUtxo = {
 export type CardanoUnsigned = {
   kind: 'cardano-unsigned';
   version: 1;
-  network: typeof CARDANO_NETWORK;
+  network: CardanoNetwork;
   /** The transaction, without witnesses. */
   txHex: string;
   /** What each input holds, as the hot machine read it from the chain (see the header: not trusted for safety). */
@@ -95,7 +131,7 @@ export type CardanoUnsigned = {
 export type CardanoWitness = {
   kind: 'cardano-witness';
   version: 1;
-  network: typeof CARDANO_NETWORK;
+  network: CardanoNetwork;
   /** The transaction body's hash: which transaction this signature is for. */
   bodyHashHex: string;
   /** One vkey witness (public key and signature), CBOR hex. */
@@ -225,9 +261,15 @@ export const buildTransfer = (
     assets?: { unit: string; quantity: bigint }[];
     metadata?: { label: number; value: MetadataValue };
     ttlSlot: number;
+    /** Preprod unless given; both addresses must be of it. */
+    network?: CardanoNetwork;
   },
 ): CardanoUnsigned => {
   const p = opts.params;
+  const network = opts.network ?? CARDANO_NETWORK;
+  for (const a of [opts.from, opts.to]) {
+    if (csl.Address.from_bech32(a).network_id() !== CARDANO_NETWORKS[network].id) throw new Error(`${a.slice(0, 20)}… is not a ${CARDANO_NETWORKS[network].label} address.`);
+  }
   const refCost = Math.round(Number(p.min_fee_ref_script_cost_per_byte ?? 15));
   const config = csl.TransactionBuilderConfigBuilder.new()
     .fee_algo(csl.LinearFee.new(csl.BigNum.from_str(String(p.min_fee_a)), csl.BigNum.from_str(String(p.min_fee_b))))
@@ -284,7 +326,7 @@ export const buildTransfer = (
   return {
     kind: 'cardano-unsigned',
     version: 1,
-    network: CARDANO_NETWORK,
+    network,
     txHex: tx.to_hex(),
     inputs: usable.filter((u) => used.has(`${u.txHash}#${u.index}`)).map(({ txHash, index, address, amount }) => ({ txHash, index, address, amount })),
   };
@@ -318,12 +360,23 @@ export type ExpectedPayment = {
  * off. `now` is this machine's clock, used only to warn about an expiry already past.
  */
 
-export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccount, now: Date = new Date(), expect?: ExpectedPayment): CheckedTransfer => {
+export const checkTransfer = (
+  csl: CSL,
+  u: CardanoUnsigned,
+  signer: CardanoAccount,
+  now: Date = new Date(),
+  expect?: ExpectedPayment,
+  /** The network this machine signs for (its own choice, never the file's): preprod unless the caller says mainnet. */
+  network: CardanoNetwork = CARDANO_NETWORK,
+): CheckedTransfer => {
   const fail = (why: string): never => {
     throw new Error(`Not signing: ${why}`);
   };
+  const net = CARDANO_NETWORKS[network];
+  const testnet = network !== 'mainnet';
   if (u.kind !== 'cardano-unsigned' || u.version !== 1) fail('this is not a cardano-unsigned file (version 1).');
-  if (u.network !== CARDANO_NETWORK) fail(`it is for "${u.network}", and this signs only for Cardano ${CARDANO_NETWORK}.`);
+  if (u.network !== network) fail(`it is for "${u.network}", and this signs only for ${net.label}.`);
+  if (csl.Address.from_bech32(signer.address).network_id() !== net.id) fail(`the signing wallet's address is not a ${net.label} one.`);
   if (!/^(?:[0-9a-f]{2})+$/.test(u.txHex)) fail('the transaction is not hex.');
   const tx = csl.Transaction.from_hex(u.txHex);
   const body = tx.body();
@@ -342,7 +395,7 @@ export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccou
   if (body.voting_procedures() || body.voting_proposals()) fail('it votes or proposes (governance).');
   if (body.donation() || body.current_treasury_value()) fail('it touches the treasury.');
   const nid = body.network_id();
-  if (nid && nid.kind() !== csl.NetworkIdKind.Testnet) fail('its network id is not a test network.');
+  if (nid && nid.kind() !== (testnet ? csl.NetworkIdKind.Testnet : csl.NetworkIdKind.Mainnet)) fail(`its network id is not ${net.label}'s.`);
 
   // Inputs: exactly the ones the file describes, every one the signer's own.
   const ins = body.inputs();
@@ -360,7 +413,7 @@ export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccou
     }
   }
 
-  // Outputs: each shown; only test-network addresses.
+  // Outputs: each shown; only addresses of this network.
   const lines: string[] = [];
   lines.push(`From:     ${signer.address}`);
   lines.push(`Spends:   ${u.inputs.length} coin(s), ${amountText(spent)}  (as the hot machine read them; see the note below)`);
@@ -370,23 +423,25 @@ export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccou
   for (let i = 0; i < outs.len(); i++) {
     const o = outs.get(i);
     const addr = o.address();
-    if (addr.network_id() !== CARDANO_NETWORK_ID) fail(`output ${i} is not a test-network address.`);
+    if (addr.network_id() !== net.id) fail(`output ${i} is not a ${net.label} address.`);
     if (o.has_data_hash() || o.has_plutus_data() || o.has_script_ref()) fail(`output ${i} carries a datum or a script.`);
     const t = totalsOfValue(o.amount());
     for (const [unit, q] of t) add(sent, unit, q);
-    const bech = addr.to_bech32('addr_test');
+    const bech = addr.to_bech32(net.prefix);
     const own = paymentKeyHashOf(csl, bech) === signer.paymentKeyHashHex;
     if (!own) paid.push({ to: bech, t });
     lines.push(`${own ? 'Change:  ' : 'To:      '} ${bech}  ${amountText(t)}${own ? '  (back to this wallet)' : ''}`);
   }
   if (expect) {
     // Exactly one payment, to the address asked for, of the amount asked for, in ADA alone.
-    let want: string;
+    let askedTo: CSLNode.Address;
     try {
-      want = csl.Address.from_bech32(expect.to).to_bech32('addr_test');
+      askedTo = csl.Address.from_bech32(expect.to);
     } catch {
       return fail('the address asked for is not a Cardano address.');
     }
+    if (askedTo.network_id() !== net.id) fail(`the address asked for is not a ${net.label} address.`);
+    const want = askedTo.to_bech32(net.prefix);
     if (paid.length !== 1) fail(`it pays ${paid.length} outputs other than change; one was asked for.`);
     if (paid[0]!.to !== want) fail(`it pays ${paid[0]!.to}, not the address asked for, ${want}.`);
     const got = paid[0]!.t;
@@ -422,7 +477,7 @@ export const checkTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccou
   const ttlSlot = ttl ? Number(ttl.to_str()) : undefined;
   if (ttlSlot === undefined) lines.push('Expires:  never (no validity limit)');
   else {
-    const at = preprodTimeOf(ttlSlot);
+    const at = timeOf(network, ttlSlot);
     lines.push(`Expires:  slot ${ttlSlot}, ${at.toISOString().replace('.000Z', 'Z')}${at < now ? '  (ALREADY PAST by this machine\'s clock: the chain would refuse it)' : ''}`);
   }
   const aux = tx.auxiliary_data();
@@ -444,7 +499,7 @@ export const signTransfer = (csl: CSL, u: CardanoUnsigned, signer: CardanoAccoun
   return {
     kind: 'cardano-witness',
     version: 1,
-    network: CARDANO_NETWORK,
+    network: u.network,
     bodyHashHex: hash.to_hex(),
     witnessHex: csl.make_vkey_witness(hash, signer.paymentKey).to_hex(),
   };
@@ -461,7 +516,7 @@ export const assembleTransfer = (csl: CSL, u: CardanoUnsigned, witnesses: Cardan
   const hash = fixed.transaction_hash();
   const signedBy = new Set<string>();
   for (const w of witnesses) {
-    if (w.kind !== 'cardano-witness' || w.version !== 1 || w.network !== CARDANO_NETWORK) throw new Error('This is not a cardano-witness file for Cardano preprod.');
+    if (w.kind !== 'cardano-witness' || w.version !== 1 || w.network !== u.network) throw new Error(`This is not a cardano-witness file for ${CARDANO_NETWORKS[u.network]?.label ?? u.network}.`);
     if (w.bodyHashHex !== hash.to_hex()) throw new Error('This witness is for another transaction (its body hash differs).');
     const vk = csl.Vkeywitness.from_hex(w.witnessHex);
     if (!vk.vkey().public_key().verify(hash.to_bytes(), vk.signature())) throw new Error('A witness does not verify against the transaction.');
@@ -489,11 +544,11 @@ export const describeUnsigned = (csl: CSL, u: CardanoUnsigned): string[] => {
   const from = new Set(u.inputs.map((x) => x.address));
   for (let i = 0; i < outs.len(); i++) {
     const o = outs.get(i);
-    const bech = o.address().to_bech32('addr_test');
+    const bech = o.address().to_bech32(CARDANO_NETWORKS[u.network].prefix);
     lines.push(`${from.has(bech) ? 'Change:  ' : 'To:      '} ${bech}  ${amountText(totalsOfValue(o.amount()))}`);
   }
   lines.push(`Fee:      ${ada(BigInt(body.fee().to_str()))}`);
   const ttl = body.ttl_bignum();
-  if (ttl) lines.push(`Expires:  slot ${ttl.to_str()}, ${preprodTimeOf(Number(ttl.to_str())).toISOString().replace('.000Z', 'Z')}`);
+  if (ttl) lines.push(`Expires:  slot ${ttl.to_str()}, ${timeOf(u.network, Number(ttl.to_str())).toISOString().replace('.000Z', 'Z')}`);
   return lines;
 };

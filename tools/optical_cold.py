@@ -23,9 +23,10 @@ and runs the cold scripts with fixed arguments; it never touches a key and never
         payment go to the hot side, which builds the transfer (cardano-build); cardano-sign here refuses anything but
         that payment, shows it and asks for SIGN; only the signature goes back; the hot side submits (cardano-submit)
 
-The bridge (G6), run in the cold bridge folder (bridge-config.json, prover-keys/, bridge/), always on Midnight preview;
+The bridge (G6), run in the cold bridge folder (bridge-config.json, prover-keys/, bridge/), on the networks its config names
+(Cardano preprod <-> Midnight preview for a test bridge; mainnet needs ALLOW_MAINNET=1);
 the hot side runs optical_hot.py --bridge in its bridge folder. Each script gets only its own phrase:
-    python3 tools/optical_cold.py lock <size> [--to <mn_shield-addr_preview... or name>]   (COLD_CARDANO_MNEMONIC;
+    python3 tools/optical_cold.py lock <size> [--to <mn_shield-addr... or name>]   (COLD_CARDANO_MNEMONIC;
         COLD_MNEMONIC too without --to) the bridged unit (a token, or ADA) from the Cardano wallet to the 2-of-2 lock address; the destination is
         sealed here (bridge-seal) and cardano-sign refuses a lock that is not that size, that address and that seal (SIGN)
     read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC   (the operator; checked against bridge-config.json)
@@ -113,9 +114,12 @@ TRANCHE = "bridge-tranche.json"  # G8 bridge-tranche-pay's, in the session folde
 NOT_PENDING = 3  # bridge-mint --lock and bridge-payout --burn: the item asked for is not waiting any more
 BOOKS_OFF = 4    # bridge-plan: the books do not balance
 CARDANO_PUBLIC = "cold-cardano.json"  # its address, kept beside cold-public.json and checked against the phrase
-CARDANO_PLACE = "cardano-preprod"  # the bridge's Cardano network: the only one cardano-sign signs for
+CARDANO_PLACE = "cardano-preprod"  # the default Cardano network (ada, and a bridge whose config says preprod)
+# A bridge's networks (bridge-config.json): Cardano network -> the Midnight networks it may be bridged to. Mainnet only
+# with ALLOW_MAINNET=1 in this terminal (the scripts check it again).
+BRIDGE_PAIRS = {"preprod": ("preview", "preprod"), "mainnet": ("mainnet",)}
 ADA_AMOUNT = re.compile(r"^\d{1,12}(\.\d{1,6})?$")
-CARDANO_ADDRESS = re.compile(r"^Cardano address: (addr_test1[02-9ac-hj-np-z]+)$", re.M)
+CARDANO_ADDRESS = re.compile(r"^Cardano address: (addr(?:_test)?1[02-9ac-hj-np-z]+)$", re.M)
 UNSIGNED, WITNESS = "cardano-unsigned.json", "cardano-witness.json"
 BOOK = "address-book.enc"
 PHRASE_NETWORKS = ("preview", "preprod", "mainnet")  # address-add from a phrase without --network: all of these
@@ -201,6 +205,7 @@ class Cold:
         self.book = None    # the address book, once opened
         self.hot_failed = None  # the hot side's last "failed" event: why it stopped, for the STOPPED line
         self.recipient_name = None  # the recipient's name in the book, if it has one: shown by the scripts (--name)
+        self.cardano_net, self.midnight_net = "preprod", "preview"  # set from bridge-config.json by bridge(); ada is preprod
 
     def on_event(self, code, text):
         """A hot event (the link's reader thread). Shown at once, unless a cold script has the terminal: then it waits,
@@ -671,28 +676,33 @@ class Cold:
             raise Stop("COLD_CARDANO_MNEMONIC is not set in this terminal: read -rs COLD_CARDANO_MNEMONIC; export COLD_CARDANO_MNEMONIC")
 
     def cardano_panel(self):
-        """The cold Cardano wallet's address, from its phrase (cardano-sign --address); cold-cardano.json saved on SHARE
-        the first time, and checked against the phrase after that."""
-        p = subprocess.run([self.node, self.script("cardano-sign"), "--address"], env=self.cardano_env(), stdin=subprocess.DEVNULL,
+        """The cold Cardano wallet's address on this goal's Cardano network, from its phrase (cardano-sign --address);
+        cold-cardano.json saved on SHARE the first time, and checked against the phrase after that."""
+        net = self.cardano_net
+        p = subprocess.run([self.node, self.script("cardano-sign"), "--address", "--network", net], env=self.cardano_env(), stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
         m = CARDANO_ADDRESS.search(p.stdout)
         if p.returncode != 0 or not m:
             raise Stop("cardano-sign --address failed: %s" % last_line(p.stdout))
         address = m.group(1)
-        self.say("Cardano wallet (from %s; %s), preprod:" % (source("COLD_CARDANO_MNEMONIC"),
-                 "passphrase set: the address depends on it" if is_set("COLD_CARDANO_PASSPHRASE") else "no passphrase"))
+        self.say("Cardano wallet (from %s; %s), %s:" % (source("COLD_CARDANO_MNEMONIC"),
+                 "passphrase set: the address depends on it" if is_set("COLD_CARDANO_PASSPHRASE") else "no passphrase", net))
         self.say("  %s" % address)
         if not os.path.isfile(CARDANO_PUBLIC):
             self.say("No %s here: the first time for this Cardano wallet in this folder. Compare the address with the one "
                      "your Cardano wallet shows BEFORE funding it." % CARDANO_PUBLIC)
             if self.ask("Type SHARE to save %s and use this address (anything else stops): " % CARDANO_PUBLIC) != "SHARE":
                 raise Stop("%s not saved; nothing was sent" % CARDANO_PUBLIC)
-            data = json.dumps({"kind": "cardano-public", "network": "preprod", "address": address}).encode() + b"\n"
+            data = json.dumps({"kind": "cardano-public", "network": net, "address": address}).encode() + b"\n"
             of.write_whole(CARDANO_PUBLIC, data, False)
             self.say("Saved %s (the address only)." % CARDANO_PUBLIC)
             return address
         try:
-            have = json.loads(of.slurp(CARDANO_PUBLIC))["address"]
+            saved = json.loads(of.slurp(CARDANO_PUBLIC))
+            have = saved["address"]
+            if saved.get("network", "preprod") != net:
+                raise Stop("%s here is for Cardano %s, and this goal is on Cardano %s: run it in that network's own folder. "
+                           "Nothing was sent." % (CARDANO_PUBLIC, ol.printable(str(saved.get("network")))[:12], net))
         except (ValueError, KeyError, TypeError, OSError):
             raise Stop("%s is not readable; move it aside to make it again" % CARDANO_PUBLIC)
         if have != address:
@@ -702,24 +712,26 @@ class Cold:
         return address
 
     def cardano_recipient(self, given):
-        """A Cardano preprod address typed here, or a name in the book with one."""
+        """A Cardano address of this goal's network typed here, or a name in the book with one."""
         self.recipient_name = None
+        net = self.cardano_net
+        place = "cardano-%s" % net
         if ad.NAME.match(given) and not given.startswith(("mn_", "addr")):
-            found = book_lookup(self.named_book(), given, CARDANO_PLACE, "address")
+            found = book_lookup(self.named_book(), given, place, "address")
             if not found:
-                raise Stop("no %r with a Cardano preprod address in the address book %s (address-list shows what is in it)"
-                           % (given, self.book_path))
+                raise Stop("no %r with a Cardano %s address in the address book %s (address-list shows what is in it)"
+                           % (given, net, self.book_path))
             self.say("Recipient: %s, from the address book: %s" % (given, found))
             self.recipient_name = given
             return found
         try:
-            addr = ad.for_network(ad.classify(given), "preprod")
+            addr = ad.for_network(ad.classify(given), net)
             if addr.chain != "cardano":
-                raise ad.AddressError("this is a Midnight address; ada pays a Cardano preprod one (addr_test1...)")
+                raise ad.AddressError("this is a Midnight address; this pays a Cardano %s one (%s1...)" % (net, "addr" if net == "mainnet" else "addr_test"))
         except ad.AddressError as e:
             raise Stop("the recipient: %s" % e)
         known = os.path.exists(self.book_path) and self.have_secret()  # the book opens with the Midnight phrase
-        name = book_find(self.read_book(), CARDANO_PLACE, "address", addr.text) if known else None
+        name = book_find(self.read_book(), place, "address", addr.text) if known else None
         self.recipient_name = name
         self.say("Recipient: %s (%s)" % (addr.text, "in the address book as %s" % name if name else "not in the address book"))
         return addr.text
@@ -728,6 +740,7 @@ class Cold:
         """G6: a plain ADA transfer on Cardano preprod. The hot side builds it (cardano-build); cardano-sign here checks it
         pays exactly what was asked, shows it and asks for SIGN; only the signature crosses back; the hot side submits."""
         self.need_cardano()
+        self.cardano_net = "preprod"  # ada is a Cardano preprod transfer; the bridge goals take their network from the config
         if not ADA_AMOUNT.match(amount) or float(amount) < 1:
             raise Stop("the amount is in ADA, at least 1, with up to 6 decimals (e.g. 2.5)")
         script = self.script("cardano-sign")
@@ -744,24 +757,31 @@ class Cold:
         self.say("\nRunning cardano-sign here. It refuses anything but %s ADA to %s; check its summary; it asks for SIGN.\n" % (amount, to))
         return self.cardano_sign(folder, [script, unsigned, "--expect-to", to, "--expect-ada", amount] + self.named())
 
-    # -- G6: the bridge (Cardano preprod <-> Midnight preview), run in the cold bridge folder --
+    # -- G6: the bridge (its networks from its bridge-config.json), run in the cold bridge folder --
 
     def bridge(self):
-        """Midnight preview for every script, and this machine's own bridge-config.json: its values are what the cold
-        scripts check against (the hot side never sends a config)."""
-        if os.environ.get("MIDNIGHT_NETWORK", "preview") != "preview":
-            self.say("The bridge is on Midnight preview: MIDNIGHT_NETWORK=preview for this goal (it was %s)."
-                     % ol.printable(os.environ["MIDNIGHT_NETWORK"])[:20])
-        os.environ["MIDNIGHT_NETWORK"] = "preview"
+        """This machine's own bridge-config.json: its values are what the cold scripts check against (the hot side never
+        sends a config), its networks are every script's (MIDNIGHT_NETWORK is set from it)."""
         try:
             c = json.loads(of.slurp(BRIDGE_CONFIG))
             lock, asset, contract = c["cardano"]["lockAddress"], c["cardano"]["asset"], c["midnight"]["contractAddress"]
             hot_share = c["cardano"]["hotShareKeyHashHex"]
+            cnet, mnet = c["cardano"]["network"], c["midnight"]["network"]
             if c.get("kind") != "bridge-config" or len(c["sizes"]) != 3:
                 raise ValueError
         except (OSError, ValueError, KeyError, TypeError):
             raise Stop("no usable %s here: run the bridge goals in the cold bridge folder, which holds it (README section 16)" % BRIDGE_CONFIG)
-        self.say("Bridge (%s here): Cardano preprod <-> Midnight preview" % BRIDGE_CONFIG)
+        if mnet not in BRIDGE_PAIRS.get(cnet, ()):
+            raise Stop("%s names Cardano %s and Midnight %s: not a pair these scripts bridge. Nothing was sent."
+                       % (BRIDGE_CONFIG, ol.printable(str(cnet))[:12], ol.printable(str(mnet))[:12]))
+        if "mainnet" in (cnet, mnet) and os.environ.get("ALLOW_MAINNET") != "1":
+            raise Stop("this bridge is on MAINNET, which moves real funds: set ALLOW_MAINNET=1 in this terminal to go on. Nothing was sent.")
+        if os.environ.get("MIDNIGHT_NETWORK", mnet) != mnet:
+            self.say("This bridge is on Midnight %s: MIDNIGHT_NETWORK=%s for this goal (it was %s)."
+                     % (mnet, mnet, ol.printable(os.environ["MIDNIGHT_NETWORK"])[:20]))
+        os.environ["MIDNIGHT_NETWORK"] = mnet
+        self.cardano_net, self.midnight_net = cnet, mnet
+        self.say("Bridge (%s here): Cardano %s <-> Midnight %s%s" % (BRIDGE_CONFIG, cnet, mnet, "   ** MAINNET: real funds **" if cnet == "mainnet" else ""))
         self.say("  lock address (2-of-2): %s" % lock)
         self.say("  bridged:               %s" % ("ADA itself (lovelace)" if asset == "lovelace" else "%s (token %s...)" % (of.unit_name(asset), asset[:24])))
         self.say("  sizes:                 %s %s" % (", ".join(of.size_labels(c["sizes"])), of.unit_name(asset)))
@@ -812,7 +832,7 @@ class Cold:
 
     def lock(self, size, to=None):
         """G6 lock: `size` of the bridged token from the cold Cardano wallet to the lock address, to be minted shielded to
-        this wallet's preview address (or `to`). The destination is sealed here (bridge-seal) and cardano-sign checks the
+        this wallet's own shielded address (or `to`). The destination is sealed here (bridge-seal) and cardano-sign checks the
         lock carries exactly that seal, that size, and that lock address."""
         self.need_cardano()
         config = self.bridge()
@@ -824,7 +844,7 @@ class Cold:
             to = self.wallet["shielded"]
             self.say("Mint to: this wallet's own shielded address, %s" % to)
         else:
-            to = self.recipient(to, "shielded", "preview")
+            to = self.recipient(to, "shielded", self.midnight_net)
         me = self.cardano_panel()
         p = subprocess.run([self.node, seal, to, "--config", BRIDGE_CONFIG], env=only_env(()), stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
@@ -838,7 +858,7 @@ class Cold:
         self.say("\nRunning cardano-sign here. It refuses anything but a lock of %s %s to %s carrying the destination "
                  "sealed here; check its summary; it asks for SIGN.\n" % (size, of.unit_name(config["cardano"]["asset"]), config["cardano"]["lockAddress"]))
         r = self.cardano_sign(folder, [script, unsigned, "--expect-lock", BRIDGE_CONFIG, "--expect-size", size,
-                                       "--expect-sealed", m.group(1)])
+                                       "--expect-sealed", m.group(1), "--network", self.cardano_net])
         if r.get("result") == "submitted":
             self.say("Once it has 10 confirmations on Cardano, the operator mints it: optical_cold.py mint")
         return r
@@ -1270,7 +1290,7 @@ def main(argv=None):
     p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
     p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
     p.add_argument("--public", default="cold-public.json")
-    bridge_usage = {"lock": "<size 1|10|100> [--to <mn_shield-addr_preview... or name>]", "mint": "", "burn": "<size 1|10|100> <addr_test1... or name>",
+    bridge_usage = {"lock": "<size> [--to <mn_shield-addr... or name>]", "mint": "", "burn": "<size> <Cardano address or name>",
                     "payout": "", "mark-paid": "", "settle": "[--max-payouts n]",
                     "tranche-pay": "[--count n] [--first min] [--last min] [--gap min] [--valid-min min]"}
     for name, usage in bridge_usage.items():
@@ -1278,9 +1298,9 @@ def main(argv=None):
         if name in ("lock", "burn"):
             p.add_argument("size", help="one of the bridge's fixed sizes, in whole units (1, 10 or 100 for tUSDM; see bridge-config.json)")
         if name == "lock":
-            p.add_argument("--to", help="the Midnight preview shielded address to mint to (default: this wallet's own, from COLD_MNEMONIC)")
+            p.add_argument("--to", help="the Midnight shielded address to mint to, on the bridge's network (default: this wallet's own, from COLD_MNEMONIC)")
         if name == "burn":
-            p.add_argument("recipient", help="the Cardano preprod address to be paid (addr_test1...) or a name in the address book")
+            p.add_argument("recipient", help="the Cardano address to be paid, on the bridge's network, or a name in the address book")
         if name == "settle":
             p.add_argument("--max-payouts", type=int, help="pay at most this many burns this round, chosen at random (default: all)")
         if name == "tranche-pay":

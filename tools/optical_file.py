@@ -81,8 +81,8 @@ def check_content(kind, data):
     if kind == "btranche" and not (isinstance(value.get("payouts"), list) and 1 <= len(value["payouts"]) <= TRANCHE_MAX
                                    and all(isinstance(p, dict) and p.get("kind") == "bridge-payout" for p in value["payouts"])):
         raise FileError('a btranche must be {"kind": "bridge-tranche", "payouts": 1 to %d bridge-payouts}' % TRANCHE_MAX)
-    if kind in ("cunsigned", "cwitness") and value.get("network") != "preprod":
-        raise FileError("a %s file must be for Cardano preprod" % kind)
+    if kind in ("cunsigned", "cwitness") and value.get("network") not in ("preprod", "mainnet"):
+        raise FileError("a %s file must be for Cardano preprod or mainnet" % kind)
 
 
 # A bridge size by name, in whole units ("1", "50", "2.5"); bridge-lock checks it against the bridge's own sizes.

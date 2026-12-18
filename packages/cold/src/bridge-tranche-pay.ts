@@ -23,12 +23,13 @@ import { heldNow, readHeld, writeHeld } from './bridgeheld.js';
 import { bridgeIndexOf, deriveOperatorKeys, openAsOperator, operatorCommitmentOf, sealToOperator } from './bridgeops.js';
 import { type PayoutInput, buildPayout, signPayout } from './bridgepayout.js';
 import { type HeldPayout, type TrancheFile, HELD_FILE, TRANCHE_MAX, addHeld, pickWindows, WINDOW_MAX_MIN } from './bridgetranche.js';
-import { preprodSlotOf, preprodTimeOf } from './cardano.js';
+import { slotOf, timeOf } from './cardano.js';
 import { toHex } from './hex.js';
 import { sha256hex } from './mqr.js';
 import { localStamp } from './timefmt.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
 import { unitsText } from './bridgeunit.js';
+import { type BridgeNetworks, bridgeNetworksOf } from './bridgenet.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -56,18 +57,20 @@ const input = JSON.parse(readFileSync(flag('input', 'bridge-payout-input.json'),
 if (config?.kind !== 'bridge-config') stop('The config is not a bridge-config file.');
 let index = 0;
 let pins: ReturnType<typeof bridgePinsFor>;
+let nets: BridgeNetworks;
 try {
   index = bridgeIndexOf(config);
-  pins = bridgePinsFor('preview', index);
+  nets = bridgeNetworksOf(config, process.env.ALLOW_MAINNET === '1');
+  pins = bridgePinsFor(nets.midnight, index);
 } catch (e) {
   stop(`The config: ${e instanceof Error ? e.message : String(e)}`);
 }
-const pinned = pins!.contracts.preview!;
+const pinned = pins!.contracts[nets!.midnight]!;
 if (config.midnight?.contractAddress !== pinned) stop(`The config is not for bridge ${index}'s pinned contract.`);
 if (input.kind !== 'bridge-payout-input' || input.version !== 1 || input.contractAddress !== pinned || input.lockAddress !== config.cardano.lockAddress || input.lockScriptHex !== config.cardano.lockScriptHex || input.asset !== config.cardano.asset) {
   stop('The payout input is not for this bridge (its contract, lock address, lock script or token differ from the config).');
 }
-const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), 'preview', new Date(), pins!);
+const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), nets!.midnight, new Date(), pins!);
 type Burn = { amount: bigint; dest: Uint8Array };
 const { ledger } = await importPinnedContract<{ ledger: (s: unknown) => { operator: Uint8Array; burns: { [Symbol.iterator](): Iterator<[Uint8Array, Burn]> } } }>(
   flag('bridge', 'bridge'),
@@ -98,7 +101,7 @@ for (const p of input.payouts) {
 }
 const heldBurns = new Set(held.map((h) => h.burn));
 const toPay = [...onChain.burns].map(([id, b]) => ({ id: toHex(id), amount: b.amount, dest: b.dest })).filter((b) => !paid.has(b.id) && !heldBurns.has(b.id));
-console.log(`Network:   Cardano preprod, Midnight preview`);
+console.log(`Network:   ${nets!.label}`);
 console.log(`Contract:  bridge ${index}, ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago)`);
 console.log(`Burns:     ${toPay.length} waiting to be paid${held.length ? `; ${held.length} more with a payout already held (${heldFile}), left alone` : ''}`);
 if (toPay.length === 0) {
@@ -125,7 +128,7 @@ const made: Made[] = [];
 for (const [i, burn] of chosen.entries()) {
   let destination: string;
   try {
-    destination = CSL.Address.from_bytes(openAsOperator(op.encryptionSecret, burn.dest)).to_bech32('addr_test');
+    destination = CSL.Address.from_bytes(openAsOperator(op.encryptionSecret, burn.dest)).to_bech32(nets!.prefix);
   } catch (e) {
     stop(`Burn ${burn.id.slice(0, 16)}…: its destination does not open (${e instanceof Error ? e.message : String(e)}). Nothing was signed.`);
   }
@@ -149,7 +152,7 @@ for (const [i, burn] of chosen.entries()) {
   made.push({ burn, destination: destination!, fromSlot, ttlSlot, built: built! });
 }
 
-const at = (slot: number) => localStamp(preprodTimeOf(slot));
+const at = (slot: number) => localStamp(timeOf(nets!.cardano, slot));
 const tusdm = (u: bigint) => unitsText(u, config.cardano.asset);
 const longest = Math.min(2 * validMin, WINDOW_MAX_MIN);
 console.log(`\nTranche:   ${made.length} payout(s) held for later, each valid ${validMin === longest ? `${validMin} min` : `${validMin} to ${longest} min (its own length)`} from its opening; the hot side submits each when it opens.`);
@@ -185,7 +188,7 @@ const tranche: TrancheFile = {
 // Recorded before the file is written: a payout that leaves this machine is always in the record.
 writeHeld(
   addHeld(readHeld(heldFile), made.map((m) => ({ burn: m.burn.id, txHash: m.built.bodyHashHex, amount: m.burn.amount.toString(), fromSlot: m.fromSlot, ttlSlot: m.ttlSlot, spent: m.built.spent })),
-    input.tipSlot, preprodSlotOf(new Date()), new Set(input.payouts.map((p) => p.txHash))),
+    input.tipSlot, slotOf(nets!.cardano, new Date()), new Set(input.payouts.map((p) => p.txHash))),
   heldFile,
 );
 const text = JSON.stringify(tranche, null, 2) + '\n';

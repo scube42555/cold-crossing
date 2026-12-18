@@ -1,4 +1,4 @@
-// The bridge's payout on Cardano preprod (BRIDGE-DESIGN.md phase B4, step c): paying a burn out of the 2-of-2 lock
+// The bridge's payout on Cardano (preprod or mainnet, as the lock address is) (BRIDGE-DESIGN.md phase B4, step c): paying a burn out of the 2-of-2 lock
 // address. Pure functions, no I/O; the CSL module is passed in (cardano.ts).
 //
 // Who does what. The hot side gathers public data (payout-input: the lock address's and the fee wallet's coins, the
@@ -13,7 +13,11 @@
 import type * as CSLNode from '@emurgo/cardano-serialization-lib-nodejs';
 import { SEALED_LENGTH } from './bridgeops.js';
 import { bridgedIn, isAda, onlyBridged, unitsText } from './bridgeunit.js';
-import { type CSL, type CardanoParams, type CardanoUtxo, amountText, preprodTimeOf } from './cardano.js';
+import { type CSL, type CardanoNetwork, type CardanoParams, type CardanoUtxo, CARDANO_NETWORKS, amountText, timeOf } from './cardano.js';
+
+/** The network an address is on (its network id): how a payout knows its prefix and slot clock from the lock address. */
+export const networkOfAddress = (csl: CSL, address: string): CardanoNetwork =>
+  csl.Address.from_bech32(address).network_id() === CARDANO_NETWORKS.mainnet.id ? 'mainnet' : 'preprod';
 
 export const PAYOUT_METADATA_LABEL = 8546;
 
@@ -132,6 +136,10 @@ export const buildPayout = (
   const builder = csl.TransactionBuilder.new(config);
   const script = csl.NativeScript.from_hex(input.lockScriptHex);
   const lockAddr = csl.Address.from_bech32(input.lockAddress);
+  const net = networkOfAddress(csl, input.lockAddress);
+  for (const [what, a] of [['fee wallet', input.feeAddress], ['destination', opts.destination]] as const) {
+    if (networkOfAddress(csl, a) !== net) throw new Error(`The ${what} ${a.slice(0, 20)}… is not on ${CARDANO_NETWORKS[net].label}, as the lock address is.`);
+  }
   if (lockAddr.payment_cred()?.to_scripthash()?.to_hex() !== script.hash().to_hex()) throw new Error('The lock script does not match the lock address.');
   const feeAddr = csl.Address.from_bech32(input.feeAddress);
   const feeKey = feeAddr.payment_cred()?.to_keyhash();
@@ -224,13 +232,13 @@ export const buildPayout = (
   const lines = [`From lock: ${chosen.length} coin(s) at ${input.lockAddress}, ${ada ? unitsText(have, input.asset) : `${have} of the token`}`];
   for (let i = 0; i < outs.len(); i++) {
     const o = outs.get(i);
-    const a = o.address().to_bech32('addr_test');
+    const a = o.address().to_bech32(CARDANO_NETWORKS[net].prefix);
     const m = outputTotals(csl, o, input.asset);
     const role = a === opts.destination ? 'Pay to:  ' : a === input.lockAddress ? 'Back to lock:' : a === input.feeAddress ? 'Fee change:' : 'OTHER:   ';
     lines.push(`${role} ${a}  ${amountText(m)}`);
   }
   lines.push(`Fee:       ${(Number(body.fee().to_str()) / 1e6).toFixed(6)} ADA, from the fee wallet ${input.feeAddress}`);
-  const at = (slot: number) => `slot ${slot}, ${preprodTimeOf(slot).toISOString().replace('.000Z', 'Z')}`;
+  const at = (slot: number) => `slot ${slot}, ${timeOf(net, slot).toISOString().replace('.000Z', 'Z')}`;
   if (opts.validFromSlot !== undefined) lines.push(`Opens:     ${at(opts.validFromSlot)} (the chain refuses it before then)`);
   lines.push(`Expires:   ${at(opts.ttlSlot)}`);
   return { txHex: tx.to_hex(), bodyHashHex, lines, spent: [...chosen, ...feeUsed].map((u) => `${u.txHash}#${u.index}`) };
@@ -354,7 +362,7 @@ export const heldFromReport = (
       const outs = body.outputs();
       for (let j = 0; j < outs.len(); j++) {
         const o = outs.get(j);
-        const to = o.address().to_bech32('addr_test');
+        const to = o.address().to_bech32(CARDANO_NETWORKS[networkOfAddress(csl, opts.lockAddress)].prefix);
         // Back to the lock is not paid out; with ADA the fee wallet's change is lovelace too, and is not paid out either.
         if (to === opts.lockAddress || (isAda(opts.asset) && to === opts.feeAddress)) continue;
         amount += bridgedInOutput(csl, o, opts.asset);

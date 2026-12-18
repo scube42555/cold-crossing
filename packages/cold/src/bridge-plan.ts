@@ -23,12 +23,13 @@ import type { PayoutInput } from './bridgepayout.js';
 import { heldNow } from './bridgeheld.js';
 import { booksLines, checkYoung, heldOnCardano, lockId, makePlan } from './bridgesettle.js';
 import { HELD_FILE } from './bridgetranche.js';
-import { preprodTimeOf } from './cardano.js';
+import { timeOf } from './cardano.js';
 import { localStamp } from './timefmt.js';
 import { NETWORK } from './config.js';
 import { toHex } from './hex.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
 import { unitName, unitsText } from './bridgeunit.js';
+import { type BridgeNetworks, bridgeNetworksHere } from './bridgenet.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -38,7 +39,6 @@ const stop = (why: string): never => {
   console.error(why);
   process.exit(1);
 };
-if (NETWORK !== 'preview') stop('The bridge is on Midnight Preview: set MIDNIGHT_NETWORK=preview.');
 // The bridged unit's name (ADA or the token's), from the config read below; used only after it is read.
 const tusdm = (q: bigint): string => unitsText(q, config.cardano.asset);
 
@@ -47,13 +47,15 @@ const config = JSON.parse(readFileSync(flag('config', 'bridge-config.json'), 'ut
 if (config?.kind !== 'bridge-config') stop('The config is not a bridge-config file.');
 let index = 0;
 let pins: ReturnType<typeof bridgePinsFor>;
+let nets: BridgeNetworks;
 try {
   index = bridgeIndexOf(config);
-  pins = bridgePinsFor('preview', index);
+  nets = bridgeNetworksHere(config, NETWORK, process.env.ALLOW_MAINNET === '1');
+  pins = bridgePinsFor(nets.midnight, index);
 } catch (e) {
   stop(`The config: ${e instanceof Error ? e.message : String(e)}`);
 }
-const pinned = pins!.contracts.preview!;
+const pinned = pins!.contracts[nets!.midnight]!;
 if (config.midnight?.contractAddress !== pinned) stop(`The config is not for bridge ${index}'s pinned contract.`);
 const pending = JSON.parse(readFileSync(flag('pending', 'bridge-pending.json'), 'utf8')) as BridgePending;
 if (pending.kind !== 'bridge-pending' || pending.version !== 1 || pending.contractAddress !== pinned || pending.lockAddress !== config.cardano.lockAddress) {
@@ -63,7 +65,7 @@ const input = JSON.parse(readFileSync(flag('input', 'bridge-payout-input.json'),
 if (input.kind !== 'bridge-payout-input' || input.version !== 1 || input.contractAddress !== pinned || input.lockAddress !== config.cardano.lockAddress || input.asset !== config.cardano.asset) {
   stop('The payout input is not for this bridge (its contract, lock address or token differ from the config).');
 }
-const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), 'preview', new Date(), pins!);
+const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), nets!.midnight, new Date(), pins!);
 // Young locks: counted only if the lock coins hold them (a wrong list from the hot side could hide a real difference).
 const sizes: unknown = config.sizes;
 if (!Array.isArray(sizes) || !sizes.every((x) => typeof x === 'string')) stop('The config has no list of sizes.');
@@ -120,7 +122,7 @@ const plan = makePlan(
 const out = flag('out', 'bridge-settle-plan.json');
 writeFileSync(out, JSON.stringify(plan, null, 2) + '\n');
 
-console.log(`Network:   Midnight ${NETWORK}, Cardano preprod`);
+console.log(`Network:   ${nets!.label}`);
 console.log(`Contract:  bridge ${index}, ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.mints} mint(s) so far, ${tusdm(onChain.totalMinted)} outstanding)`);
 console.log(`Scan:      ${pending.locks.length} lock(s) at least the scan's depth, ${pending.rejected.length} rejected; scanned ${pending.scannedAt}`);
 for (const r of pending.rejected) console.log(`  REJECTED lock ${r.txHash.slice(0, 16)}…#${r.index}: ${r.reason}`);
@@ -130,7 +132,7 @@ if (young.length) {
   console.log(`Young:     ${young.length} lock(s) fewer than ${pending.depth} blocks deep: in the books, minted by a later round${young.map((y) => `\n  lock ${y.lock.slice(0, 16)}…#${y.lock.split('#')[1]}  ${tusdm(y.amount)}  ${y.depth} of ${pending.depth} blocks`).join('')}`);
 }
 if (heldWaiting.length) {
-  const at = (s: number) => localStamp(preprodTimeOf(s));
+  const at = (s: number) => localStamp(timeOf(nets!.cardano, s));
   console.log(`Held:      ${heldWaiting.length} burn(s) with a payout held for later (tranche): in the books, not paid again${heldWaiting.map((b) => `\n  burn ${b.id.slice(0, 16)}…  ${tusdm(b.amount)}  opens ${at(heldByBurn.get(b.id)!.fromSlot)}, closes ${at(heldByBurn.get(b.id)!.ttlSlot)}`).join('')}`);
 }
 console.log(`To mark:   ${toMark.length} burn(s) paid on Cardano${toMark.map((b) => `\n  burn ${b.id.slice(0, 16)}…  paid in ${paidOnCardano.get(b.id)!.slice(0, 16)}…`).join('')}`);

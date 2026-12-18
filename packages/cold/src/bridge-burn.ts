@@ -17,7 +17,7 @@ import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
 import * as R from '@midnight-ntwrk/compact-runtime';
 import { bridgePinsFor } from './bridgecontracts.js';
 import { MAX_SEALED_PAYLOAD, bridgeIndexOf, sealToOperator } from './bridgeops.js';
-import { CARDANO_NETWORK_ID } from './cardano.js';
+import { CARDANO_NETWORKS } from './cardano.js';
 import { buildContractCall } from './coldcontract.js';
 import { balancesOf, planSpend, rebuildFromFeed, spendTtl } from './coldshielded.js';
 import { NETWORK } from './config.js';
@@ -28,6 +28,7 @@ import { checkFinal, importCheckedContract, loadKeyFiles, proveCall, readContrac
 import { assertFeedFor, feedDeadline, inspectFeed } from './zswapfeed.js';
 import { nameNote, takeName } from './recipientname.js';
 import { sizeLabels, unitName } from './bridgeunit.js';
+import { type BridgeNetworks, bridgeNetworksHere } from './bridgenet.js';
 
 const startedAt = Date.now();
 const argv = process.argv.slice(2);
@@ -57,7 +58,6 @@ const stop = (why: string): never => {
   console.error(why);
   process.exit(1);
 };
-if (NETWORK !== 'preview') stop('The bridge is on Midnight Preview: set MIDNIGHT_NETWORK=preview.');
 if (!sizeText || !cardanoAddress) stop('Usage: node dist/bridge-burn.js <size: one of the bridge sizes, e.g. 1|10|100> <Cardano preprod address addr_test1...> [--zswap-feed <file>] [--feed <file>] [--bridge <dir>] [--out <file>]');
 
 // ---- Untrusted inputs first, before any key is touched. ----
@@ -66,27 +66,29 @@ const config = JSON.parse(readFileSync(configPath, 'utf8'));
 if (config?.kind !== 'bridge-config') stop(`${configPath} is not a bridge-config file.`);
 let index = 0;
 let pins: ReturnType<typeof bridgePinsFor>;
+let nets: BridgeNetworks;
 try {
   index = bridgeIndexOf(config);
-  pins = bridgePinsFor(NETWORK, index);
+  nets = bridgeNetworksHere(config, NETWORK, process.env.ALLOW_MAINNET === '1');
+  pins = bridgePinsFor(nets.midnight, index);
 } catch (e) {
   stop(`${configPath}: ${e instanceof Error ? e.message : String(e)}`);
 }
-const pinned = pins!.contracts[NETWORK]!;
+const pinned = pins!.contracts[nets!.midnight]!;
 if (config.midnight?.contractAddress !== pinned) stop(`${configPath} is not the config of bridge ${index}'s pinned contract ${pinned}.`);
 const labels = sizeLabels(config.sizes);
 const sizeIndex = labels.indexOf(sizeText!);
 if (sizeIndex < 0) stop(`The size must be ${labels.join(', ')} (${unitName(config.cardano.asset)}): the bridge only takes its fixed sizes.`);
 const amount = BigInt(config.sizes[sizeIndex]);
-// The Cardano address to pay: a test-network address, sealed to the operator as its raw bytes.
+// The Cardano address to pay: an address of the bridge's Cardano network, sealed to the operator as its raw bytes.
 let destBytes: Uint8Array;
 try {
   const a = CSL.Address.from_bech32(cardanoAddress!.trim());
-  if (a.network_id() !== CARDANO_NETWORK_ID) throw new Error('not a test-network address');
-  if (a.payment_cred()?.to_keyhash() === undefined) throw new Error('not a key address (a wallet address addr_test1q... or addr_test1v...)');
+  if (a.network_id() !== CARDANO_NETWORKS[nets!.cardano].id) throw new Error(`not a ${CARDANO_NETWORKS[nets!.cardano].label} address`);
+  if (a.payment_cred()?.to_keyhash() === undefined) throw new Error(`not a key address (a wallet address ${nets!.prefix}1q... or ${nets!.prefix}1v...)`);
   destBytes = a.to_bytes();
 } catch (e) {
-  stop(`${cardanoAddress}: not a Cardano preprod wallet address (${e instanceof Error ? e.message : String(e)}).`);
+  stop(`${cardanoAddress}: not a ${CARDANO_NETWORKS[nets!.cardano].label} wallet address (${e instanceof Error ? e.message : String(e)}).`);
 }
 if (destBytes!.length > MAX_SEALED_PAYLOAD) stop('That Cardano address is too long to seal.');
 const sealed = sealToOperator(Uint8Array.from(Buffer.from(config.operator.encryptionPublicKeyHex, 'hex')), destBytes!);
@@ -136,11 +138,11 @@ try {
 }
 
 console.log(`Started:   ${localStamp(new Date(startedAt))}`);
-console.log(`Network:   Midnight ${NETWORK}`);
+console.log(`Network:   ${nets!.label}`);
 console.log(`Contract:  bridge ${index}, ${feed.contractAddress} (pinned; feed read ${ageMinutes.toFixed(0)} min ago; ${onChain.totalMinted} units out)`);
 console.log(`Holds:     ${have?.total ?? 0n} units of the bridged token in ${have?.count ?? 0} coin(s), found in the zswap feed`);
 console.log(`Burn:      ${amount} units (${sizeText} ${unitName(config.cardano.asset)}); spends ${plan.inputs.length} coin(s) (${plan.inputs.map((c) => c.value).join(' + ')}), change ${plan.change} back to this wallet`);
-console.log(`Pay to:    ${cardanoAddress}${nameNote(recipientName)}  on Cardano preprod (sealed to the operator: only the operator reads it)`);
+console.log(`Pay to:    ${cardanoAddress}${nameNote(recipientName)}  on ${CARDANO_NETWORKS[nets!.cardano].label} (sealed to the operator: only the operator reads it)`);
 console.log(`Expires:   ${localStamp(ttl)}  (the zswap feed's root is valid until ${localStamp(feedDeadline(zfeed))})`);
 console.log('Proving:   here, in WebAssembly: about 10 minutes on a fast laptop, 12 to 13 on Tails (12 min 39 s, 2026-12-14)');
 console.log("Fee:       paid by the hot machine's sponsor wallet; the operator pays the Cardano side");
@@ -196,6 +198,6 @@ try {
 if (Date.now() >= ttl.getTime()) stop(`Proving finished after the expiry (${localStamp(ttl)}). Nothing was written; make new feeds and try again.`);
 writeFileSync(outPath, toHex(bytes!), { mode: 0o600 });
 console.log(`Wrote ${outPath} (${bytes!.length} bytes, sha256 ${sha256hex(bytes!)}): zswap proofs verify and the shielded part balances; the contract's proof is checked by the node.`);
-console.log(`Take it to the hot machine: MIDNIGHT_NETWORK=preview sponsor-submit before ${localStamp(ttl)}.`);
+console.log(`Take it to the hot machine: MIDNIGHT_NETWORK=${NETWORK} sponsor-submit before ${localStamp(ttl)}.`);
 console.log(`Finished:  ${localStamp(new Date())}  (total ${elapsed(Date.now() - startedAt)})`);
 process.exit(0);

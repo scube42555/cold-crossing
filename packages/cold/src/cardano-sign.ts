@@ -1,9 +1,10 @@
-// Cold: check and sign a Cardano preprod transfer built by the hot machine (BRIDGE-DESIGN.md phase B2). Offline.
+// Cold: check and sign a Cardano transfer built by the hot machine (BRIDGE-DESIGN.md phase B2). Offline.
+// Cardano preprod unless --network mainnet (which also needs ALLOW_MAINNET=1): this machine's choice, never the file's.
 //   read -rs COLD_CARDANO_MNEMONIC; export COLD_CARDANO_MNEMONIC
 //   read -rs COLD_CARDANO_PASSPHRASE; export COLD_CARDANO_PASSPHRASE   only if the wallet has a "25th word" (cardano-address
 //                                                                       --passphrase from-utf8); compare the address first
-//   node dist/cardano-sign.js [cardano-unsigned.json] [--out cardano-witness.json] [--expect-to <addr_test1...> --expect-ada <amount>]
-//   node dist/cardano-sign.js --address        prints this wallet's Cardano preprod address and signs nothing
+//   node dist/cardano-sign.js [cardano-unsigned.json] [--out cardano-witness.json] [--network preprod|mainnet] [--expect-to <addr...> --expect-ada <amount>]
+//   node dist/cardano-sign.js --address        prints this wallet's Cardano address (of --network) and signs nothing
 // --expect-to/--expect-ada (the optical `ada` goal, where the cold side asked for the payment): refused unless the
 // transaction makes exactly that one payment, in ADA, besides change.
 //   ... --expect-lock bridge-config.json --expect-size <a size: 1|10|100 for tUSDM> --expect-sealed <hex>     (the optical `lock` goal)
@@ -18,14 +19,14 @@ import { createInterface } from 'node:readline/promises';
 import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import { mnemonicToEntropy, validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { type CardanoUnsigned, type ExpectedPayment, checkTransfer, deriveCardanoAccount, signTransfer } from './cardano.js';
+import { type CardanoNetwork, type CardanoUnsigned, type ExpectedPayment, CARDANO_NETWORKS, cardanoNetworkOf, checkTransfer, deriveCardanoAccount, signTransfer } from './cardano.js';
 import { sha256hex } from './mqr.js';
 import { BRIDGE_METADATA_LABEL, lockMetadata } from './bridgeops.js';
 import { nameNote, takeName } from './recipientname.js';
 import { isAda, isBridgeAsset, sizeLabels } from './bridgeunit.js';
 
 const args = process.argv.slice(2);
-const valued = new Set(['--out', '--name', '--expect-to', '--expect-ada', '--expect-lock', '--expect-size', '--expect-sealed']);
+const valued = new Set(['--out', '--network', '--name', '--expect-to', '--expect-ada', '--expect-lock', '--expect-size', '--expect-sealed']);
 const opts: Record<string, string> = {};
 const positional: string[] = [];
 for (let i = 0; i < args.length; i++) {
@@ -42,6 +43,14 @@ for (let i = 0; i < args.length; i++) {
   } else if (a !== '--address') positional.push(a);
 }
 const out = opts['--out'] ?? 'cardano-witness.json';
+let network: CardanoNetwork = 'preprod';
+try {
+  network = cardanoNetworkOf(opts['--network'] ?? 'preprod', process.env.ALLOW_MAINNET === '1');
+} catch (e) {
+  console.error(`--network: ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(2);
+}
+const netLabel = CARDANO_NETWORKS[network].label;
 if ('--name' in opts) {
   try {
     takeName(['--name', opts['--name']!]);
@@ -72,6 +81,10 @@ if ('--expect-lock' in opts || '--expect-size' in opts || '--expect-sealed' in o
     console.error(`${opts['--expect-lock']} is not a bridge-config file.`);
     process.exit(2);
   }
+  if (config.cardano.network !== network) {
+    console.error(`${opts['--expect-lock']} is a bridge on Cardano ${String(config.cardano.network).slice(0, 12)}, and this signs for ${netLabel} (--network).`);
+    process.exit(2);
+  }
   const sizeIndex = sizeLabels(config.sizes).indexOf(opts['--expect-size']!);
   if (sizeIndex < 0) {
     console.error(`--expect-size must be one of the bridge's sizes: ${sizeLabels(config.sizes).join(', ')}.`);
@@ -99,7 +112,7 @@ if (!validateMnemonic(phrase, wordlist)) {
   console.error('COLD_CARDANO_MNEMONIC is not a valid recovery phrase (a word or the checksum is wrong).');
   process.exit(2);
 }
-const me = deriveCardanoAccount(CSL, mnemonicToEntropy(phrase, wordlist), false, 0, passphrase);
+const me = deriveCardanoAccount(CSL, mnemonicToEntropy(phrase, wordlist), network === 'mainnet', 0, passphrase);
 // Said either way, never the value: a wrong or missing passphrase gives another wallet, with another address.
 console.log(passphrase ? 'Cardano passphrase: set (COLD_CARDANO_PASSPHRASE; the address depends on it)' : 'Cardano passphrase: none');
 if (args.includes('--address')) {
@@ -111,12 +124,12 @@ const u = JSON.parse(raw.toString('utf8')) as CardanoUnsigned;
 console.log(`Read ${file}: ${raw.length} bytes, SHA-256 ${sha256hex(raw).slice(0, 16)}... (compare with what the hot machine printed)`);
 let checked;
 try {
-  checked = checkTransfer(CSL, u, me, new Date(), expect);
+  checked = checkTransfer(CSL, u, me, new Date(), expect, network);
 } catch (e) {
   console.error(e instanceof Error ? e.message : String(e));
   process.exit(1);
 }
-console.log('Cardano preprod transfer:');
+console.log(`${netLabel} transfer:`);
 // The name beside the payment it names: only on the line paying the address asked for (--expect-to).
 for (const l of checked.lines) console.log(opts['--expect-to'] && l.startsWith('To:') && l.includes(` ${opts['--expect-to']} `) ? `${l}${nameNote(opts['--name'])}` : l);
 const rl = createInterface({ input: process.stdin, output: process.stdout });

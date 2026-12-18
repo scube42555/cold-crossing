@@ -16,6 +16,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pinnedBridgeIndex } from './bridgecontracts.js';
 import { bridgeIndexOf } from './bridgeops.js';
+import { netsOfConfig } from './bridgenetcli.js';
 
 const dist = import.meta.dirname;
 const ci = process.argv.indexOf('--config');
@@ -25,13 +26,14 @@ if (!existsSync(config)) {
   process.exit(2);
 }
 const parsed = JSON.parse(readFileSync(config, 'utf8'));
+const nets = netsOfConfig(parsed, config);
 const address = parsed?.midnight?.contractAddress;
 const index = bridgeIndexOf(parsed);
-if (pinnedBridgeIndex('preview', address) !== index) {
+if (pinnedBridgeIndex(nets.midnight, address) !== index) {
   console.error(`${config} does not name bridge ${index}'s pinned contract (npm run pin:bridge with this config, then rebuild).`);
   process.exit(2);
 }
-console.log(`Bridge ${index}: contract ${address}`);
+console.log(`Bridge ${index} (${nets.label}): contract ${address}`);
 const hotPhrase = process.env.BRIDGE_HOT_MNEMONIC;
 delete process.env.BRIDGE_HOT_MNEMONIC;
 
@@ -44,12 +46,12 @@ const run = (title: string, script: string, args: string[], extraEnv: Record<str
   }
 };
 
-run('1. Locks on Cardano preprod', 'bridge-scan.js', ['--config', config]);
+run(`1. Locks on Cardano ${nets.cardano}`, 'bridge-scan.js', ['--config', config]);
 if (hotPhrase) run('2. What a payout needs', 'bridge-payout-prep.js', ['--config', config], { BRIDGE_HOT_MNEMONIC: hotPhrase });
 else console.log('\n== 2. What a payout needs: skipped (BRIDGE_HOT_MNEMONIC is not set; only needed when a burn is waiting)');
-run('3. The bridge contract on Midnight Preview', 'hot-contract-feed.js', [address], { MIDNIGHT_NETWORK: 'preview' });
+run(`3. The bridge contract on Midnight ${nets.midnight}`, 'hot-contract-feed.js', [address], { MIDNIGHT_NETWORK: nets.midnight });
 if (existsSync('cold-shielded-txs.txt')) {
-  run("4. The cold wallet's shielded coins on Midnight Preview", 'hot-zswap-feed.js', ['--list', 'cold-shielded-txs.txt', '--out', 'cold-zswap.feed.json'], { MIDNIGHT_NETWORK: 'preview' });
+  run(`4. The cold wallet's shielded coins on Midnight ${nets.midnight}`, 'hot-zswap-feed.js', ['--list', 'cold-shielded-txs.txt', '--out', 'cold-zswap.feed.json'], { MIDNIGHT_NETWORK: nets.midnight });
 } else console.log("\n== 4. The cold wallet's coins: skipped (no cold-shielded-txs.txt here)");
 
 const files: [string, string, string][] = [

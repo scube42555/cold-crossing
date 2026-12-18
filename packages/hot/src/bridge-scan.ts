@@ -11,6 +11,7 @@ import { demeter, tip } from './demeter.js';
 import { sha256hex } from './mqr.js';
 import { localStamp } from './timefmt.js';
 import { unitsText } from './bridgeunit.js';
+import { netsOfConfig } from './bridgenetcli.js';
 
 const flag = (name: string): string | undefined => {
   const i = process.argv.indexOf(`--${name}`);
@@ -20,6 +21,7 @@ const configFile = flag('config') ?? 'bridge-config.json';
 const depth = Number(flag('confirmations') ?? '10');
 const out = flag('out') ?? 'bridge-pending.json';
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
+const nets = netsOfConfig(config, configFile);
 if (config.kind !== 'bridge-config' || config.version !== 1 || !config.midnight?.contractAddress) {
   console.error(`${configFile} is not a bridge-config file with a deployed contract.`);
   process.exit(2);
@@ -29,7 +31,7 @@ if (!(Number.isInteger(depth) && depth >= 1 && depth <= 2160)) {
   process.exit(2);
 }
 const lockAddress: string = config.cardano.lockAddress;
-const d = demeter();
+const d = demeter(nets.cardano);
 const t = await tip(d);
 type AddrTx = { tx_hash: string; block_height: number; block_time: number };
 const history: AddrTx[] = [];
