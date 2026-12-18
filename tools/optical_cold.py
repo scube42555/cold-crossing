@@ -36,6 +36,10 @@ the hot side runs optical_hot.py --bridge in its bridge folder. Each script gets
     python3 tools/optical_cold.py settle [--max-payouts n]   (G7) the operator's round: bridge-plan lists the locks to
         mint, the burns to pay and those to mark and checks the books (stops if they differ); then every mint and
         payout in random order, then the marks, each its own act with its own word (MINT, PAY, MARK) and a fresh feed
+    python3 tools/optical_cold.py tranche-pay [--count n] [--first 30] [--last 2880] [--gap 20] [--valid-min 360]
+        (G8) payouts held for later: bridge-tranche-pay gives up to n burns (all, up to 20) a window each, opening at
+        a random time from --first to --last minutes ahead, at least --gap apart; one summary, PAY once; recorded in
+        bridge-held.json here (not paid again while held); the hot side submits each when its window opens
     common options: --node node, --dist <folder with the built scripts>, --book address-book.enc,
         --secrets <file>: the phrases from a file of NAME=value lines (COLD_MNEMONIC, COLD_PASSPHRASE, COLD_CARDANO_MNEMONIC,
         COLD_CARDANO_PASSPHRASE, BRIDGE_OPERATOR_MNEMONIC), read here and never exported: each script gets only its
@@ -106,6 +110,7 @@ BRIDGE_SIZES = ("1", "10", "100")
 SEALED = re.compile(r"^SEALED ((?:[0-9a-f]{2}){128})$", re.M)
 PENDING, PAYIN, PAYOUT = "bridge-pending.json", "bridge-payout-input.json", "bridge-payout.json"
 PLAN = "bridge-settle-plan.json"  # bridge-plan's, in the settle session folder; never sent
+TRANCHE = "bridge-tranche.json"  # G8 bridge-tranche-pay's, in the session folder; sent to the hot side
 NOT_PENDING = 3  # bridge-mint --lock and bridge-payout --burn: the item asked for is not waiting any more
 BOOKS_OFF = 4    # bridge-plan: the books do not balance
 CARDANO_PUBLIC = "cold-cardano.json"  # its address, kept beside cold-public.json and checked against the phrase
@@ -953,6 +958,37 @@ class Cold:
         self.link.end()
         return {"result": "settled", "minted": done["mint"], "paid": done["pay"], "marked": done["mark"]}
 
+    def tranche_pay(self, opts):
+        """G8 tranche-pay: the payout input and the contract feed from the hot side; bridge-tranche-pay here signs up to
+        20 payouts held for later, after one PAY, and records them in bridge-held.json before anything leaves; only
+        their file crosses. The hot side checks them and submits each when its window opens, on its own."""
+        self.need_operator()
+        config = self.bridge()
+        script = self.script("bridge-tranche-pay")
+        self.operator_panel(config)
+        folder = self.open("tranche-pay")
+        payin = self.get_file(folder, "bpayin", PAYIN, "the lock and fee coins and the payouts so far (bridge-payout-prep)")
+        feed = self.get_file(folder, "contractfeed", CONTRACT, "the bridge contract's state (hot-contract-feed)")
+        out = os.path.join(folder, TRANCHE)
+        argv = [script, "--config", BRIDGE_CONFIG, "--input", payin, "--feed", feed, "--out", out]
+        for name, value in opts:
+            if value is not None:
+                argv += ["--" + name, str(value)]
+        self.say("\nRunning bridge-tranche-pay here. Check every payout in its summary; it asks for PAY once.\n")
+        rc = self.run_script(argv, self.operator_env())
+        if rc != 0 or not os.path.isfile(out):
+            self.link.abort("cancelled")
+            raise Stop("bridge-tranche-pay wrote no tranche (exit %s): %s" % (rc, "no burn is waiting to be paid" if rc == NOT_PENDING else "nothing was sent"))
+        data = of.read_for_sending("btranche", out)
+        self.say("\nSending %s: %d bytes, SHA-256 %s..., about %.0f s or less." % (TRANCHE, len(data), of.short_sha(data), of.eta(len(data), self.link.baud)))
+        self.link.send("btranche", data)
+        self.say("Delivered. The hot side checks the signatures and starts submitting each payout when its window opens.")
+        r = self.take_receipt(folder)
+        if r.get("result") == "held":
+            self.say("After the last window, run settle: it marks the burns paid. A payout that misses its window is signed "
+                     "again once that window has closed (bridge-held.json keeps its burn from being paid twice until then).")
+        return r
+
     def plan(self, planner, folder, pending, payin, feed):
         """bridge-plan: what is pending, and the books. It asks nothing; its output is shown here as it is."""
         out = os.path.join(folder, PLAN)
@@ -1038,6 +1074,8 @@ class Cold:
         result = ol.printable(str(r.get("result", "?")))[:40]
         if result == "submitted":
             self.say("SUBMITTED: transaction %s" % ol.printable(str(r.get("tx", "?")))[:80])
+        elif result == "held":
+            self.say("HELD: %s payout(s), each submitted by the hot side when its window opens" % ol.printable(str(r.get("payouts", "?")))[:4])
         else:
             self.say("NOT SUBMITTED (%s): %s" % (result, ol.printable(str(r.get("reason", "")))[:300]))
         if r.get("note"):
@@ -1207,7 +1245,8 @@ def main(argv=None):
     p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
     p.add_argument("--public", default="cold-public.json")
     bridge_usage = {"lock": "<size 1|10|100> [--to <mn_shield-addr_preview... or name>]", "mint": "", "burn": "<size 1|10|100> <addr_test1... or name>",
-                    "payout": "", "mark-paid": "", "settle": "[--max-payouts n]"}
+                    "payout": "", "mark-paid": "", "settle": "[--max-payouts n]",
+                    "tranche-pay": "[--count n] [--first min] [--last min] [--gap min] [--valid-min min]"}
     for name, usage in bridge_usage.items():
         p = sub.add_parser(name, usage="%%(prog)s [options] %s" % usage, help="the bridge (run in the cold bridge folder)")
         if name in ("lock", "burn"):
@@ -1218,6 +1257,12 @@ def main(argv=None):
             p.add_argument("recipient", help="the Cardano preprod address to be paid (addr_test1...) or a name in the address book")
         if name == "settle":
             p.add_argument("--max-payouts", type=int, help="pay at most this many burns this round, chosen at random (default: all)")
+        if name == "tranche-pay":
+            p.add_argument("--count", type=int, help="at most this many burns, chosen at random (default: all waiting, up to 20)")
+            p.add_argument("--first", type=int, help="the earliest opening, in minutes from now (default 30)")
+            p.add_argument("--last", type=int, help="the latest opening, in minutes from now (default 2880, two days; at most 30 days)")
+            p.add_argument("--gap", type=int, help="minutes at least between two openings (default 20)")
+            p.add_argument("--valid-min", type=int, help="minutes each payout stays valid after it opens (default 360)")
         p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
         p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
         p.add_argument("--public", default="cold-public.json")
@@ -1290,6 +1335,8 @@ def main(argv=None):
             cold.guarded(cold.mark_paid)
         elif a.goal == "settle":
             cold.guarded(cold.settle, a.max_payouts)
+        elif a.goal == "tranche-pay":
+            cold.guarded(cold.tranche_pay, [("count", a.count), ("first", a.first), ("last", a.last), ("gap", a.gap), ("valid-min", a.valid_min)])
         else:
             cold.guarded(cold.redeem, a.amount, a.to, a.to_from_hot)
         print("Done. Files in %s" % cold.folder)

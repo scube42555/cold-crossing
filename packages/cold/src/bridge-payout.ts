@@ -2,7 +2,8 @@
 //   read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC
 //   node dist/bridge-payout.js [--config bridge-config.json] [--input bridge-payout-input.json] [--feed cold-contract.feed.json]
 //                              [--bridge <folder with the bridge contract's files>] [--valid-min 120] [--out bridge-payout.json]
-//                              [--burn <burn id>] [--start-in <minutes>]
+//                              [--burn <burn id>] [--start-in <minutes>] [--held bridge-held.json]
+// --held: burns with a payout held for later (bridge-tranche-pay) are not paid again, and their coins are left alone.
 // --start-in: a payout held for later (OPTICAL-DESIGN.md G8): the chain refuses it until that many minutes after the
 // payout input was read on the hot side; it stays valid --valid-min minutes from then. It takes one fee coin only.
 // --burn: this burn instead of the first (optical_cold.py settle takes them in random order); refused unless it is
@@ -20,7 +21,10 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgePinsFor } from './bridgecontracts.js';
 import { bridgeIndexOf, deriveOperatorKeys, openAsOperator, operatorCommitmentOf, sealToOperator } from './bridgeops.js';
 import { type PayoutInput, type PayoutSigned, buildPayout, signPayout } from './bridgepayout.js';
+import { heldNow, readHeld, writeHeld } from './bridgeheld.js';
 import { BURN_ID } from './bridgesettle.js';
+import { HELD_FILE, addHeld } from './bridgetranche.js';
+import { preprodSlotOf } from './cardano.js';
 import { toHex } from './hex.js';
 import { sha256hex } from './mqr.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
@@ -82,14 +86,25 @@ for (const p of input.payouts) {
     console.warn(`  payout ${p.txHash.slice(0, 16)}…: its burn id does not open with this operator key; ignored.`);
   }
 }
+let held: ReturnType<typeof heldNow> = [];
+try {
+  held = heldNow(flag('held', HELD_FILE), input.tipSlot, input.payouts);
+} catch (e) {
+  stop(`${e instanceof Error ? e.message : String(e)} Nothing was signed.`);
+}
+const heldBurns = new Set(held.map((h) => h.burn));
+const reservedCoins = new Set(held.flatMap((h) => h.spent));
 const waiting = [...onChain.burns].map(([id, b]) => ({ id: toHex(id), amount: b.amount, dest: b.dest }));
 const awaitingMark = waiting.filter((b) => paidOnCardano.has(b.id));
-const toPay = waiting.filter((b) => !paidOnCardano.has(b.id));
+const toPay = waiting.filter((b) => !paidOnCardano.has(b.id) && !heldBurns.has(b.id));
+for (const b of waiting.filter((x) => heldBurns.has(x.id) && !paidOnCardano.has(x.id))) {
+  console.log(`  burn ${b.id.slice(0, 16)}…: a payout is held for later (${HELD_FILE}); not paid again`);
+}
 console.log(`Contract:  bridge ${index}, ${pinned} (feed read ${ageMinutes.toFixed(0)} min ago): ${waiting.length} burn(s) waiting`);
 for (const b of awaitingMark) console.log(`  burn ${b.id.slice(0, 16)}…: paid on Cardano in ${paidOnCardano.get(b.id)!.slice(0, 16)}…, not marked yet: run cold:bridge-mark-paid`);
 const burn = picked ? toPay.find((b) => b.id === picked) : toPay[0];
 if (picked && !burn) {
-  console.error(`Burn ${picked.slice(0, 16)}… is not waiting to be paid: not in the contract, or paid on Cardano already. Nothing was signed.`);
+  console.error(`Burn ${picked.slice(0, 16)}… is not waiting to be paid: not in the contract, paid on Cardano already, or with a payout held for later. Nothing was signed.`);
   process.exit(3);
 }
 if (!burn) {
@@ -109,7 +124,9 @@ const built = buildPayout(CSL, input, {
   destination: destination!,
   sealedBurnId: sealToOperator(op.encryptionPublicKey, Uint8Array.from(Buffer.from(burn.id, 'hex'))),
   ttlSlot,
-  ...(validFromSlot !== undefined ? { validFromSlot, reserved: new Set<string>() } : {}),
+  ...(validFromSlot !== undefined ? { validFromSlot } : {}),
+  // With payouts held, or this one held: one fee coin, none of theirs.
+  ...(validFromSlot !== undefined || reservedCoins.size ? { reserved: reservedCoins } : {}),
 });
 console.log(`Burn:      ${burn.id}  (${burn.amount} units, ${Number(burn.amount) / 1e6} tUSDM); ${toPay.length} burn(s) to pay, ${picked ? 'this is the one asked for (--burn)' : 'this is the first'}`);
 for (const l of built.lines) console.log(l);
@@ -131,6 +148,13 @@ const signed: PayoutSigned = {
   bodyHashHex: built.bodyHashHex,
   coldWitnessHex: signPayout(CSL, built.txHex, op.coldShare.paymentKey),
 };
+// A held payout is recorded before it leaves this machine: until its window closes, this burn is not paid again.
+if (validFromSlot !== undefined) {
+  const heldFile = flag('held', HELD_FILE);
+  writeHeld(addHeld(readHeld(heldFile), [{ burn: burn.id, txHash: built.bodyHashHex, amount: burn.amount.toString(), fromSlot: validFromSlot, ttlSlot, spent: built.spent }],
+    input.tipSlot, preprodSlotOf(new Date()), new Set(input.payouts.map((p) => p.txHash))), heldFile);
+  console.log(`Recorded in ${heldFile}: until its window closes, burn ${burn.id.slice(0, 16)}… is not paid again.`);
+}
 const text = JSON.stringify(signed, null, 2) + '\n';
 writeFileSync(out, text);
 console.log(`Wrote ${out} (${text.length} bytes, SHA-256 ${sha256hex(Buffer.from(text)).slice(0, 16)}...): the payout and the cold share's signature. Take it to the hot machine (hot:bridge-payout-submit).`);

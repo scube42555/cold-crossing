@@ -1107,6 +1107,82 @@ class G7SettleTest(BridgeBase):
             of.check_content("settlestep", json.dumps({"kind": "bridge-settle-step", "act": "lock"}).encode())
 
 
+class G8TrancheTest(BridgeBase):
+    """G8 tranche-pay (OPTICAL-DESIGN.md): the payout input and the contract feed to the cold side, PAY once there, the
+    tranche back; the hot side checks it and starts bridge-tranche-submit on its own, with the hot share and its log."""
+
+    def setUp(self):
+        super().setUp()
+        with open("bridge-operator.json", "w") as f:
+            json.dump({"kind": "bridge-operator", "version": 1, "operatorCommitmentHex": "11" * 32,
+                       "encryptionPublicKeyHex": "22" * 32, "coldShareKeyHashHex": "33" * 28}, f)
+
+    def started(self):
+        """The background run's marker, once it has written it (it is started, not waited for)."""
+        path = os.path.join(self.sessions(self.hot_dir), "fake-tranche-running")
+        for _ in range(100):
+            if os.path.exists(path):
+                return slurp(path).decode()
+            time.sleep(0.05)
+        return None
+
+    def test_a_tranche_is_held_and_handed_to_the_background_submitter(self):
+        receipt = self.run_bridge(lambda: self.cold("PAY").tranche_pay([("count", 2), ("first", None), ("last", 600), ("gap", None), ("valid-min", None)]))
+        self.assertEqual(receipt["result"], "held", receipt)
+        self.assertEqual(receipt["payouts"], 2)
+        self.assertEqual(self.logged(), ["bridge-tranche-pay operator=yes cold=no cardano=no network=preview"])
+        with open("fake-tranche-args.json") as f:
+            passed = json.load(f)
+        self.assertEqual(passed[passed.index("--count"):passed.index("--count") + 2], ["--count", "2"])
+        self.assertEqual(passed[passed.index("--last"):passed.index("--last") + 2], ["--last", "600"])
+        self.assertNotIn("--first", passed, "only the options given reach the script")
+        self.assertTrue(any("HELD: 2 payout(s)" in s for s in self.cold_said), self.cold_said)
+        self.assertTrue(self.hot_file("bridge-tranche.json"))
+        self.assertEqual(self.started(), "yes", "the background run was started with --yes")
+        log = slurp(os.path.join(self.sessions(self.hot_dir), "tranche-submit.log")).decode()
+        self.assertIn("Hot share in the environment: yes", log)
+        self.assertTrue(any("cold side's PAY is the consent" in s for s in self.hot_said), self.hot_said)
+        for said in (self.hot_said, self.cold_said, [log]):
+            self.assertFalse(any("marker-77" in s for s in said), "a secret was printed")
+
+    def test_a_tranche_that_does_not_check_is_not_started(self):
+        os.environ["FAKE_TRANCHE_BAD"] = "1"
+        with self.assertRaises(ol.Aborted):
+            self.run_bridge(lambda: self.cold("PAY").tranche_pay([]))
+        self.assertTrue(any("does not check" in s for s in self.hot_said), self.hot_said)
+        self.assertIsNone(self.started())
+
+    def test_confirm_submit_asks_on_the_hot_side(self):
+        receipt = self.run_bridge(lambda: self.cold("PAY").tranche_pay([]), confirm_submit=True, ask=lambda q: "no")
+        self.assertEqual(receipt["result"], "cancelled")
+        self.assertIsNone(self.started())
+
+    def test_without_pay_nothing_crosses(self):
+        with self.assertRaises(oc.Stop):
+            self.run_bridge(lambda: self.cold("no").tranche_pay([]))
+        self.assertFalse(self.hot_file("bridge-tranche.json"))
+
+    def test_with_nothing_to_pay_the_cold_side_says_so(self):
+        os.environ["FAKE_TRANCHE_NONE"] = "1"
+        with self.assertRaises(oc.Stop) as c:
+            self.run_bridge(lambda: self.cold("PAY").tranche_pay([]))
+        self.assertIn("no burn is waiting to be paid", str(c.exception))
+
+    def test_without_the_hot_share_tranche_pay_stops_on_the_hot_side(self):
+        del os.environ["BRIDGE_HOT_MNEMONIC"]
+        with self.assertRaises(ol.Aborted):
+            self.run_bridge(lambda: self.cold("PAY").tranche_pay([]))
+        self.assertTrue(any("BRIDGE_HOT_MNEMONIC is not set" in s for s in self.hot_said), self.hot_said)
+
+    def test_the_tranche_file_is_checked(self):
+        ok = {"kind": "bridge-tranche", "version": 1, "payouts": [{"kind": "bridge-payout"}]}
+        of.check_content("btranche", json.dumps(ok).encode())
+        for bad in ({**ok, "payouts": []}, {**ok, "payouts": [{"kind": "bridge-payout"}] * 21}, {**ok, "payouts": [{"kind": "tx"}]},
+                    {**ok, "kind": "bridge-payout"}):
+            with self.assertRaises(of.FileError):
+                of.check_content("btranche", json.dumps(bad).encode())
+
+
 class AddressTest(unittest.TestCase):
     def test_kinds_networks_and_checksums(self):
         self.assertEqual(ad.classify(RECIPIENT).place, "midnight-preprod")

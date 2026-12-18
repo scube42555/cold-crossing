@@ -99,6 +99,8 @@ export type SettlePlan = {
   marks: { burn: string; paidIn: string }[];
   /** Locks below the scan's depth: in the books, minted by a later round. */
   young: { lock: string; amount: string; depth: number }[];
+  /** Burns with a payout held for later (G8): pending payouts in the books, not paid again this round. */
+  held: { burn: string; amount: string; fromSlot: number; ttlSlot: number }[];
   books: { held: string; outstanding: string; pendingMints: string; pendingPayouts: string; young: string; balanced: boolean };
 };
 
@@ -109,14 +111,18 @@ export const makePlan = (
   held: bigint,
   outstanding: bigint,
   young: { lock: string; amount: bigint; depth: number }[] = [],
+  heldPayouts: { burn: string; amount: bigint; fromSlot: number; ttlSlot: number }[] = [],
 ): SettlePlan => {
   for (const m of [...mints, ...young]) if (!LOCK_ID.test(m.lock)) throw new Error(`Not a lock id: ${m.lock}`);
-  for (const p of [...payouts, ...marks]) if (!BURN_ID.test(p.burn)) throw new Error(`Not a burn id: ${p.burn}`);
+  for (const p of [...payouts, ...marks, ...heldPayouts]) if (!BURN_ID.test(p.burn)) throw new Error(`Not a burn id: ${p.burn}`);
+  const heldIds = new Set(heldPayouts.map((h) => h.burn));
+  // A burn is paid by its held payout or by this round, never both: that would pay it twice.
+  for (const p of payouts) if (heldIds.has(p.burn)) throw new Error(`Burn ${p.burn.slice(0, 16)}… has a payout held for later: it is not paid again.`);
   const b: Books = {
     held,
     outstanding,
     pendingMints: mints.reduce((s, m) => s + m.amount, 0n),
-    pendingPayouts: payouts.reduce((s, p) => s + p.amount, 0n),
+    pendingPayouts: [...payouts, ...heldPayouts].reduce((s, p) => s + p.amount, 0n),
     young: young.reduce((s, y) => s + y.amount, 0n),
   };
   return {
@@ -126,6 +132,7 @@ export const makePlan = (
     payouts: payouts.map((p) => ({ burn: p.burn, amount: p.amount.toString() })),
     marks,
     young: young.map((y) => ({ lock: y.lock, amount: y.amount.toString(), depth: y.depth })),
+    held: heldPayouts.map((h) => ({ burn: h.burn, amount: h.amount.toString(), fromSlot: h.fromSlot, ttlSlot: h.ttlSlot })),
     books: {
       held: b.held.toString(),
       outstanding: b.outstanding.toString(),

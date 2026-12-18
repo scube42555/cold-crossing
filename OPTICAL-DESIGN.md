@@ -375,6 +375,7 @@ the cold side. Caps are starting values, to be set from real file sizes.
 | `bpayout` | cold → hot | G6 `payout`: `bridge-payout.json`, the payout and the cold share's signature | 64 KiB |
 | `settleplan` | cold → hot | G7 `settle`: the round's counts, `{"kind": "bridge-settle-plan", "mint", "pay", "mark"}` (new; 0 to 100 each) | 1 KiB |
 | `settlestep` | cold → hot | G7 `settle`: the next act, `{"kind": "bridge-settle-step", "act": "mint"\|"pay"\|"mark"\|"skip"\|"done"}` (new) | 1 KiB |
+| `btranche` | cold → hot | G8 `tranche-pay`: `bridge-tranche.json`, 1 to 20 payouts held for later, each signed by the cold share (new) | 256 KiB |
 
 When the `bridge` branch is merged: `bpending`, `bpayin` (hot → cold), `cunsigned` (hot → cold),
 `cwitness`, `bpayout` (cold → hot), with the kinds and checks the bridge already has.
@@ -629,8 +630,20 @@ payout spends particular coins. So the work comes in **tranches**:
   - `cold:bridge-payout --start-in <minutes>` (0 to 43200) signs one held payout; `hot:bridge-payout-submit` reads the
     window from the transaction, refuses a closed one, stops before an unopened one (exit 4) or waits with `--wait`.
   - `hot:bridge-fee-split` gives the fee wallet one coin per held payout (hot share alone; only back to itself).
-  - Next: the Preprod check of a held payout (sign with `--start-in`, refused early, lands when it opens); then the
-    schedule (hot), `tranche-pay` (several held payouts, PAY once), `tranche-burn` (the burn pipeline), reminders.
+  - `tranche-pay` (2026-12-18; unit and helper tests, not yet run on a network): `cold:bridge-tranche-pay` picks the
+    burns and the opening times **on the cold side** (crypto random, at least `--gap` apart; the hot side cannot bias
+    them), signs every payout after one PAY, and records them in `bridge-held.json` first; over light
+    (`optical_cold.py tranche-pay`) the hot side checks the tranche (`bridge-tranche-submit --check`) and starts
+    `bridge-tranche-submit --yes` detached, with its own log; the receipt says HELD. Part 1's schedule on the hot side
+    is not needed for this: the cold side chooses the windows.
+  - **Paid twice is the risk a held payout brings**, and the cold record (`core/bridgetranche.ts`) is its guard:
+    `bridge-plan` counts a held burn as a pending payout but never lists it to pay, `bridge-payout` refuses it and
+    leaves its coins alone, until the payout is on Cardano or its window is past by both the hot tip and the cold
+    clock. On Tails the record must be kept like the address book.
+  - Next: the Preprod check (a tranche of 2, one window soon; refused early, lands when it opens, then `settle`
+    marks it); then `tranche-burn` (the burn pipeline) and the reminders. Worth adding: the hot side reporting the
+    tranches it holds in the payout input, so that a cold record lost by mistake is still covered (the cold record
+    stays the guard against a hot side that leaves one out).
 
 **G9. Secrets on the cold machine** (phase L7, planned 2026-12-14; **`--secrets` and `COLD_CARDANO_PASSPHRASE` built
 2026-12-15 and run on Tails the same day**; `cold-keys.enc` not built).

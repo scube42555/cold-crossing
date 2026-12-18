@@ -62,6 +62,7 @@ KINDS = {                # OPTICAL-DESIGN.md section 5: the kinds and their caps
     "bpayout": 64 * 1024,       # G6 payout: cold -> hot, bridge-payout.json (the transaction and the cold share's signature)
     "settleplan": 1024,         # G7 settle: cold -> hot, the round's counts (mints, payouts, marks); the hot side does no more
     "settlestep": 1024,         # G7 settle: cold -> hot, the next act (mint, pay, mark), skip (nothing to send for it) or done
+    "btranche": 256 * 1024,     # G8 tranche-pay: cold -> hot, bridge-tranche.json (up to 20 held payouts, each signed by the cold share)
 }
 TYPES = {"HELLO", "READY", "OFFER", "DATA", "PING", "STATUS", "EVENT", "ABORT"}
 CONTROL = {"HELLO", "READY", "STATUS", "EVENT", "ABORT"}  # sent ahead of queued data

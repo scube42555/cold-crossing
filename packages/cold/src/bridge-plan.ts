@@ -8,7 +8,8 @@
 //   read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC
 //   node dist/bridge-plan.js [--config bridge-config.json] [--pending bridge-pending.json] [--input bridge-payout-input.json]
 //                            [--feed cold-contract.feed.json] [--bridge <folder with the bridge contract's files>]
-//                            [--out bridge-settle-plan.json]
+//                            [--out bridge-settle-plan.json] [--held bridge-held.json]
+// --held: the payouts held for later (G8, bridge-tranche-pay); their burns are counted, not paid again.
 // Exit 0: planned, the books balance. Exit 4: planned, the books do not balance (the plan is written; the round must
 // not start). Exit 1: an input is not for this bridge, or the phrase is not its operator's.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -19,7 +20,11 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgePinsFor } from './bridgecontracts.js';
 import { type BridgePending, bridgeIndexOf, deriveOperatorKeys, lockKey, openAsOperator, operatorCommitmentOf } from './bridgeops.js';
 import type { PayoutInput } from './bridgepayout.js';
+import { heldNow } from './bridgeheld.js';
 import { booksLines, checkYoung, heldOnCardano, lockId, makePlan } from './bridgesettle.js';
+import { HELD_FILE } from './bridgetranche.js';
+import { preprodTimeOf } from './cardano.js';
+import { localStamp } from './timefmt.js';
 import { NETWORK } from './config.js';
 import { toHex } from './hex.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
@@ -89,7 +94,16 @@ for (const p of input.payouts) {
   }
 }
 const waiting = [...onChain.burns].map(([id, b]) => ({ id: toHex(id), amount: b.amount }));
-const toPay = waiting.filter((b) => !paidOnCardano.has(b.id));
+// Burns with a payout held for later: in the books, not paid again while that payout could still land.
+let heldList: ReturnType<typeof heldNow> = [];
+try {
+  heldList = heldNow(flag('held', HELD_FILE), input.tipSlot, input.payouts);
+} catch (e) {
+  stop(`${e instanceof Error ? e.message : String(e)} Nothing is planned.`);
+}
+const heldByBurn = new Map(heldList.map((h) => [h.burn, h]));
+const heldWaiting = waiting.filter((b) => !paidOnCardano.has(b.id) && heldByBurn.has(b.id));
+const toPay = waiting.filter((b) => !paidOnCardano.has(b.id) && !heldByBurn.has(b.id));
 const toMark = waiting.filter((b) => paidOnCardano.has(b.id));
 
 const plan = makePlan(
@@ -99,6 +113,7 @@ const plan = makePlan(
   heldOnCardano(input.lockUtxos, config.cardano.asset),
   onChain.totalMinted,
   young,
+  heldWaiting.map((b) => ({ burn: b.id, amount: b.amount, fromSlot: heldByBurn.get(b.id)!.fromSlot, ttlSlot: heldByBurn.get(b.id)!.ttlSlot })),
 );
 const out = flag('out', 'bridge-settle-plan.json');
 writeFileSync(out, JSON.stringify(plan, null, 2) + '\n');
@@ -111,6 +126,10 @@ console.log(`To mint:   ${notMinted.length} lock(s)${notMinted.map((l) => `\n  l
 console.log(`To pay:    ${toPay.length} burn(s)${toPay.map((b) => `\n  burn ${b.id.slice(0, 16)}…  ${tusdm(b.amount)}`).join('')}`);
 if (young.length) {
   console.log(`Young:     ${young.length} lock(s) fewer than ${pending.depth} blocks deep: in the books, minted by a later round${young.map((y) => `\n  lock ${y.lock.slice(0, 16)}…#${y.lock.split('#')[1]}  ${tusdm(y.amount)}  ${y.depth} of ${pending.depth} blocks`).join('')}`);
+}
+if (heldWaiting.length) {
+  const at = (s: number) => localStamp(preprodTimeOf(s));
+  console.log(`Held:      ${heldWaiting.length} burn(s) with a payout held for later (tranche): in the books, not paid again${heldWaiting.map((b) => `\n  burn ${b.id.slice(0, 16)}…  ${tusdm(b.amount)}  opens ${at(heldByBurn.get(b.id)!.fromSlot)}, closes ${at(heldByBurn.get(b.id)!.ttlSlot)}`).join('')}`);
 }
 console.log(`To mark:   ${toMark.length} burn(s) paid on Cardano${toMark.map((b) => `\n  burn ${b.id.slice(0, 16)}…  paid in ${paidOnCardano.get(b.id)!.slice(0, 16)}…`).join('')}`);
 const b = plan.books;

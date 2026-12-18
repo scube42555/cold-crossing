@@ -580,6 +580,10 @@ parsing it.
   mark left for the next round (the payout was listed in time), a round stopped halfway and resumed. **Young locks
   passed over light (T66, 2026-12-17):** a settle 3 blocks after a lock counted it and balanced; the next round minted
   it. Not run: a young lock refused by `checkYoung` (a scan and payout input that disagree; unit tested only).
+  **Payouts held for later and tranches (G8, 2026-12-17/18): unit and helper tests only; not yet run on a network:**
+  `bridge-payout --start-in`, `bridge-fee-split`, `bridge-tranche-pay`, `bridge-tranche-submit`, the `tranche-pay` goal
+  over light, and `bridge-held.json`. Above all not yet seen: that Preprod refuses a payout before its window and takes
+  it after.
 - **Several bridges, `bridge-register`, `bridge-discover` (section 16): recovery of bridge 0 passed on Preprod (2026-12-08,
   T64)**: registered, found again from the two phrases, and its config rebuilt identical apart from `bridgeIndex` and
   `deployedAt`. Not run: a second bridge (N ≥ 1, its own account and labels), and a bridge step from a rebuilt config.
@@ -1332,6 +1336,23 @@ opens (exit 4, saying when), or with `--wait` takes SUBMIT now and submits when 
 coin of its own: `hot:bridge-fee-split [--count 4] [--each 3]` (ADA each; `BRIDGE_HOT_MNEMONIC`, type SUBMIT) splits the
 fee wallet, paying only back to it. A payout whose coins are spent some other way first fails harmlessly and is signed
 again.
+
+**A tranche** (G8, not yet run on a network). `cold:bridge-tranche-pay [--count n] [--first 30] [--last 2880] [--gap 20]
+[--valid-min 360]` takes up to n burns waiting to be paid (all, up to 20; chosen at random when fewer), gives each a
+window opening at a random time between --first and --last minutes ahead, at least --gap apart, and its own lock coin
+and fee coin; one summary, PAY once, then every payout is signed with the cold share and written to
+`bridge-tranche.json`. `hot:bridge-tranche-submit [bridge-tranche.json] [--yes | --check]` (`BRIDGE_HOT_MNEMONIC`)
+checks both shares' signatures, asks SUBMIT once (not with --yes) and submits each when its window opens; keep it
+running (stopped and started again, it skips what is on chain). Over light: `optical_cold.py tranche-pay [same
+options]`; the hot side checks the tranche and starts `bridge-tranche-submit --yes` in the background, its log in the
+session folder (`tranche-submit.log`), and the cold side's receipt says HELD. Afterwards `settle` marks the burns paid.
+
+**`bridge-held.json`** (cold bridge folder): every payout held for later, from `bridge-tranche-pay` or
+`bridge-payout --start-in`, recorded before it leaves the cold machine. While its window can still open,
+`bridge-plan` counts its burn as a pending payout (listed as Held), and neither `settle` nor `bridge-payout` pays it again
+or spends its coins: that would pay the burn twice. An entry is dropped once its payout is on Cardano, or once both the
+hot side's tip and the cold machine's clock are past its window. **Keep it like the address book:** losing it while
+payouts are held lets a burn be paid twice. A damaged one stops every payout until it is restored.
 
 **What crosses between the machines**, as files or QR frames (`node dist/qr-send.js <kind> <file>`, any 1 to 12 lowercase
 letters as the kind):

@@ -58,12 +58,14 @@ import optical_link as ol  # noqa: E402
 
 REPO = os.path.dirname(HERE)
 ASK = "-to-from-hot"  # the cold side asks this side for the recipient (G5)
-BRIDGE_GOALS = {"lock", "mint", "burn", "payout", "mark-paid", "settle"}  # only with --bridge, in the bridge folder, on preview
+BRIDGE_GOALS = {"lock", "mint", "burn", "payout", "mark-paid", "settle", "tranche-pay"}  # only with --bridge, in the bridge folder, on preview
 BASE_GOALS = {"status", "transfer", "shielded", "wrap", "redeem", "ada"} | BRIDGE_GOALS
 SPONSORED = {"transfer", "shielded", "wrap", "redeem", "mint", "burn", "mark-paid", "settle"}  # the goals sponsor-submit ends
 HOT_SHARE_SECRETS = ("BRIDGE_HOT_MNEMONIC",)  # the bridge's hot share: only bridge-payout-prep and -submit get it
 BRIDGE_CONFIG = "bridge-config.json"
 PENDING, PAYIN, PAYOUT = "bridge-pending.json", "bridge-payout-input.json", "bridge-payout.json"
+TRANCHE, TRANCHE_LOG = "bridge-tranche.json", "tranche-submit.log"  # G8: in the session folder
+TRANCHE_CHECKED = re.compile(r"^Tranche: .*, (\d+) payout\(s\) held for later; both shares' signatures verify\.$", re.M)
 GOALS = BASE_GOALS | {g + ASK for g in ("transfer", "shielded", "redeem")}
 PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question (as hot_server.py)
 CARDANO_PROMPT = "Type SUBMIT:"  # the end of cardano-submit's
@@ -483,11 +485,47 @@ class Hot:
                 raise Step("BRIDGE_HOT_MNEMONIC is not set on the hot machine (the payout input needs the fee wallet's address)")
             self.send_made(folder, "bridge-payout-prep", PAYIN, "bpayin", "the lock and fee coins and earlier payouts", hot_share=True)
         self.contract(folder, config["midnight"]["contractAddress"])
+        if goal == "tranche-pay":
+            return self.tranche_pay(folder, config)
         if goal == "payout":
             payout = os.path.join(folder, PAYOUT)
             return self.signed_submit(folder, [self.script("bridge-payout-submit"), payout, "--config", os.path.join(self.dir, BRIDGE_CONFIG)],
                                       "signed payout", "bpayout", PAYOUT, hot_share=True)
         return self.submit(folder, {"mint": "MINT", "burn": "BURN", "mark-paid": "MARK"}.get(goal, "SEND"))
+
+    def tranche_pay(self, folder, config):
+        """G8 tranche-pay: the cold side signs payouts held for later (bridge-tranche-pay, PAY once). Here they are
+        checked (bridge-tranche-submit --check: both shares' signatures, each a held payout), then handed to
+        bridge-tranche-submit, started in the background with its own log: it submits each when its window opens, with
+        nobody typing, and outlives this session. The receipt says how many are held, not submitted."""
+        self.echo("Waiting for the cold side to sign the tranche (it asks for PAY there)...")
+        self.link.event("step", "waiting for the signed tranche")
+        _, data = self.link.receive({"btranche"})
+        of.check_content("btranche", data)
+        path = os.path.join(folder, TRANCHE)
+        of.write_whole(path, data, False)
+        self.echo("Received the tranche: %d bytes, SHA-256 %s..." % (len(data), of.short_sha(data)))
+        script, cfg = self.script("bridge-tranche-submit"), os.path.join(self.dir, BRIDGE_CONFIG)
+        self.link.event("step", "bridge-tranche-submit --check: the signatures and the windows")
+        r = self.run([script, path, "--config", cfg, "--check"], cwd=folder, hot_share=True)
+        rc = r.wait()
+        m = TRANCHE_CHECKED.search(r.output())
+        if rc != 0 or not m:
+            raise Step("the tranche does not check: %s" % last_line(r.output()))
+        if self.confirm_submit and self.ask("Type SUBMIT to submit each payout when its window opens (anything else cancels): ").strip() != "SUBMIT":
+            return {"result": "cancelled", "reason": "not confirmed on the hot machine"}
+        log = os.path.join(folder, TRANCHE_LOG)
+        env = dict(self.env)
+        env.update({n: os.environ[n] for n in HOT_SHARE_SECRETS if n in os.environ})
+        with open(log, "ab") as f:
+            # Its own session: it keeps running when this helper or its terminal stops.
+            p = subprocess.Popen([self.node, script, path, "--config", cfg, "--yes"], cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        self.echo("bridge-tranche-submit started (process %d): it submits each payout when its window opens. Its log: %s" % (p.pid, log))
+        if not self.confirm_submit:
+            self.echo("  (the cold side's PAY is the consent; --confirm-submit asks here)")
+        return {"result": "held", "payouts": int(m.group(1)),
+                "note": "the hot side submits each payout when its window opens (bridge-tranche-submit, log in its session folder)"}
 
     def settle(self, folder):
         """G7 settle: the cold side's round. First what it plans from (the scan, the payout input, the contract feed);
