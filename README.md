@@ -1267,7 +1267,7 @@ only for the step that needs it:
 | Phrase | Machine | Used by |
 |---|---|---|
 | `BRIDGE_OPERATOR_MNEMONIC` | cold | bridge-operator, bridge-plan, bridge-mint, bridge-payout, bridge-mark-paid |
-| `BRIDGE_HOT_MNEMONIC` (the hot share; its own address is the fee wallet) | hot | bridge-config, bridge-fee-wallet, bridge-payout-prep, bridge-payout-submit, bridge-relay |
+| `BRIDGE_HOT_MNEMONIC` (the hot share; its own address is the fee wallet) | hot | bridge-config, bridge-fee-wallet, bridge-fee-split, bridge-payout-prep, bridge-payout-submit, bridge-relay |
 | `COLD_CARDANO_MNEMONIC` (your Cardano wallet) | cold | cardano-sign |
 | `COLD_CARDANO_PASSPHRASE` (only if that wallet has a "25th word"; its UTF-8 bytes exactly, as `cardano-address key from-recovery-phrase Shelley --passphrase from-utf8`; compare `cardano-sign --address` with the wallet's own first address before using it) | cold | cardano-sign |
 | `COLD_MNEMONIC` (your Midnight wallet) | cold | bridge-burn, cold-shielded-transfer |
@@ -1323,6 +1323,15 @@ stops on one that is not there), and a later round mints them, so a round starte
 a given item instead of the first. Over the optical link, `optical_cold.py settle [--max-payouts n]` runs the whole round
 (OPTICAL-DESIGN.md, G7): the mints and payouts in random order, then the marks, each with its own word. Passed over
 light on Preview and Preprod (T65, 2026-12-17); the young locks too (T66, the same day).
+
+**Payouts held for later** (G8, being built; not yet run on a network). `cold:bridge-payout --start-in <minutes>`
+signs a payout the chain refuses until that many minutes after the payout input was read (up to 30 days), valid
+`--valid-min` minutes from then; it spends one lock coin and one fee coin only, so several can wait at once without
+spending the same coins. `hot:bridge-payout-submit` shows the window it reads from the transaction, stops before it
+opens (exit 4, saying when), or with `--wait` takes SUBMIT now and submits when it opens. Each held payout needs a fee
+coin of its own: `hot:bridge-fee-split [--count 4] [--each 3]` (ADA each; `BRIDGE_HOT_MNEMONIC`, type SUBMIT) splits the
+fee wallet, paying only back to it. A payout whose coins are spent some other way first fails harmlessly and is signed
+again.
 
 **What crosses between the machines**, as files or QR frames (`node dist/qr-send.js <kind> <file>`, any 1 to 12 lowercase
 letters as the kind):

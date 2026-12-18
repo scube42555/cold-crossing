@@ -7,7 +7,7 @@ import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import { generateMnemonic, mnemonicToEntropy } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { deriveHotShare, deriveOperatorKeys, lockScript, openAsOperator, sealToOperator } from 'cold-crossing/bridgeops.js';
-import { type PayoutInput, PAYOUT_METADATA_LABEL, assemblePayout, buildPayout, sealedFromPayoutMetadata, signPayout } from 'cold-crossing/bridgepayout.js';
+import { type PayoutInput, PAYOUT_METADATA_LABEL, assemblePayout, buildFeeSplit, buildPayout, payoutWindow, sealedFromPayoutMetadata, signPayout } from 'cold-crossing/bridgepayout.js';
 import { deriveCardanoAccount, preprodSlotOf } from 'cold-crossing/cardano.js';
 
 const phrase = () => generateMnemonic(wordlist, 256);
@@ -70,4 +70,49 @@ test('a payout is refused without enough tokens at the lock, without fee coins, 
   const stranger = deriveCardanoAccount(CSL, mnemonicToEntropy(phrase(), wordlist));
   assert.throws(() => assemblePayout(CSL, p.txHex, [signPayout(CSL, p.txHex, op.coldShare.paymentKey), signPayout(CSL, p.txHex, stranger.paymentKey)]), /both shares must sign/);
   assert.throws(() => sealedFromPayoutMetadata({ v: 1, d: [] }), /Not a bridge payout/);
+});
+
+test('payouts held for later (G8): each opens at its own slot and spends its own lock coin and fee coin', () => {
+  const { op, hot, lock, user, input } = setup();
+  const one = (q: string) => ({ txHash: randomBytes(32).toString('hex'), index: 0, address: lock.address, amount: [{ unit: 'lovelace', quantity: '1055950' }, { unit: ASSET, quantity: q }] });
+  const fee = () => ({ txHash: randomBytes(32).toString('hex'), index: 0, address: hot.address, amount: [{ unit: 'lovelace', quantity: '3000000' }] });
+  const held: PayoutInput = { ...input, lockUtxos: [one('1000000'), one('1000000')], feeUtxos: [fee(), fee()] };
+  const reserved = new Set<string>();
+  const now = preprodSlotOf(new Date());
+  const made = [3600, 7200].map((delay) => {
+    const p = buildPayout(CSL, held, {
+      amount: 1_000_000n, destination: user.address, sealedBurnId: sealToOperator(op.encryptionPublicKey, randomBytes(32)),
+      validFromSlot: now + delay, ttlSlot: now + delay + 7200, reserved,
+    });
+    for (const c of p.spent) reserved.add(c);
+    return { p, delay };
+  });
+  for (const { p, delay } of made) {
+    assert.deepEqual(payoutWindow(CSL, p.txHex), { fromSlot: now + delay, ttlSlot: now + delay + 7200 });
+    assert.equal(p.spent.length, 2, 'one lock coin and one fee coin');
+    assert.match(p.lines.join('\n'), /Opens: +slot \d+, .*refuses it before then/);
+    // Still both shares, and only both.
+    assemblePayout(CSL, p.txHex, [signPayout(CSL, p.txHex, op.coldShare.paymentKey), signPayout(CSL, p.txHex, hot.paymentKey)]);
+  }
+  assert.equal(reserved.size, 4, 'no coin is spent by both');
+  // A third finds no coin left, and says what to do.
+  const third = { amount: 1_000_000n, destination: user.address, sealedBurnId: sealToOperator(op.encryptionPublicKey, randomBytes(32)), ttlSlot: now + 9000, reserved };
+  assert.throws(() => buildPayout(CSL, held, third), /not spent by the other payouts signed here/);
+  assert.throws(() => buildPayout(CSL, { ...held, lockUtxos: [...held.lockUtxos, one('1000000')] }, third), /split it into more coins first/);
+  // A window that closes before it opens is refused; a payout without one is valid from now, as before.
+  assert.throws(() => buildPayout(CSL, held, { ...third, reserved: undefined, validFromSlot: now + 9000 }), /must open before it closes/);
+  assert.equal(payoutWindow(CSL, buildPayout(CSL, input, { amount: 1_000_000n, destination: user.address, sealedBurnId: third.sealedBurnId, ttlSlot: ttl() }).txHex).fromSlot, undefined);
+});
+
+test('the fee wallet split pays only back to the fee wallet, in coins of the size asked for, signed by the hot share alone', () => {
+  const { hot, input } = setup();
+  const s = buildFeeSplit(CSL, { params: input.params, feeAddress: hot.address, feeUtxos: input.feeUtxos, count: 4, each: 3_000_000n, ttlSlot: ttl() });
+  const body = CSL.Transaction.from_hex(s.txHex).body();
+  assert.equal(body.outputs().len(), 5);
+  for (let i = 0; i < 5; i++) assert.equal(body.outputs().get(i).address().to_bech32('addr_test'), hot.address);
+  for (let i = 0; i < 4; i++) assert.equal(body.outputs().get(i).amount().coin().to_str(), '3000000');
+  assert.equal(BigInt(body.outputs().get(4).amount().coin().to_str()) + s.fee + 12_000_000n, s.spent);
+  assemblePayout(CSL, s.txHex, [signPayout(CSL, s.txHex, hot.paymentKey)]);
+  assert.throws(() => buildFeeSplit(CSL, { params: input.params, feeAddress: hot.address, feeUtxos: input.feeUtxos, count: 7, each: 3_000_000n, ttlSlot: ttl() }), /not enough for 7 coin/);
+  assert.throws(() => buildFeeSplit(CSL, { params: input.params, feeAddress: hot.address, feeUtxos: input.feeUtxos, count: 2, each: 1_000_000n, ttlSlot: ttl() }), /at least 2 ADA/);
 });

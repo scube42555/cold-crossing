@@ -64,6 +64,7 @@
     "hot:bridge-payout-prep": "node dist/bridge-payout-prep.js",
     "cold:bridge-payout": "node dist/bridge-payout.js",
     "hot:bridge-payout-submit": "node dist/bridge-payout-submit.js",
+    "hot:bridge-fee-split": "node dist/bridge-fee-split.js",
     "cold:bridge-mark-paid": "node dist/bridge-mark-paid.js",
     "cold:bridge-mint": "node dist/bridge-mint.js",
     "cold:bridge-plan": "node dist/bridge-plan.js",

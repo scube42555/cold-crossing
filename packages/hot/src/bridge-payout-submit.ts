@@ -1,7 +1,9 @@
 // Hot: add the hot share's signature to the operator's payout and submit it to Cardano preprod (BRIDGE-DESIGN.md
 // phase B4, step c).
 //   read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC
-//   node dist/bridge-payout-submit.js [bridge-payout.json] [--config bridge-config.json]
+//   node dist/bridge-payout-submit.js [bridge-payout.json] [--config bridge-config.json] [--wait]
+// A payout held for later (cold:bridge-payout --start-in) is refused by the chain before its window opens: without
+// --wait this stops and says when; with --wait it asks for SUBMIT now and submits when the window opens.
 // Checks the cold signature, shows where the payout goes, signs with the hot share (which also covers the fee wallet's
 // input), and after a typed SUBMIT submits through Demeter and waits for the transaction to be on chain.
 import { readFileSync } from 'node:fs';
@@ -10,8 +12,8 @@ import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgeIndexOf, deriveHotShare } from './bridgeops.js';
-import { type PayoutSigned, assemblePayout, signPayout } from './bridgepayout.js';
-import { amountText } from './cardano.js';
+import { type PayoutSigned, assemblePayout, payoutWindow, signPayout } from './bridgepayout.js';
+import { amountText, preprodSlotOf, preprodTimeOf } from './cardano.js';
 import { demeter } from './demeter.js';
 import { localStamp } from './timefmt.js';
 
@@ -19,6 +21,7 @@ const args = process.argv.slice(2);
 const ci = args.indexOf('--config');
 const configFile = ci >= 0 ? args[ci + 1]! : 'bridge-config.json';
 const file = args.find((a, i) => !a.startsWith('--') && (ci < 0 || i !== ci + 1)) ?? 'bridge-payout.json';
+const wait = args.includes('--wait');
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
 const p = JSON.parse(readFileSync(file, 'utf8')) as PayoutSigned;
 if (p.kind !== 'bridge-payout' || p.version !== 1) {
@@ -51,6 +54,20 @@ for (let i = 0; i < outs.len(); i++) {
   console.log(`  ${role} ${a}  ${amountText(m)}`);
 }
 console.log(`  Fee:          ${(Number(tx.body().fee().to_str()) / 1e6).toFixed(6)} ADA`);
+// The window as the transaction carries it: the chain enforces this, not the file.
+const win = payoutWindow(CSL, p.txHex);
+const nowSlot = preprodSlotOf(new Date());
+if (win.fromSlot !== undefined) console.log(`  Opens:        ${localStamp(preprodTimeOf(win.fromSlot))} (slot ${win.fromSlot})`);
+if (win.ttlSlot !== undefined) console.log(`  Expires:      ${localStamp(preprodTimeOf(win.ttlSlot))} (slot ${win.ttlSlot})`);
+if (win.ttlSlot !== undefined && nowSlot >= win.ttlSlot) {
+  console.error('Its window has closed: the chain would refuse it. Nothing was submitted; the operator signs a new payout (the burn still waits).');
+  process.exit(1);
+}
+const early = win.fromSlot !== undefined && nowSlot < win.fromSlot;
+if (early && !wait) {
+  console.error(`Its window opens ${localStamp(preprodTimeOf(win.fromSlot!))}: the chain refuses it before then. Nothing was submitted. Run this again then, or with --wait.`);
+  process.exit(4);
+}
 const { signedHex, txHashHex } = assemblePayout(CSL, p.txHex, [p.coldWitnessHex, signPayout(CSL, p.txHex, hot.paymentKey)]);
 console.log('Both shares have signed; the signatures verify.');
 const d = demeter();
@@ -60,6 +77,12 @@ rl.close();
 if (answer.trim() !== 'SUBMIT') {
   console.log('Cancelled. Nothing was submitted.');
   process.exit(1);
+}
+if (early) {
+  // A few seconds past the opening: the node checks the window against the slot of the block it builds next.
+  const ms = preprodTimeOf(win.fromSlot!).getTime() + 20_000 - Date.now();
+  console.log(`Waiting ${Math.ceil(ms / 60_000)} min for the window to open (${localStamp(preprodTimeOf(win.fromSlot!))}); keep this running.`);
+  await new Promise((r) => setTimeout(r, Math.max(0, ms)));
 }
 const id = await d.submit(Buffer.from(signedHex, 'hex'));
 console.log(`Submitted ${id} (${id === txHashHex ? 'as built' : 'WARNING: not the hash built'}).`);

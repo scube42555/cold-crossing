@@ -587,7 +587,8 @@ only on the cold side and `BRIDGE_HOT_MNEMONIC` on the hot side. It does whateve
     anything else stops the plan. A wait-and-poll round was rejected: feeds resent over light every few minutes, and a
     round that waits for a lock ties the mint's time to it.
 
-**G8. Tranche: a scheduled unbridge** (phase L5c, planned 2026-12-14; not built). For moving many units of the one
+**G8. Tranche: a scheduled unbridge** (phase L5c, planned 2026-12-14; being built from 2026-12-17: the pre-signed
+payouts first, see "As built so far" below). For moving many units of the one
 bridged size out with the timing spread (`BRIDGE-DESIGN.md` section 7: hold, then burn one unit at a time; the
 amount never varies, the time does). Burns and Cardano payouts cannot be built ahead and kept: a burn refers to a
 coin-tree root the ledger accepts for one hour (`past_roots`) and to the contract state, which every burn changes; a
@@ -621,6 +622,15 @@ payout spends particular coins. So the work comes in **tranches**:
   (G9) each goal takes only the one it needs.
 - Done when: over light on Preprod and Preview, one tranche of at least 2 burns, its payouts pre-signed, one of them
   submitted by the hot side alone at the opening of its window, then marked by a settle.
+- **As built so far** (2026-12-17; unit tested, not yet run on a network):
+  - `buildPayout` (`core/bridgepayout.ts`) takes a window start (`validFromSlot`) and the coins other held payouts
+    already spend (`reserved`); with `reserved` it takes one fee coin, not up to ten, and returns the coins it spends.
+    `payoutWindow` reads the window back from the transaction.
+  - `cold:bridge-payout --start-in <minutes>` (0 to 43200) signs one held payout; `hot:bridge-payout-submit` reads the
+    window from the transaction, refuses a closed one, stops before an unopened one (exit 4) or waits with `--wait`.
+  - `hot:bridge-fee-split` gives the fee wallet one coin per held payout (hot share alone; only back to itself).
+  - Next: the Preprod check of a held payout (sign with `--start-in`, refused early, lands when it opens); then the
+    schedule (hot), `tranche-pay` (several held payouts, PAY once), `tranche-burn` (the burn pipeline), reminders.
 
 **G9. Secrets on the cold machine** (phase L7, planned 2026-12-14; **`--secrets` and `COLD_CARDANO_PASSPHRASE` built
 2026-12-15 and run on Tails the same day**; `cold-keys.enc` not built).

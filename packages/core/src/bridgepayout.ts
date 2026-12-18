@@ -81,8 +81,20 @@ const tokenOf = (u: CardanoUtxo, asset: string): bigint => BigInt(u.amount.find(
 export const buildPayout = (
   csl: CSL,
   input: PayoutInput,
-  opts: { amount: bigint; destination: string; sealedBurnId: Uint8Array; ttlSlot: number },
-): { txHex: string; bodyHashHex: string; lines: string[] } => {
+  opts: {
+    amount: bigint;
+    destination: string;
+    sealedBurnId: Uint8Array;
+    ttlSlot: number;
+    /** A pre-signed payout (G8): the chain refuses it before this slot. Without it, valid from now. */
+    validFromSlot?: number;
+    /**
+     * Coins ("txHash#index") that other payouts signed with this one already spend: left out here. Given (even empty),
+     * the payout takes one fee coin, not up to ten, so that several payouts held for later spend different coins.
+     */
+    reserved?: Set<string>;
+  },
+): { txHex: string; bodyHashHex: string; lines: string[]; spent: string[] } => {
   const p = input.params;
   const config = csl.TransactionBuilderConfigBuilder.new()
     .fee_algo(csl.LinearFee.new(csl.BigNum.from_str(String(p.min_fee_a)), csl.BigNum.from_str(String(p.min_fee_b))))
@@ -101,10 +113,14 @@ export const buildPayout = (
   const feeKey = feeAddr.payment_cred()?.to_keyhash();
   if (!feeKey) throw new Error('The fee wallet is not a key address.');
   const dest = csl.Address.from_bech32(opts.destination);
+  if (opts.validFromSlot !== undefined && !(Number.isInteger(opts.validFromSlot) && opts.validFromSlot >= 0 && opts.validFromSlot < opts.ttlSlot)) {
+    throw new Error('A payout window must open before it closes.');
+  }
+  const free = (u: CardanoUtxo) => !opts.reserved?.has(`${u.txHash}#${u.index}`);
 
   // Lock coins: only those holding just the bridged token and ADA, largest first, enough for the amount.
   const lockCoins = input.lockUtxos
-    .filter((u) => u.address === input.lockAddress && u.amount.every((a) => a.unit === 'lovelace' || a.unit === input.asset) && tokenOf(u, input.asset) > 0n)
+    .filter((u) => free(u) && u.address === input.lockAddress && u.amount.every((a) => a.unit === 'lovelace' || a.unit === input.asset) && tokenOf(u, input.asset) > 0n)
     .sort((a, b) => (tokenOf(b, input.asset) > tokenOf(a, input.asset) ? 1 : -1));
   const chosen: CardanoUtxo[] = [];
   let have = 0n;
@@ -113,15 +129,24 @@ export const buildPayout = (
     chosen.push(u);
     have += tokenOf(u, input.asset);
   }
-  if (have < opts.amount) throw new Error(`The lock address holds ${have} of the token, less than the ${opts.amount} to pay.`);
+  if (have < opts.amount) {
+    throw new Error(`The lock address holds ${have} of the token${opts.reserved?.size ? ' not spent by the other payouts signed here' : ''}, less than the ${opts.amount} to pay.`);
+  }
   const inputs = csl.TxInputsBuilder.new();
   for (const u of chosen) {
     inputs.add_native_script_input(csl.NativeScriptSource.new(script), csl.TransactionInput.new(csl.TransactionHash.from_hex(u.txHash), u.index), valueOf(csl, u.amount));
   }
-  // Fee wallet coins: plain ADA only.
-  const feeCoins = input.feeUtxos.filter((u) => u.address === input.feeAddress && u.amount.every((a) => a.unit === 'lovelace'));
-  if (feeCoins.length === 0) throw new Error(`The fee wallet ${input.feeAddress} holds no plain ADA coin: fund it first.`);
-  for (const u of feeCoins.slice(0, 10)) inputs.add_key_input(feeKey, csl.TransactionInput.new(csl.TransactionHash.from_hex(u.txHash), u.index), valueOf(csl, u.amount));
+  // Fee wallet coins: plain ADA only. A payout held for later takes one (the largest left), so the others keep theirs.
+  const feeCoins = input.feeUtxos
+    .filter((u) => free(u) && u.address === input.feeAddress && u.amount.every((a) => a.unit === 'lovelace'))
+    .sort((a, b) => (BigInt(b.amount[0]!.quantity) > BigInt(a.amount[0]!.quantity) ? 1 : -1));
+  if (feeCoins.length === 0) {
+    throw new Error(opts.reserved?.size
+      ? `The fee wallet ${input.feeAddress} has no plain ADA coin left that the other payouts signed here do not spend: split it into more coins first (hot:bridge-fee-split).`
+      : `The fee wallet ${input.feeAddress} holds no plain ADA coin: fund it first.`);
+  }
+  const feeUsed = feeCoins.slice(0, opts.reserved ? 1 : 10);
+  for (const u of feeUsed) inputs.add_key_input(feeKey, csl.TransactionInput.new(csl.TransactionHash.from_hex(u.txHash), u.index), valueOf(csl, u.amount));
   builder.set_inputs(inputs);
 
   const dataCost = csl.DataCost.new_coins_per_byte(csl.BigNum.from_str(p.coins_per_utxo_size));
@@ -145,6 +170,7 @@ export const buildPayout = (
   aux.set_metadata(md);
   builder.set_auxiliary_data(aux);
   builder.set_ttl_bignum(csl.BigNum.from_str(String(opts.ttlSlot)));
+  if (opts.validFromSlot !== undefined) builder.set_validity_start_interval_bignum(csl.BigNum.from_str(String(opts.validFromSlot)));
   builder.add_change_if_needed(feeAddr);
   const body = builder.build();
   const ws = csl.TransactionWitnessSet.new();
@@ -167,8 +193,10 @@ export const buildPayout = (
     lines.push(`${role} ${a}  ${amountText(m)}`);
   }
   lines.push(`Fee:       ${(Number(body.fee().to_str()) / 1e6).toFixed(6)} ADA, from the fee wallet ${input.feeAddress}`);
-  lines.push(`Expires:   slot ${opts.ttlSlot}, ${preprodTimeOf(opts.ttlSlot).toISOString().replace('.000Z', 'Z')}`);
-  return { txHex: tx.to_hex(), bodyHashHex, lines };
+  const at = (slot: number) => `slot ${slot}, ${preprodTimeOf(slot).toISOString().replace('.000Z', 'Z')}`;
+  if (opts.validFromSlot !== undefined) lines.push(`Opens:     ${at(opts.validFromSlot)} (the chain refuses it before then)`);
+  lines.push(`Expires:   ${at(opts.ttlSlot)}`);
+  return { txHex: tx.to_hex(), bodyHashHex, lines, spent: [...chosen, ...feeUsed].map((u) => `${u.txHash}#${u.index}`) };
 };
 
 /** One share's signature on the payout's body. */
@@ -203,4 +231,54 @@ export const assemblePayout = (csl: CSL, txHex: string, witnessHexes: string[]):
   fixed.add_vkey_witness(vkeys.get(0));
   for (let i = 1; i < vkeys.len(); i++) fixed.add_vkey_witness(vkeys.get(i));
   return { signedHex: Buffer.from(fixed.to_bytes()).toString('hex'), txHashHex: hash.to_hex() };
+};
+
+/** A payout's validity window, read from its transaction (not from what a file says about it). */
+export const payoutWindow = (csl: CSL, txHex: string): { fromSlot?: number; ttlSlot?: number } => {
+  const body = csl.Transaction.from_hex(txHex).body();
+  const from = body.validity_start_interval_bignum();
+  const ttl = body.ttl_bignum();
+  return { fromSlot: from ? Number(from.to_str()) : undefined, ttlSlot: ttl ? Number(ttl.to_str()) : undefined };
+};
+
+/**
+ * Split the fee wallet into `count` coins of `each` lovelace (and the change), so that payouts held for later (G8) each
+ * have a fee coin of their own. Spends every plain ADA coin of the fee wallet and pays only back to it; the hot share
+ * signs it alone (the fee wallet is its address). Unsigned.
+ */
+export const buildFeeSplit = (
+  csl: CSL,
+  opts: { params: CardanoParams; feeAddress: string; feeUtxos: CardanoUtxo[]; count: number; each: bigint; ttlSlot: number },
+): { txHex: string; bodyHashHex: string; spent: bigint; fee: bigint } => {
+  if (!(Number.isInteger(opts.count) && opts.count >= 1 && opts.count <= 20)) throw new Error('The fee wallet is split into 1 to 20 coins.');
+  if (opts.each < 2_000_000n) throw new Error('Each fee coin holds at least 2 ADA (a payout takes its fee and part of the minimum ADA from it).');
+  const p = opts.params;
+  const builder = csl.TransactionBuilder.new(
+    csl.TransactionBuilderConfigBuilder.new()
+      .fee_algo(csl.LinearFee.new(csl.BigNum.from_str(String(p.min_fee_a)), csl.BigNum.from_str(String(p.min_fee_b))))
+      .pool_deposit(csl.BigNum.from_str(p.pool_deposit))
+      .key_deposit(csl.BigNum.from_str(p.key_deposit))
+      .max_value_size(Number(p.max_val_size))
+      .max_tx_size(p.max_tx_size)
+      .coins_per_utxo_byte(csl.BigNum.from_str(p.coins_per_utxo_size))
+      .ref_script_coins_per_byte(csl.UnitInterval.new(csl.BigNum.from_str(String(Math.round(Number(p.min_fee_ref_script_cost_per_byte ?? 15)))), csl.BigNum.from_str('1')))
+      .build(),
+  );
+  const addr = csl.Address.from_bech32(opts.feeAddress);
+  const key = addr.payment_cred()?.to_keyhash();
+  if (!key) throw new Error('The fee wallet is not a key address.');
+  const coins = opts.feeUtxos.filter((u) => u.address === opts.feeAddress && u.amount.every((a) => a.unit === 'lovelace'));
+  const spent = coins.reduce((t, u) => t + BigInt(u.amount[0]!.quantity), 0n);
+  if (spent < BigInt(opts.count) * opts.each + 1_000_000n) {
+    throw new Error(`The fee wallet holds ${Number(spent) / 1e6} ADA in plain coins: not enough for ${opts.count} coin(s) of ${Number(opts.each) / 1e6} ADA and the fee. Fund it first.`);
+  }
+  const inputs = csl.TxInputsBuilder.new();
+  for (const u of coins) inputs.add_key_input(key, csl.TransactionInput.new(csl.TransactionHash.from_hex(u.txHash), u.index), valueOf(csl, u.amount));
+  builder.set_inputs(inputs);
+  for (let i = 0; i < opts.count; i++) builder.add_output(csl.TransactionOutput.new(addr, csl.Value.new(csl.BigNum.from_str(opts.each.toString()))));
+  builder.set_ttl_bignum(csl.BigNum.from_str(String(opts.ttlSlot)));
+  builder.add_change_if_needed(addr);
+  const body = builder.build();
+  const tx = csl.Transaction.new(body, csl.TransactionWitnessSet.new());
+  return { txHex: tx.to_hex(), bodyHashHex: csl.FixedTransaction.from_hex(tx.to_hex()).transaction_hash().to_hex(), spent, fee: BigInt(body.fee().to_str()) };
 };

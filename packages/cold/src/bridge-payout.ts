@@ -2,7 +2,9 @@
 //   read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC
 //   node dist/bridge-payout.js [--config bridge-config.json] [--input bridge-payout-input.json] [--feed cold-contract.feed.json]
 //                              [--bridge <folder with the bridge contract's files>] [--valid-min 120] [--out bridge-payout.json]
-//                              [--burn <burn id>]
+//                              [--burn <burn id>] [--start-in <minutes>]
+// --start-in: a payout held for later (OPTICAL-DESIGN.md G8): the chain refuses it until that many minutes after the
+// payout input was read on the hot side; it stays valid --valid-min minutes from then. It takes one fee coin only.
 // --burn: this burn instead of the first (optical_cold.py settle takes them in random order); refused unless it is
 // waiting in the contract and not paid on Cardano yet.
 // Reads the burns waiting in the contract (from the contract feed, checked against the pins), leaves out any already paid
@@ -34,6 +36,7 @@ const stop = (why: string): never => {
 const config = JSON.parse(readFileSync(flag('config', 'bridge-config.json'), 'utf8'));
 const input = JSON.parse(readFileSync(flag('input', 'bridge-payout-input.json'), 'utf8')) as PayoutInput;
 const validMin = Number(flag('valid-min', '120'));
+const startIn = Number(flag('start-in', '0'));
 const out = flag('out', 'bridge-payout.json');
 const picked = flag('burn', '');
 if (picked && !BURN_ID.test(picked)) stop('--burn is a burn id: 64 lowercase hex characters.');
@@ -52,6 +55,9 @@ if (input.kind !== 'bridge-payout-input' || input.version !== 1 || input.contrac
   stop('The payout input is not for this bridge (its contract, lock address, lock script or token differ from the config).');
 }
 if (!(validMin >= 10 && validMin <= 1440)) stop('--valid-min is from 10 to 1440 minutes.');
+// 30 days at most: a protocol change before the window opens would make the payout fail (harmlessly), and the longer
+// it waits, the likelier its reserved coins are spent some other way.
+if (!(Number.isInteger(startIn) && startIn >= 0 && startIn <= 43200)) stop('--start-in is whole minutes from 0 to 43200 (30 days).');
 const { states, ageMinutes } = readContractFeed(flag('feed', 'cold-contract.feed.json'), 'preview', new Date(), pins!);
 // The contract's state, read with its own compiled code (accepted by hash; nothing is proved here).
 type Burn = { amount: bigint; dest: Uint8Array };
@@ -96,8 +102,15 @@ try {
 } catch (e) {
   stop(`Burn ${burn.id.slice(0, 16)}…: its destination does not open (${e instanceof Error ? e.message : String(e)}). Not paying it.`);
 }
-const ttlSlot = input.tipSlot + validMin * 60;
-const built = buildPayout(CSL, input, { amount: burn.amount, destination: destination!, sealedBurnId: sealToOperator(op.encryptionPublicKey, Uint8Array.from(Buffer.from(burn.id, 'hex'))), ttlSlot });
+const validFromSlot = startIn > 0 ? input.tipSlot + startIn * 60 : undefined;
+const ttlSlot = (validFromSlot ?? input.tipSlot) + validMin * 60;
+const built = buildPayout(CSL, input, {
+  amount: burn.amount,
+  destination: destination!,
+  sealedBurnId: sealToOperator(op.encryptionPublicKey, Uint8Array.from(Buffer.from(burn.id, 'hex'))),
+  ttlSlot,
+  ...(validFromSlot !== undefined ? { validFromSlot, reserved: new Set<string>() } : {}),
+});
 console.log(`Burn:      ${burn.id}  (${burn.amount} units, ${Number(burn.amount) / 1e6} tUSDM); ${toPay.length} burn(s) to pay, ${picked ? 'this is the one asked for (--burn)' : 'this is the first'}`);
 for (const l of built.lines) console.log(l);
 console.log(`           (the address sealed in the burn: check it is the one the burn was meant for)`);
