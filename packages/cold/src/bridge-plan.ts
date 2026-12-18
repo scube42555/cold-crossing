@@ -97,7 +97,7 @@ const waiting = [...onChain.burns].map(([id, b]) => ({ id: toHex(id), amount: b.
 // Burns with a payout held for later: in the books, not paid again while that payout could still land.
 let heldList: ReturnType<typeof heldNow> = [];
 try {
-  heldList = heldNow(flag('held', HELD_FILE), input.tipSlot, input.payouts);
+  heldList = heldNow(CSL, flag('held', HELD_FILE), input, { coldKeyHashHex: op.coldShare.paymentKeyHashHex, openBurnId: (s) => openAsOperator(op.encryptionSecret, s) });
 } catch (e) {
   stop(`${e instanceof Error ? e.message : String(e)} Nothing is planned.`);
 }

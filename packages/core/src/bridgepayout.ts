@@ -46,6 +46,12 @@ export type PayoutInput = {
   feeUtxos: CardanoUtxo[];
   /** Earlier payouts from the lock address: their transaction and sealed burn id (label 8546). */
   payouts: { txHash: string; sealedHex: string }[];
+  /**
+   * G8: the payouts held for later that the hot side keeps (its tranche files), not on Cardano yet and not expired by
+   * its tip. The cold side believes none of it: it keeps only those carrying its own cold share's signature and reads
+   * everything else from the transaction (heldFromReport). Lets a cold side that lost bridge-held.json rebuild it.
+   */
+  held?: { txHex: string; coldWitnessHex: string }[];
 };
 
 /** bridge-payout.json: cold → hot. The transaction (body, metadata, the lock script; no signatures) and the cold share's signature. */
@@ -281,4 +287,52 @@ export const buildFeeSplit = (
   const body = builder.build();
   const tx = csl.Transaction.new(body, csl.TransactionWitnessSet.new());
   return { txHex: tx.to_hex(), bodyHashHex: csl.FixedTransaction.from_hex(tx.to_hex()).transaction_hash().to_hex(), spent, fee: BigInt(body.fee().to_str()) };
+};
+
+/**
+ * The hot side's report of held payouts (PayoutInput.held), checked by the cold side: each must carry a valid signature
+ * of this cold share over its own body, a window, and a sealed burn id that opens with this operator's key; the burn,
+ * the amount (the token paid away from the lock), the window and the coins are read from the transaction, never from
+ * the hot side. Anything else is left out and named in `refused`: a forged entry can only fail to count.
+ */
+export const heldFromReport = (
+  csl: CSL,
+  report: { txHex: string; coldWitnessHex: string }[],
+  opts: { coldKeyHashHex: string; lockAddress: string; asset: string; openBurnId: (sealed: Uint8Array) => Uint8Array },
+): { held: { burn: string; txHash: string; amount: string; fromSlot: number; ttlSlot: number; spent: string[] }[]; refused: string[] } => {
+  const held: { burn: string; txHash: string; amount: string; fromSlot: number; ttlSlot: number; spent: string[] }[] = [];
+  const refused: string[] = [];
+  for (const [i, r] of report.entries()) {
+    try {
+      const fixed = csl.FixedTransaction.from_hex(r.txHex);
+      const hash = fixed.transaction_hash();
+      const w = csl.Vkeywitness.from_hex(r.coldWitnessHex);
+      if (w.vkey().public_key().hash().to_hex() !== opts.coldKeyHashHex || !w.vkey().public_key().verify(hash.to_bytes(), w.signature())) {
+        throw new Error('not signed by this cold share');
+      }
+      const tx = csl.Transaction.from_hex(r.txHex);
+      const body = tx.body();
+      const from = body.validity_start_interval_bignum();
+      const ttl = body.ttl_bignum();
+      if (!from || !ttl) throw new Error('no window');
+      const md = tx.auxiliary_data()?.metadata()?.get(csl.BigNum.from_str(String(PAYOUT_METADATA_LABEL)));
+      if (!md) throw new Error('no sealed burn id');
+      const burn = Buffer.from(opts.openBurnId(sealedFromPayoutMetadata(JSON.parse(csl.decode_metadatum_to_json_str(md, csl.MetadataJsonSchema.NoConversions))))).toString('hex');
+      let amount = 0n;
+      const outs = body.outputs();
+      for (let j = 0; j < outs.len(); j++) {
+        const o = outs.get(j);
+        if (o.address().to_bech32('addr_test') === opts.lockAddress) continue;
+        const q = o.amount().multiasset()?.get_asset(csl.ScriptHash.from_hex(opts.asset.slice(0, 56)), csl.AssetName.new(Buffer.from(opts.asset.slice(56), 'hex')));
+        if (q) amount += BigInt(q.to_str());
+      }
+      const spent: string[] = [];
+      const ins = body.inputs();
+      for (let j = 0; j < ins.len(); j++) spent.push(`${ins.get(j).transaction_id().to_hex()}#${ins.get(j).index()}`);
+      held.push({ burn, txHash: hash.to_hex(), amount: amount.toString(), fromSlot: Number(from.to_str()), ttlSlot: Number(ttl.to_str()), spent });
+    } catch (e) {
+      refused.push(`held payout ${i + 1} in the hot side's report: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { held, refused };
 };

@@ -2,13 +2,18 @@
 // through Demeter: the lock address's coins, the fee wallet's coins, the protocol parameters, the tip, and every earlier
 // payout's sealed burn id (label 8546), so the operator never pays a burn twice. Writes bridge-payout-input.json.
 //   read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC      (only to find the fee wallet's address)
-//   node dist/bridge-payout-prep.js [--config bridge-config.json] [--out bridge-payout-input.json]
-import { readFileSync, writeFileSync } from 'node:fs';
+//   node dist/bridge-payout-prep.js [--config bridge-config.json] [--out bridge-payout-input.json] [--held-dir held-tranches]
+// G8: it also reports the payouts held for later that this machine keeps (every bridge-tranche file in --held-dir; the
+// optical helper files each tranche there), unless on Cardano already or expired by the tip. The cold side keeps only
+// those signed by its own cold share; with them it rebuilds a bridge-held.json it lost.
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgeIndexOf, deriveHotShare } from './bridgeops.js';
-import { type PayoutInput, PAYOUT_METADATA_LABEL, sealedFromPayoutMetadata } from './bridgepayout.js';
+import { type PayoutInput, PAYOUT_METADATA_LABEL, payoutWindow, sealedFromPayoutMetadata } from './bridgepayout.js';
+import { parseTranche } from './bridgetranche.js';
 import { type CardanoParams, amountText } from './cardano.js';
 import { demeter, tip, utxosAt } from './demeter.js';
 import { sha256hex } from './mqr.js';
@@ -61,6 +66,26 @@ for (const h of history) {
     console.warn(`  ${h.tx_hash.slice(0, 16)}…: label 8546 that is not a bridge payout; ignored.`);
   }
 }
+// The held payouts this machine keeps: those that can still land (not on Cardano, window not past the tip).
+const heldDir = flag('held-dir', 'held-tranches');
+const onCardano = new Set(payouts.map((p) => p.txHash));
+const held: NonNullable<PayoutInput['held']> = [];
+const seen = new Set<string>();
+if (existsSync(heldDir)) {
+  for (const name of readdirSync(heldDir).filter((n) => n.endsWith('.json')).sort()) {
+    try {
+      for (const p of parseTranche(readFileSync(join(heldDir, name), 'utf8')).payouts) {
+        const id = CSL.FixedTransaction.from_hex(p.txHex).transaction_hash().to_hex();
+        const w = payoutWindow(CSL, p.txHex);
+        if (onCardano.has(id) || seen.has(id) || w.ttlSlot === undefined || t.slot > w.ttlSlot) continue;
+        seen.add(id);
+        held.push({ txHex: p.txHex, coldWitnessHex: p.coldWitnessHex });
+      }
+    } catch (e) {
+      console.warn(`  ${join(heldDir, name)}: ${e instanceof Error ? e.message : String(e)}; not reported.`);
+    }
+  }
+}
 const strip = (u: Awaited<ReturnType<typeof utxosAt>>[number]) => ({ txHash: u.txHash, index: u.index, address: u.address, amount: u.amount });
 const input: PayoutInput = {
   kind: 'bridge-payout-input',
@@ -85,6 +110,7 @@ const input: PayoutInput = {
   lockUtxos: lockUtxos.filter((u) => u.plain).map(strip),
   feeUtxos: feeUtxos.filter((u) => u.plain).map(strip),
   payouts,
+  held,
 };
 const text = JSON.stringify(input, null, 2) + '\n';
 writeFileSync(out, text);
@@ -96,4 +122,5 @@ const sum = (us: typeof input.lockUtxos) => {
 console.log(`Lock address: ${input.lockUtxos.length} coin(s), ${sum(input.lockUtxos)}`);
 console.log(`Fee wallet:   ${hot.address}: ${input.feeUtxos.length} coin(s), ${sum(input.feeUtxos)}`);
 console.log(`Payouts so far: ${payouts.length} (their burn ids are sealed; the operator reads them). Tip slot ${t.slot}.`);
+if (held.length) console.log(`Held for later: ${held.length} payout(s) kept here (${heldDir}/), reported so the cold side does not pay their burns again.`);
 console.log(`Wrote ${out} (${text.length} bytes, SHA-256 ${sha256hex(Buffer.from(text)).slice(0, 16)}...). Take it to the cold machine with a fresh contract feed.`);

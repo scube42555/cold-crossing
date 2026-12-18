@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomInt } from 'node:crypto';
-import { addHeld, emptyHeld, parseHeld, parseTranche, pickOpenings, stillHeld, TRANCHE_MAX, type HeldPayout } from 'cold-crossing/bridgetranche.js';
+import { addHeld, emptyHeld, mergeHeld, parseHeld, parseTranche, pickOpenings, stillHeld, TRANCHE_MAX, type HeldPayout } from 'cold-crossing/bridgetranche.js';
 import { makePlan } from 'cold-crossing/bridgesettle.js';
 
 const hex = (n: number) => randomBytes(n).toString('hex');
@@ -72,4 +72,17 @@ test('the plan counts a held payout in the books and never pays its burn again',
   assert.deepEqual(plan.payouts, []);
   assert.deepEqual(plan.held, [{ burn, amount: '1000000', fromSlot: 10, ttlSlot: 20 }]);
   assert.throws(() => makePlan([], [{ burn, amount: 1_000_000n }], [], 3_000_000n, 1_000_000n, [], [{ burn, amount: 1_000_000n, fromSlot: 10, ttlSlot: 20 }]), /held for later: it is not paid again/);
+});
+
+test("the hot side's report fills a lost record, by transaction, and adds nothing twice", () => {
+  const a = heldOne(1000, 2000);
+  const b = heldOne(3000, 4000, a.burn);  // a second payout for the same burn: both must count
+  const lost = mergeHeld(emptyHeld(), [a, b, a]);
+  assert.deepEqual(lost.record.held, [a, b]);
+  assert.deepEqual(lost.added, [a, b]);
+  const again = mergeHeld(lost.record, [a, b]);
+  assert.deepEqual(again.added, []);
+  assert.equal(again.record.held.length, 2);
+  // Paying it is still refused: the burn is held while either can land.
+  assert.throws(() => addHeld(again.record, [heldOne(5000, 6000, a.burn)], 2500, 2500, new Set()), /already has a held payout/);
 });

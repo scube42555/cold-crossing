@@ -7,7 +7,7 @@ import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import { generateMnemonic, mnemonicToEntropy } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { deriveHotShare, deriveOperatorKeys, lockScript, openAsOperator, sealToOperator } from 'cold-crossing/bridgeops.js';
-import { type PayoutInput, PAYOUT_METADATA_LABEL, assemblePayout, buildFeeSplit, buildPayout, payoutWindow, sealedFromPayoutMetadata, signPayout } from 'cold-crossing/bridgepayout.js';
+import { type PayoutInput, PAYOUT_METADATA_LABEL, assemblePayout, buildFeeSplit, buildPayout, heldFromReport, payoutWindow, sealedFromPayoutMetadata, signPayout } from 'cold-crossing/bridgepayout.js';
 import { deriveCardanoAccount, preprodSlotOf } from 'cold-crossing/cardano.js';
 
 const phrase = () => generateMnemonic(wordlist, 256);
@@ -115,4 +115,33 @@ test('the fee wallet split pays only back to the fee wallet, in coins of the siz
   assemblePayout(CSL, s.txHex, [signPayout(CSL, s.txHex, hot.paymentKey)]);
   assert.throws(() => buildFeeSplit(CSL, { params: input.params, feeAddress: hot.address, feeUtxos: input.feeUtxos, count: 7, each: 3_000_000n, ttlSlot: ttl() }), /not enough for 7 coin/);
   assert.throws(() => buildFeeSplit(CSL, { params: input.params, feeAddress: hot.address, feeUtxos: input.feeUtxos, count: 2, each: 1_000_000n, ttlSlot: ttl() }), /at least 2 ADA/);
+});
+
+test("the hot side's report of held payouts counts only what this cold share signed, read from the transaction", () => {
+  const { op, hot, lock, user, input } = setup();
+  const now = preprodSlotOf(new Date());
+  const burnId = randomBytes(32);
+  const p = buildPayout(CSL, input, { amount: 1_000_000n, destination: user.address, sealedBurnId: sealToOperator(op.encryptionPublicKey, burnId),
+    validFromSlot: now + 600, ttlSlot: now + 4200, reserved: new Set() });
+  const mine = signPayout(CSL, p.txHex, op.coldShare.paymentKey);
+  const check = (report: { txHex: string; coldWitnessHex: string }[]) => heldFromReport(CSL, report, {
+    coldKeyHashHex: op.coldShare.paymentKeyHashHex, lockAddress: lock.address, asset: ASSET, openBurnId: (s) => openAsOperator(op.encryptionSecret, s) });
+  const ok = check([{ txHex: p.txHex, coldWitnessHex: mine }]);
+  assert.deepEqual(ok.refused, []);
+  assert.deepEqual(ok.held, [{ burn: burnId.toString('hex'), txHash: p.bodyHashHex, amount: '1000000', fromSlot: now + 600, ttlSlot: now + 4200, spent: p.spent }]);
+  // Refused, never counted: the hot share's own signature, a cold signature over another transaction, no window.
+  const other = buildPayout(CSL, input, { amount: 1_000_000n, destination: user.address, sealedBurnId: sealToOperator(op.encryptionPublicKey, randomBytes(32)), ttlSlot: now + 4200 });
+  const bad = check([
+    { txHex: p.txHex, coldWitnessHex: signPayout(CSL, p.txHex, hot.paymentKey) },
+    { txHex: p.txHex, coldWitnessHex: signPayout(CSL, other.txHex, op.coldShare.paymentKey) },
+    { txHex: other.txHex, coldWitnessHex: signPayout(CSL, other.txHex, op.coldShare.paymentKey) },
+    { txHex: 'zz', coldWitnessHex: mine },
+  ]);
+  assert.equal(bad.held.length, 0);
+  assert.equal(bad.refused.length, 4);
+  assert.match(bad.refused.join('\n'), /not signed by this cold share[\s\S]*not signed by this cold share[\s\S]*no window/);
+  // Another operator cannot open the burn id: refused too.
+  const stranger = deriveOperatorKeys(CSL, phrase());
+  assert.equal(heldFromReport(CSL, [{ txHex: p.txHex, coldWitnessHex: mine }], { coldKeyHashHex: op.coldShare.paymentKeyHashHex, lockAddress: lock.address,
+    asset: ASSET, openBurnId: (s) => openAsOperator(stranger.encryptionSecret, s) }).held.length, 0);
 });

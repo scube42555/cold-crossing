@@ -65,6 +65,7 @@ HOT_SHARE_SECRETS = ("BRIDGE_HOT_MNEMONIC",)  # the bridge's hot share: only bri
 BRIDGE_CONFIG = "bridge-config.json"
 PENDING, PAYIN, PAYOUT = "bridge-pending.json", "bridge-payout-input.json", "bridge-payout.json"
 TRANCHE, TRANCHE_LOG = "bridge-tranche.json", "tranche-submit.log"  # G8: in the session folder
+HELD_DIR = "held-tranches"  # G8: in the bridge folder; bridge-payout-prep reports every tranche here to the cold side
 TRANCHE_CHECKED = re.compile(r"^Tranche: .*, (\d+) payout\(s\) held for later; both shares' signatures verify\.$", re.M)
 GOALS = BASE_GOALS | {g + ASK for g in ("transfer", "shielded", "redeem")}
 PROMPT = "Type SUBMIT to continue:"  # the end of sponsor-submit's question (as hot_server.py)
@@ -514,6 +515,10 @@ class Hot:
             raise Step("the tranche does not check: %s" % last_line(r.output()))
         if self.confirm_submit and self.ask("Type SUBMIT to submit each payout when its window opens (anything else cancels): ").strip() != "SUBMIT":
             return {"result": "cancelled", "reason": "not confirmed on the hot machine"}
+        # Filed before it starts: from now on every payout input reports these payouts, so a cold side that lost its
+        # bridge-held.json still does not pay their burns a second time.
+        os.makedirs(os.path.join(self.dir, HELD_DIR), mode=0o700, exist_ok=True)
+        of.write_whole(os.path.join(self.dir, HELD_DIR, "%s.json" % os.path.basename(folder)), data, False)
         log = os.path.join(folder, TRANCHE_LOG)
         env = dict(self.env)
         env.update({n: os.environ[n] for n in HOT_SHARE_SECRETS if n in os.environ})

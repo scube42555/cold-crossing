@@ -68,6 +68,17 @@ export const addHeld = (rec: HeldRecord, added: HeldPayout[], tipSlot: number, n
 };
 
 /**
+ * The record with held payouts from the hot side's report added (already checked: core/bridgepayout.ts heldFromReport).
+ * By transaction, not by burn: if two payouts for one burn are both held, both count, and the burn is not paid a third
+ * time. Returns the new record and how many entries were not in it.
+ */
+export const mergeHeld = (rec: HeldRecord, reported: HeldPayout[]): { record: HeldRecord; added: HeldPayout[] } => {
+  const known = new Set(rec.held.map((h) => h.txHash));
+  const added = reported.filter((h) => !known.has(h.txHash) && (known.add(h.txHash), true));
+  return { record: { kind: 'bridge-held', version: 1, held: [...rec.held, ...added] }, added };
+};
+
+/**
  * `count` opening times, in minutes from now, spread at random between `firstMin` and `lastMin`, sorted, at least
  * `gapMin` apart (so two payouts never land in one block, which would link them). `randInt(n)` gives 0 to n-1 and must
  * be a cryptographic source (node:crypto randomInt): the times must not be guessable from the burns.

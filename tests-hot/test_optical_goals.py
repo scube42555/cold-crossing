@@ -1138,6 +1138,10 @@ class G8TrancheTest(BridgeBase):
         self.assertNotIn("--first", passed, "only the options given reach the script")
         self.assertTrue(any("HELD: 2 payout(s)" in s for s in self.cold_said), self.cold_said)
         self.assertTrue(self.hot_file("bridge-tranche.json"))
+        # Filed for bridge-payout-prep's report, under the session's name.
+        filed = os.listdir(os.path.join(self.hot_dir, "held-tranches"))
+        self.assertEqual(filed, [os.path.basename(self.sessions(self.hot_dir)) + ".json"])
+        self.assertEqual(slurp(os.path.join(self.hot_dir, "held-tranches", filed[0])), slurp(os.path.join(self.sessions(self.hot_dir), "bridge-tranche.json")))
         self.assertEqual(self.started(), "yes", "the background run was started with --yes")
         log = slurp(os.path.join(self.sessions(self.hot_dir), "tranche-submit.log")).decode()
         self.assertIn("Hot share in the environment: yes", log)
@@ -1151,6 +1155,7 @@ class G8TrancheTest(BridgeBase):
             self.run_bridge(lambda: self.cold("PAY").tranche_pay([]))
         self.assertTrue(any("does not check" in s for s in self.hot_said), self.hot_said)
         self.assertIsNone(self.started())
+        self.assertFalse(os.path.exists(os.path.join(self.hot_dir, "held-tranches")), "a tranche that does not check is not reported")
 
     def test_confirm_submit_asks_on_the_hot_side(self):
         receipt = self.run_bridge(lambda: self.cold("PAY").tranche_pay([]), confirm_submit=True, ask=lambda q: "no")

@@ -88,7 +88,7 @@ for (const p of input.payouts) {
 }
 let held: ReturnType<typeof heldNow> = [];
 try {
-  held = heldNow(flag('held', HELD_FILE), input.tipSlot, input.payouts);
+  held = heldNow(CSL, flag('held', HELD_FILE), input, { coldKeyHashHex: op.coldShare.paymentKeyHashHex, openBurnId: (s) => openAsOperator(op.encryptionSecret, s) });
 } catch (e) {
   stop(`${e instanceof Error ? e.message : String(e)} Nothing was signed.`);
 }

@@ -640,10 +640,14 @@ payout spends particular coins. So the work comes in **tranches**:
     `bridge-plan` counts a held burn as a pending payout but never lists it to pay, `bridge-payout` refuses it and
     leaves its coins alone, until the payout is on Cardano or its window is past by both the hot tip and the cold
     clock. On Tails the record must be kept like the address book.
-  - Next: the Preprod check (a tranche of 2, one window soon; refused early, lands when it opens, then `settle`
-    marks it); then `tranche-burn` (the burn pipeline) and the reminders. Worth adding: the hot side reporting the
-    tranches it holds in the payout input, so that a cold record lost by mistake is still covered (the cold record
-    stays the guard against a hot side that leaves one out).
+  - **The hot report** (2026-12-18; unit and helper tests): the hot side files each tranche in `held-tranches/`, and
+    `bridge-payout-prep` reports what can still land (`held` in the payout input). The cold side keeps an entry only
+    with its own cold share's signature over that transaction, reads everything from the transaction
+    (`heldFromReport`), and merges by transaction id into `bridge-held.json` (`mergeHeld`). The two guard each other:
+    a cold record lost (a Tails power cut) is covered by an honest hot side; a hot side that leaves one out is caught
+    by the cold record. Paid twice needs both at once, and pays only the burn's own address.
+  - Next: the Preprod check (a tranche of 2, one window soon; lands when it opens, then `settle` marks it); then
+    `tranche-burn` (the burn pipeline) and the reminders.
 
 **G9. Secrets on the cold machine** (phase L7, planned 2026-12-14; **`--secrets` and `COLD_CARDANO_PASSPHRASE` built
 2026-12-15 and run on Tails the same day**; `cold-keys.enc` not built).

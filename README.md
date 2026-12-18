@@ -1351,8 +1351,14 @@ session folder (`tranche-submit.log`), and the cold side's receipt says HELD. Af
 `bridge-payout --start-in`, recorded before it leaves the cold machine. While its window can still open,
 `bridge-plan` counts its burn as a pending payout (listed as Held), and neither `settle` nor `bridge-payout` pays it again
 or spends its coins: that would pay the burn twice. An entry is dropped once its payout is on Cardano, or once both the
-hot side's tip and the cold machine's clock are past its window. **Keep it like the address book:** losing it while
-payouts are held lets a burn be paid twice. A damaged one stops every payout until it is restored.
+hot side's tip and the cold machine's clock are past its window. A damaged one stops every payout until it is restored.
+**A lost one is rebuilt:** the hot side files every tranche it receives in `held-tranches/` (its bridge folder), and
+`bridge-payout-prep` reports the payouts there that can still land in every payout input. The cold side keeps only those
+carrying its own cold share's signature, reads the burn, amount, window and coins from the transaction, and writes
+them back into `bridge-held.json` (`Held: n payout(s) … from the hot side's report`). So after a Tails power cut, the
+first round already holds them. A burn can be paid twice only if the record is lost **and** the hot side leaves the
+payout out of its report; even then the second payment goes to the burn's own address. A tranche submitted by hand
+(`hot:bridge-tranche-submit` outside the optical helper) is reported only if its file is put in `held-tranches/`.
 
 **What crosses between the machines**, as files or QR frames (`node dist/qr-send.js <kind> <file>`, any 1 to 12 lowercase
 letters as the kind):

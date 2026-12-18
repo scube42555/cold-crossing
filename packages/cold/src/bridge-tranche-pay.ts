@@ -71,12 +71,6 @@ const { ledger } = await importPinnedContract<{ ledger: (s: unknown) => { operat
   pins!,
 );
 const onChain = ledger(R.ContractState.deserialize(states.contractState.serialize()).data);
-let held: HeldPayout[] = [];
-try {
-  held = heldNow(heldFile, input.tipSlot, input.payouts);
-} catch (e) {
-  stop(`${e instanceof Error ? e.message : String(e)} Nothing was signed.`);
-}
 
 const phrase = process.env.BRIDGE_OPERATOR_MNEMONIC?.trim().split(/\s+/).join(' ');
 delete process.env.BRIDGE_OPERATOR_MNEMONIC;
@@ -84,6 +78,12 @@ if (!phrase || !validateMnemonic(phrase, wordlist)) stop('BRIDGE_OPERATOR_MNEMON
 const op = deriveOperatorKeys(CSL, phrase!, index);
 if (toHex(operatorCommitmentOf(op.mintSecret)) !== toHex(onChain.operator)) stop("This phrase is not the bridge's operator.");
 if (op.coldShare.paymentKeyHashHex !== config.cardano.coldShareKeyHashHex) stop("This phrase's cold share is not the lock address's.");
+let held: HeldPayout[] = [];
+try {
+  held = heldNow(CSL, heldFile, input, { coldKeyHashHex: op.coldShare.paymentKeyHashHex, openBurnId: (s) => openAsOperator(op.encryptionSecret, s) });
+} catch (e) {
+  stop(`${e instanceof Error ? e.message : String(e)} Nothing was signed.`);
+}
 
 const paid = new Set<string>();
 for (const p of input.payouts) {

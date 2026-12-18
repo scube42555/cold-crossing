@@ -2,7 +2,9 @@
 // bridge-plan, bridge-payout and bridge-tranche-pay all read it: a burn with a held payout is never paid a second time
 // while that payout could still land, and the coins it spends are left alone.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { type HeldPayout, type HeldRecord, HELD_FILE, emptyHeld, parseHeld, stillHeld } from './bridgetranche.js';
+import type CSL from '@emurgo/cardano-serialization-lib-nodejs';
+import { type PayoutInput, heldFromReport } from './bridgepayout.js';
+import { type HeldPayout, type HeldRecord, HELD_FILE, emptyHeld, mergeHeld, parseHeld, stillHeld } from './bridgetranche.js';
 import { preprodSlotOf } from './cardano.js';
 
 /** The record, or an empty one if there is none yet. A damaged one throws: paying without it could pay a burn twice. */
@@ -21,6 +23,28 @@ export const writeHeld = (rec: HeldRecord, path = HELD_FILE): void => {
   renameSync(`${path}.new`, path);
 };
 
-/** What can still land, by the payout input's tip and payouts and this machine's clock. */
-export const heldNow = (path: string, tipSlot: number, payouts: { txHash: string }[]): HeldPayout[] =>
-  stillHeld(readHeld(path), tipSlot, preprodSlotOf(new Date()), new Set(payouts.map((p) => p.txHash)));
+/**
+ * What can still land: this machine's record, plus the hot side's report of the held payouts it keeps (each checked
+ * here: this cold share's own signature; everything read from the transaction). A report entry the record lacks (the
+ * record lost, as on Tails after a power cut) is written back into it and said; a refused one is said and ignored.
+ */
+export const heldNow = (
+  csl: typeof CSL,
+  path: string,
+  input: PayoutInput,
+  op: { coldKeyHashHex: string; openBurnId: (sealed: Uint8Array) => Uint8Array },
+  say: (line: string) => void = console.log,
+): HeldPayout[] => {
+  const rec = readHeld(path);
+  const report = heldFromReport(csl, input.held ?? [], { ...op, lockAddress: input.lockAddress, asset: input.asset });
+  for (const r of report.refused) say(`  ${r}; ignored`);
+  const { record, added } = mergeHeld(rec, report.held);
+  const paid = new Set(input.payouts.map((p) => p.txHash));
+  const now = stillHeld(record, input.tipSlot, preprodSlotOf(new Date()), paid);
+  const live = added.filter((a) => now.some((h) => h.txHash === a.txHash));
+  if (live.length) {
+    writeHeld(record, path);
+    say(`Held:      ${live.length} payout(s) held for later that ${path} did not list, from the hot side's report (signed by this cold share): added to it.`);
+  }
+  return now;
+};
