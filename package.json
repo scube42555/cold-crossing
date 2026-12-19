@@ -4,7 +4,8 @@
   "private": true,
   "workspaces": [
     "packages/contract",
-    "packages/wnight-cli"
+    "packages/wnight-cli",
+    "packages/bridge-deploy"
   ],
   "type": "module",
   "exports": {
@@ -79,6 +80,8 @@
     "wnight:wasm-transfer": "npm run -s -w @cold-crossing/wnight-cli wasm-transfer --",
     "wnight:redeem": "npm run -s -w @cold-crossing/wnight-cli redeem --",
     "wnight:typecheck": "npm run -s -w @cold-crossing/wnight-cli typecheck",
+    "bridge:deploy": "npm run -s -w @cold-crossing/bridge-deploy deploy --",
+    "bridge:typecheck": "npm run -s -w @cold-crossing/bridge-deploy typecheck",
     "contract:compile": "npm run -s -w @cold-crossing/contract compile",
     "contract:test": "npm run -s -w @cold-crossing/contract test"
   },

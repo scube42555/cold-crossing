@@ -1,0 +1,32 @@
+{
+  "name": "@cold-crossing/bridge-deploy",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Deploys the bridge contract (hot machine only): Midnight.js lives here, never in the cold bundle.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "deploy": "tsc -b ../.. && node bridge-deploy.mjs",
+    "typecheck": "tsc -b ../.. && tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@midnight-ntwrk/midnight-js-contracts": "5.0.1",
+    "@midnight-ntwrk/midnight-js-http-client-proof-provider": "5.0.1",
+    "@midnight-ntwrk/midnight-js-indexer-public-data-provider": "5.0.1",
+    "@midnight-ntwrk/midnight-js-node-zk-config-provider": "5.0.1",
+    "@midnight-ntwrk/midnight-js-protocol": "5.0.1",
+    "@midnight-ntwrk/midnight-js-types": "5.0.1",
+    "@midnight-ntwrk/midnight-js-utils": "5.0.1",
+    "@midnightntwrk/wallet-sdk": "2.0.1",
+    "rxjs": "^7.8.2",
+    "ws": "^8.14.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.9",
+    "tsx": "^4.22.4",
+    "typescript": "^5.7.0"
+  }
+}
