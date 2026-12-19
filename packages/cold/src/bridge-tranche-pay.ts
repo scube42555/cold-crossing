@@ -30,6 +30,7 @@ import { localStamp } from './timefmt.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
 import { unitsText } from './bridgeunit.js';
 import { type BridgeNetworks, bridgeNetworksOf } from './bridgenet.js';
+import { nameNote, namesFromEnv } from './recipientname.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -123,6 +124,7 @@ try {
 
 // Each payout its own lock coin and fee coin; those of payouts held before are left alone too.
 const reserved = new Set(held.flatMap((h) => h.spent));
+const bookNames = namesFromEnv(); // the address book's names (BOOK_NAMES from the helper), display only
 type Made = { burn: (typeof chosen)[number]; destination: string; fromSlot: number; ttlSlot: number; built: ReturnType<typeof buildPayout> };
 const made: Made[] = [];
 for (const [i, burn] of chosen.entries()) {
@@ -158,7 +160,7 @@ const longest = Math.min(2 * validMin, WINDOW_MAX_MIN);
 console.log(`\nTranche:   ${made.length} payout(s) held for later, each valid ${validMin === longest ? `${validMin} min` : `${validMin} to ${longest} min (its own length)`} from its opening; the hot side submits each when it opens.`);
 for (const [i, m] of made.entries()) {
   console.log(`\n  ${i + 1}. burn ${m.burn.id.slice(0, 16)}…  ${tusdm(m.burn.amount)}`);
-  console.log(`     to      ${m.destination}  (sealed in the burn)`);
+  console.log(`     to      ${m.destination}${nameNote(bookNames.get(m.destination))}  (sealed in the burn)`);
   console.log(`     opens   ${at(m.fromSlot)}`);
   console.log(`     closes  ${at(m.ttlSlot)}  (${((m.ttlSlot - m.fromSlot) / 60).toFixed(0)} min)`);
   console.log(`     ${m.built.lines.find((l) => l.startsWith('Fee:'))}`);

@@ -912,6 +912,11 @@ class G6BridgeTest(BridgeBase):
         # cardano-sign (--address, then the lock) got the Cardano phrase only.
         self.assertEqual(self.logged(), ["cardano=yes cold=no recipient=no"] * 2)
 
+    def test_after_a_lock_the_helper_says_when_settle_can_mint_it(self):
+        self.assertEqual(self.run_bridge(lambda: self.cold("SIGN").lock("10"))["result"], "submitted")
+        self.assertIn("Next: the operator's settle mints it, once the lock is 10 blocks deep on Cardano: about 4 minutes from now "
+                      "(a block every 20 s or so). A settle before then lists it as young and mints nothing.", self.cold_said)
+
     def test_a_lock_with_another_seal_is_refused(self):
         os.environ["FAKE_SEALED"] = "00" * 128
         with self.assertRaises(oc.Stop):
@@ -1101,6 +1106,45 @@ class G7SettleTest(BridgeBase):
                                               "marks": [{"burn": b, "paidIn": "12" * 32} for b in marks]})
         with open(self.marks_left, "w") as f:
             f.write(str(marks_left))
+
+    def test_a_settle_too_soon_for_a_lock_says_so_and_when_to_run_again(self):
+        plan = json.loads(os.environ["FAKE_PLAN"])
+        plan.update(mints=[], payouts=[], marks=[], young=[{"lock": self.L1, "amount": "10000000", "depth": 3}])
+        os.environ["FAKE_PLAN"] = json.dumps(plan)
+        r = self.run_bridge(lambda: self.cold("").settle())
+        self.assertEqual(r, {"result": "settled", "minted": 0, "paid": 0, "marked": 0})
+        # 7 blocks to go at about 20 s each: 140 s, said as 3 minutes.
+        self.assertIn("Too soon for 1 lock(s): 3 of 10 blocks deep, so not minted this round (counted in the books as young). "
+                      "Run settle again in about 3 minute(s).", self.cold_said)
+        self.assertEqual(self.cold_said.index("Too soon for 1 lock(s): 3 of 10 blocks deep, so not minted this round (counted in the "
+                                              "books as young). Run settle again in about 3 minute(s).") - 1,
+                         self.cold_said.index("\nRound: 0 minted, 0 paid out, 0 marked."), "right after the round's line")
+
+    def test_a_payout_gets_the_address_books_names_for_the_bridges_network(self):
+        names_log = os.path.join(self.tmp.name, "names.log")
+        os.environ["FAKE_NAMES_LOG"] = names_log
+        os.environ["FAKE_BOOK_LOG"] = os.path.join(self.tmp.name, "book.log")
+        add = oc.Cold(None, dist=FAKE, stdin=self.answer("ADD"), say=lambda s: None)
+        add.address_add("bob", CARDANO_TO, "preprod")
+        add = oc.Cold(None, dist=FAKE, stdin=self.answer("ADD"), say=lambda s: None)
+        add.address_add("carol", RECIPIENT, "preprod")  # a Midnight address: not a payout's
+        self.run_bridge(lambda: self.cold("PAY\nMINT\nMINT\nMARK\nMARK").settle())
+        with open(names_log) as f:
+            self.assertEqual([json.loads(x) for x in f.read().splitlines()], [{CARDANO_TO: "bob"}])
+        self.assertFalse(any("No address book" in s for s in self.cold_said))
+
+    def test_without_the_book_a_payout_says_how_to_see_names(self):
+        names_log = os.path.join(self.tmp.name, "names.log")
+        os.environ["FAKE_NAMES_LOG"] = names_log
+        self.run_bridge(lambda: self.cold("PAY\nMINT\nMINT\nMARK\nMARK").settle())
+        with open(names_log) as f:
+            self.assertEqual(f.read(), "-\n")
+        self.assertEqual(sum("No address book at address-book.enc: payouts show the address alone. Give --book to see names." in s
+                             for s in self.cold_said), 1)
+
+    def test_a_settle_with_no_young_lock_says_nothing_of_it(self):
+        self.run_bridge(lambda: self.cold("PAY\nMINT\nMINT\nMARK\nMARK").settle())
+        self.assertFalse(any(s.startswith("Too soon") for s in self.cold_said))
 
     def logged_names(self):
         return [line.split(" ")[0] for line in self.logged()]

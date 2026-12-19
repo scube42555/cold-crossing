@@ -290,6 +290,7 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T66 *new* | Young locks in a settle round (`bridge-scan` lists a lock under 10 blocks as `young`; `bridge-plan` counts it after checking it against the lock coins) | **Passed** (2026-12-17, over light from Tails). Lock `09d1f683…` (block 5541402); a settle 42 s later: `Young: 1 lock … 3 of 10 blocks`, books 2 = 1 outstanding + 0 + 0 + 1 young, balanced; `Round: 0 minted, 0 paid out, 0 marked` (no stop). Seven minutes later: the same lock deep enough, books 2 = 1 + 1 + 0 balanced, MINT `00b5520d…` (proved 3 min 43 s), `Round: 1 minted`. |
 | T67 *new* | G8 tranche over light (Tails, bundle `14845cd`): `bridge-fee-split`, two burns, `tranche-pay` of 2 held payouts, the cold record lost and rebuilt from the hot report, `bridge-tranche-submit` alone at each opening, then `settle` marks both | **Passed** (2026-12-18). Fee wallet split to 5 coins. Burns `d1fcae95…` and `635c81bf…` (1 tUSDM each, to `bob` from the address book). `tranche-pay --count 2 --first 10 --last 40 --gap 15 --valid-min 60`: windows 19:16:02–20:16:02 and 19:35:02–20:35:02 UTC, one PAY, receipt HELD. `bridge-held.json` moved away, then `settle`: `Held: 2 payout(s) … from the hot side's report … added to it`, To pay 0, books 2 = 0 + 0 + 2 pending payouts, balanced; the rebuilt record equal to the original. Submitter (no one typing): payout 1 `88255b09…` at 19:16:22, block 5544853, on chain `invalid_before` 141938162 = its opening, `invalid_hereafter` 141941762; payout 2 `9b0730c6…` at 19:35:22, block 5544905 (141939302 / 141942902); `Tranche done: 2 paid now`, fee 0.193749 ADA each. `settle`: MARK `008724b1…` (58 s), then the next contract feed failed (the preview indexer's tip, a blip: fine a minute later); `settle` again: 1 to mark, MARK `00fb56f9…` (58 s), books 0 = 0 + 0 + 0 balanced. |
 | T68 *new* | An ADA bridge over light (Tails, bundle `ebaa5f5` plus bridge 1's pin): bridge 1 made with `bridge-config --asset lovelace` (sizes 5, 50, 500 ADA), deployed on Preview (`2c70f920…435d0c`), then `lock 5`, `settle` (mint), `burn 5 bob`, `settle` (pay, mark) | **Passed** (2026-12-18). The first `settle`, right after the lock, listed it as young and minted nothing (books balanced); the next minted 5. Lock `1a70f8d3…`: exactly 5 ADA alone to the lock address. Payout `1c6faf1a…`: the lock coin spent whole, exactly 5 ADA to bob, the fee (about 0.37 tADA) and its change with the fee wallet, nothing back to the lock; the lock address holds nothing after. Books `0 = 0 + 0 + 0 ADA`. `bridge-register` for bridge 1 not run yet |
+| T69 *new* | The networks change (`fc2af27`, each bridge on the networks its config names) on a test bridge over light: bridge 1 again, `lock 5`, `settle`, `burn 5 bob`, `settle`; then the coin-tree root fix, the lock and settle reminders and the payout's name, each in a new bundle | **Passed** (2026-12-18). Panels `Cardano preprod <-> Midnight preview` from the config. Two settles too soon (3, then 9 of 10 blocks) minted nothing and balanced; the third minted. The first burns stopped at `hot-zswap-feed`: the Preview tip's coin-tree root had a zero top byte, which the indexer leaves off (tag `6f`, 31 bytes), and the check took only 32-byte roots; with roots compared by value the feed matched the tip and the burn went through. One settle paid (`2ece14e1…`: exactly 5 ADA to bob, change with the fee wallet) and marked; the lock address holds nothing after |
 
 **How the new tests are run**
 
@@ -588,9 +589,9 @@ parsing it.
   a window missed (submitter stopped or asleep), a refused payout signed again, Preprod refusing a payout submitted
   before its window (the submitter waits, so it was not tried), and the windows of their own length, to the second
   (changed after T67: unit tests only).
-- **A bridge's networks (section 16): unit and helper tests only; not yet run on a network.** Each bridge takes its
-  Cardano and Midnight networks from its config; mainnet behind `ALLOW_MAINNET=1`. Next: a test bridge again on Preprod
-  and Preview with this build (nothing should change for it), then the owner's mainnet setup.
+- **A bridge's networks (section 16): a test bridge passed on Preprod and Preview with it (2026-12-18, T69).** Each bridge
+  takes its Cardano and Midnight networks from its config; mainnet behind `ALLOW_MAINNET=1`. Mainnet itself (`addr1`
+  addresses, its slot clock, the mainnet Demeter settings, `cardano-sign --network mainnet`) is not yet run: day 3.
 - **An ADA bridge (section 16): passed on Preprod and Preview over light (2026-12-18, T68)**: bridge 1, one lock of 5 ADA,
   its mint, a burn, the payout of exactly 5 ADA and its mark. Not yet run: the 50 and 500 ADA sizes, a payout that has to
   split a larger lock coin, `tranche-pay` on an ADA bridge. Mainnet comes after the networks change (section 16).
@@ -1317,7 +1318,7 @@ config, and the scripts name the unit (ADA, or the token's name). A token bridge
 both: `bridge-scan` now skips transactions that spend from the lock address (only both shares can sign one: they are
 the operator's payouts), so a payout's leftover back to the lock is no longer listed as a rejected lock.
 
-**A bridge's networks** (2026-12-18; unit and helper tests only, not yet run on a network). Every bridge script takes
+**A bridge's networks** (2026-12-18; a test bridge passed with it, T69; mainnet not yet run). Every bridge script takes
 the Cardano and Midnight networks from the bridge's `bridge-config.json` (`cardano.network`, `midnight.network`), so a
 test bridge and a mainnet bridge can sit side by side, each in its own folder. `hot:bridge-config` writes them:
 Cardano preprod and Midnight preview by default, `--midnight preprod` for Midnight Preprod, `--cardano mainnet` for a
@@ -1370,6 +1371,11 @@ stops on one that is not there), and a later round mints them, so a round starte
 a given item instead of the first. Over the optical link, `optical_cold.py settle [--max-payouts n]` runs the whole round
 (OPTICAL-DESIGN.md, G7): the mints and payouts in random order, then the marks, each with its own word. Passed over
 light on Preview and Preprod (T65, 2026-12-17); the young locks too (T66, the same day).
+After a `lock`, the cold helper says when settle can mint it (10 blocks, about 4 minutes); a settle that finds only
+young locks ends with how deep they are and when to run it again. A payout's destination is sealed in the burn, so the
+payout scripts show it with its address-book name only if the helper can open the book: give `settle`, `payout` and
+`tranche-pay` the same `--book` as `burn` (the helper passes the names for the bridge's Cardano network as
+`BOOK_NAMES`, display only; without the book it says so once and shows the address alone). T69, 2026-12-18.
 
 **Payouts held for later** (G8; a tranche passed on Preprod, T67). `cold:bridge-payout --start-in <minutes>`
 signs a payout the chain refuses until that many minutes after the payout input was read (up to 30 days), valid

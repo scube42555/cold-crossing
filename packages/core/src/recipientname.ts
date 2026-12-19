@@ -13,5 +13,29 @@ export const takeName = (argv: string[]): string | undefined => {
   return v;
 };
 
+/**
+ * The address book's names for the addresses a script may show but is not given (a payout's destination is sealed in
+ * the burn and opened by the script): optical_cold.py passes them as BOOK_NAMES, a JSON object of address -> name, for
+ * the bridge's Cardano network only. Entries that are not a plain address and a book name are dropped; the variable is
+ * removed from the environment once read. Display only, as --name.
+ */
+export const namesFromEnv = (env: Record<string, string | undefined> = process.env): Map<string, string> => {
+  const text = env.BOOK_NAMES;
+  delete env.BOOK_NAMES;
+  const names = new Map<string, string>();
+  if (!text) return names;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return names;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return names;
+  for (const [address, name] of Object.entries(parsed as Record<string, unknown>)) {
+    if (/^[a-z0-9_]{1,120}$/.test(address) && typeof name === 'string' && BOOK_NAME.test(name)) names.set(address, name);
+  }
+  return names;
+};
+
 /** What follows the address on a summary line. */
 export const nameNote = (name: string | undefined): string => (name ? `  ("${name}" in the address book)` : '');

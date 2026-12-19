@@ -118,6 +118,8 @@ CARDANO_PLACE = "cardano-preprod"  # the default Cardano network (ada, and a bri
 # A bridge's networks (bridge-config.json): Cardano network -> the Midnight networks it may be bridged to. Mainnet only
 # with ALLOW_MAINNET=1 in this terminal (the scripts check it again).
 BRIDGE_PAIRS = {"preprod": ("preview", "preprod"), "mainnet": ("mainnet",)}
+LOCK_DEPTH = 10  # blocks before a lock is minted (bridge-scan's --confirmations, as the hot helper runs it)
+BLOCK_SECONDS = 20  # Cardano's average time between blocks, preprod and mainnet alike
 ADA_AMOUNT = re.compile(r"^\d{1,12}(\.\d{1,6})?$")
 CARDANO_ADDRESS = re.compile(r"^Cardano address: (addr(?:_test)?1[02-9ac-hj-np-z]+)$", re.M)
 UNSIGNED, WITNESS = "cardano-unsigned.json", "cardano-witness.json"
@@ -206,6 +208,7 @@ class Cold:
         self.hot_failed = None  # the hot side's last "failed" event: why it stopped, for the STOPPED line
         self.recipient_name = None  # the recipient's name in the book, if it has one: shown by the scripts (--name)
         self.cardano_net, self.midnight_net = "preprod", "preview"  # set from bridge-config.json by bridge(); ada is preprod
+        self.said_no_book = False  # said once per goal: payouts show no names without the book
 
     def on_event(self, code, text):
         """A hot event (the link's reader thread). Shown at once, unless a cold script has the terminal: then it waits,
@@ -312,6 +315,33 @@ class Cold:
     def operator_env(self):
         """The operator's scripts' environment: the operator's phrase only."""
         return only_env(OPERATOR_SECRETS)
+
+    def payout_env(self):
+        """A payout script's environment: the operator's, plus the address book's names for the bridge's Cardano network
+        (BOOK_NAMES, address -> name), so the destination it opens from the burn is shown with its name. Display only:
+        without the book here, or without COLD_MNEMONIC to open it, the payout shows the address alone, as before."""
+        env = self.operator_env()
+        names = self.cardano_names()
+        if names:
+            env["BOOK_NAMES"] = json.dumps(names)
+        return env
+
+    def cardano_names(self):
+        if not os.path.exists(self.book_path):
+            if not self.said_no_book:
+                self.say("(No address book at %s: payouts show the address alone. Give --book to see names.)" % self.book_path)
+                self.said_no_book = True
+            return {}
+        if not self.have_secret():
+            return {}
+        try:
+            book = self.read_book()
+        except Stop as e:
+            self.say("(The address book did not open, so payouts show the address alone: %s)" % e)
+            return {}
+        place = "cardano-%s" % self.cardano_net
+        return {item["address"]: name for name, places in sorted(book["entries"].items())
+                for item in [places.get(place, {}).get("address")] if item}
 
     def read_book(self):
         """The book, opened with this wallet's key (an empty one if there is no file yet)."""
@@ -860,7 +890,9 @@ class Cold:
         r = self.cardano_sign(folder, [script, unsigned, "--expect-lock", BRIDGE_CONFIG, "--expect-size", size,
                                        "--expect-sealed", m.group(1), "--network", self.cardano_net])
         if r.get("result") == "submitted":
-            self.say("Once it has 10 confirmations on Cardano, the operator mints it: optical_cold.py mint")
+            self.say("Next: the operator's settle mints it, once the lock is %d blocks deep on Cardano: about %d minutes from now "
+                     "(a block every %d s or so). A settle before then lists it as young and mints nothing."
+                     % (LOCK_DEPTH, -(-LOCK_DEPTH * BLOCK_SECONDS // 60), BLOCK_SECONDS))
         return r
 
     def cardano_sign(self, folder, argv):
@@ -918,7 +950,7 @@ class Cold:
         feed = self.get_file(folder, "contractfeed", CONTRACT, "the bridge contract's state (hot-contract-feed)")
         out = os.path.join(folder, PAYOUT)
         self.say("\nRunning bridge-payout here. Check its summary; it asks for its word (PAY).\n")
-        rc = self.run_script([script, "--config", BRIDGE_CONFIG, "--input", payin, "--feed", feed, "--out", out], self.operator_env())
+        rc = self.run_script([script, "--config", BRIDGE_CONFIG, "--input", payin, "--feed", feed, "--out", out], self.payout_env())
         if rc != 0 or not os.path.isfile(out):
             self.link.abort("cancelled")
             raise Stop("bridge-payout did not write %s (exit %s): nothing was sent" % (PAYOUT, rc))
@@ -1000,6 +1032,7 @@ class Cold:
                 done["mark"] += 1
         finally:
             self.say("\nRound: %(mint)d minted, %(pay)d paid out, %(mark)d marked." % done)
+            self.too_soon(plan, pending)
         self.link.send("settlestep", json.dumps({"kind": "bridge-settle-step", "act": "done"}).encode())
         self.link.end()
         return {"result": "settled", "minted": done["mint"], "paid": done["pay"], "marked": done["mark"]}
@@ -1021,7 +1054,7 @@ class Cold:
             if value is not None:
                 argv += ["--" + name, str(value)]
         self.say("\nRunning bridge-tranche-pay here. Check every payout in its summary; it asks for PAY once.\n")
-        rc = self.run_script(argv, self.operator_env())
+        rc = self.run_script(argv, self.payout_env())
         if rc != 0 or not os.path.isfile(out):
             self.link.abort("cancelled")
             raise Stop("bridge-tranche-pay wrote no tranche (exit %s): %s" % (rc, "no burn is waiting to be paid" if rc == NOT_PENDING else "nothing was sent"))
@@ -1052,6 +1085,20 @@ class Cold:
             raise Stop("bridge-plan wrote no balanced plan")
         return plan
 
+    def too_soon(self, plan, pending):
+        """After a settle round: the locks it found too young to mint, and when a settle will mint them."""
+        young = [y for y in plan.get("young") or [] if isinstance(y, dict) and isinstance(y.get("depth"), int)]
+        if not young:
+            return
+        try:
+            need = int(json.loads(of.slurp(pending)).get("depth", LOCK_DEPTH))
+        except (OSError, ValueError, TypeError, AttributeError):
+            need = LOCK_DEPTH
+        least = min(y["depth"] for y in young)
+        minutes = max(1, -(-(need - least) * BLOCK_SECONDS // 60))
+        self.say("Too soon for %d lock(s): %s of %d blocks deep, so not minted this round (counted in the books as young). "
+                 "Run settle again in about %d minute(s)." % (len(young), ", ".join(str(y["depth"]) for y in young), need, minutes))
+
     def settle_act(self, folder, n, act, ident, pending, script):
         """One act of the round: fresh files from the hot side, the act's script with its word, then its result. None
         when there was nothing to send for it (the hot side is told: skip)."""
@@ -1070,7 +1117,7 @@ class Cold:
             out, word, name = os.path.join(step, TX), "MARK", "bridge-mark-paid"
             argv = [script, "--config", BRIDGE_CONFIG, "--input", payin, "--feed", feed, "--out", out]
         self.say("\nRunning %s here. Check its summary; it asks for its word (%s).\n" % (name, word))
-        rc = self.run_script(argv, self.operator_env())
+        rc = self.run_script(argv, self.payout_env() if act == "pay" else self.operator_env())
         if not os.path.isfile(out) and (rc == NOT_PENDING or (act == "mark" and rc == 0)):
             self.say("Nothing to %s for this act: %s. Skipped." % (
                 act, "no burn paid on Cardano is left to mark (a payout made just now may not be listed yet: the next "

@@ -30,6 +30,7 @@ import { sha256hex } from './mqr.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
 import { unitsText } from './bridgeunit.js';
 import { type BridgeNetworks, bridgeNetworksOf } from './bridgenet.js';
+import { nameNote, namesFromEnv } from './recipientname.js';
 
 const flag = (name: string, fallback: string): string => {
   const i = process.argv.indexOf(`--${name}`);
@@ -133,7 +134,9 @@ const built = buildPayout(CSL, input, {
   ...(validFromSlot !== undefined || reservedCoins.size ? { reserved: reservedCoins } : {}),
 });
 console.log(`Burn:      ${burn.id}  (${burn.amount} units, ${unitsText(burn.amount, config.cardano.asset)}); ${toPay.length} burn(s) to pay, ${picked ? 'this is the one asked for (--burn)' : 'this is the first'}`);
-for (const l of built.lines) console.log(l);
+// The destination's name in the address book, if the helper passed the book's names (BOOK_NAMES).
+const bookNames = namesFromEnv();
+for (const l of built.lines) console.log(l.includes(destination!) ? `${l}${nameNote(bookNames.get(destination!))}` : l);
 console.log(`           (the address sealed in the burn: check it is the one the burn was meant for)`);
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 const answer = await rl.question('Check the amount and the address above. Type PAY to sign with the cold share: ');
