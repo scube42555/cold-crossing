@@ -17,5 +17,5 @@ export const BRIDGE_PINS = {
     "markPaid.verifier": "217e8bee2f2b169303a8a3e58ff15f05bd155b4b3d10ae129901b10099390060",
     "markPaid.bzkir": "034d1d56e843acea24fada3a3685ab5033a4f6dc512acdcad44a83426b664bb4"
   },
-  bridges: {"preview":{"0":"f6f44df6feb21adcf3201747a1b780e7a8034cd2d3b67bc9e0eb0d11ade4fa7d","1":"2c70f920f5fbddeca5d38f2904051139e7b41341e6ec6c2067fa88ef2b435d0c"}} as Record<string, Record<string, string>>,
+  bridges: {"preview":{"0":"f6f44df6feb21adcf3201747a1b780e7a8034cd2d3b67bc9e0eb0d11ade4fa7d","1":"2c70f920f5fbddeca5d38f2904051139e7b41341e6ec6c2067fa88ef2b435d0c"},"mainnet":{"0":"af6269094f592305ff3da317730701f2639f2e4d59c0e6ac55411257af06337b"}} as Record<string, Record<string, string>>,
 } as const;
