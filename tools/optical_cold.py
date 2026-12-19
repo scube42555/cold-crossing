@@ -31,7 +31,7 @@ the hot side runs optical_hot.py --bridge in its bridge folder. Each script gets
         sealed here (bridge-seal) and cardano-sign refuses a lock that is not that size, that address and that seal (SIGN)
     read -rs BRIDGE_OPERATOR_MNEMONIC; export BRIDGE_OPERATOR_MNEMONIC   (the operator; checked against bridge-config.json)
     python3 tools/optical_cold.py mint        the first lock not yet minted (bridge-mint: MINT); the sponsor submits
-    python3 tools/optical_cold.py burn <1|10|100> <addr_test1... or name>   (COLD_MNEMONIC) bridge-burn (BURN)
+    python3 tools/optical_cold.py burn <size> <addr1.../addr_test1..., a Byron Ddz.../Ae2..., or name>   (COLD_MNEMONIC) bridge-burn (BURN)
     python3 tools/optical_cold.py payout      the first burn not yet paid (bridge-payout: PAY); the hot share signs too
     python3 tools/optical_cold.py mark-paid   (bridge-mark-paid: MARK); the sponsor submits
     python3 tools/optical_cold.py settle [--max-payouts n]   (G7) the operator's round: bridge-plan lists the locks to
@@ -131,7 +131,7 @@ NEW_ADDRESS = ("Compare ALL of it with the recipient's own wallet, or with the p
                "machine's screen: a hot machine that lies shows the same wrong address there. The first and last few "
                "characters are not enough: they are what an attacker matches.")
 CLOCK = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.(\d{3})Z local ([0-9A-Za-z :+\-]{1,40})")
-SHIELDED = re.compile(r"Shielded address:\s+(mn_shield-addr_[a-z]+1[02-9ac-hj-np-z]+)")
+SHIELDED = re.compile(r"Shielded address:\s+(mn_shield-addr(?:_[a-z]+)?1[02-9ac-hj-np-z]+)")
 PUBLIC_GOALS = {"status", "transfer", "wrap"}  # the goals that send cold-public.json
 
 
@@ -778,6 +778,8 @@ class Cold:
             raise Stop("a name from the address book needs COLD_MNEMONIC too (the book is sealed with the Midnight wallet's key)")
         me = self.cardano_panel()
         to = self.cardano_recipient(to)
+        if not to.startswith("addr"):
+            raise Stop("a Byron-era address (Ddz.../Ae2...) can be a bridge payout's recipient (burn), not an ada transfer's")
         if to == me:
             raise Stop("that is this wallet's own address")
         folder = self.open("ada")

@@ -15,7 +15,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgeIndexOf, deriveHotShare } from './bridgeops.js';
 import { assemblePayout, payoutWindow, signPayout, outputTotals } from './bridgepayout.js';
 import { parseTranche } from './bridgetranche.js';
-import { amountText, slotOf, timeOf } from './cardano.js';
+import { addressText, amountText, slotOf, timeOf } from './cardano.js';
 import { demeter } from './demeter.js';
 import { localStamp } from './timefmt.js';
 import { netsOfConfig } from './bridgenetcli.js';
@@ -60,7 +60,7 @@ const items = tranche!.payouts.map((p, i) => {
   const outs = tx.body().outputs();
   for (let j = 0; j < outs.len(); j++) {
     const o = outs.get(j);
-    const a = o.address().to_bech32(nets.prefix);
+    const a = addressText(CSL, o.address(), nets.prefix);
     const m = outputTotals(CSL, o, asset);
     const role = a === config.cardano.lockAddress ? 'back to lock' : a === hot.address ? 'fee change  ' : 'pay to      ';
     lines.push(`     ${role} ${a}  ${amountText(m)}`);

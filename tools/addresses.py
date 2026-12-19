@@ -6,10 +6,13 @@ classify(text) -> Address(chain, network, kind, text), or raises AddressError. I
                        (no network segment means mainnet)
   Cardano (Bech32):    addr_test1... / addr1...  a payment address; the header byte says test or main, and only the
                        person can say which test network (preprod or preview)
+  Cardano (Base58):    Ddz..., Ae2... and other Byron-era (legacy) payment addresses, still payable: its CRC32 is checked, and its
+                       protocol magic says main (none, or 764824073) or test. Kept exactly as written (Base58 is case-sensitive)
 Any other mn_ type (a shielded secret key is mn_shield-esk...) is refused without being shown back. The cold scripts and
 cold-address-book decode Midnight addresses again with the SDK; this is the first gate, and what tells the kinds apart.
 """
 import re
+import zlib
 
 CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32, BECH32M = 1, 0x2BC830A3
@@ -104,8 +107,97 @@ def from_words(words):
     return bytes(out)
 
 
+BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+BYRON_MAINNET_MAGIC = 764824073
+BYRON_TEXT = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{20,300}$")  # Base58 only: the decoder below decides
+
+
+def _base58(text):
+    n = 0
+    for c in text:
+        i = BASE58.find(c)
+        if i < 0:
+            raise AddressError("not an address (a character Base58 does not use)")
+        n = n * 58 + i
+    body = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    return bytes(len(text) - len(text.lstrip("1"))) + body
+
+
+def _cbor(data, i):
+    """One CBOR item at data[i] (the kinds a Byron address uses): (value, next index), or AddressError."""
+    if i >= len(data):
+        raise AddressError("not a Byron address (cut short)")
+    major, info = data[i] >> 5, data[i] & 31
+    i += 1
+    if info < 24:
+        n = info
+    elif info in (24, 25, 26, 27):
+        size = 1 << (info - 24)
+        if i + size > len(data):
+            raise AddressError("not a Byron address (cut short)")
+        n, i = int.from_bytes(data[i:i + size], "big"), i + size
+    else:
+        raise AddressError("not a Byron address (encoding)")
+    if major == 0:
+        return n, i
+    if major == 2:
+        if i + n > len(data):
+            raise AddressError("not a Byron address (cut short)")
+        return data[i:i + n], i + n
+    if major == 4:
+        items = []
+        for _ in range(n):
+            v, i = _cbor(data, i)
+            items.append(v)
+        return items, i
+    if major == 5:
+        m = {}
+        for _ in range(n):
+            k, i = _cbor(data, i)
+            v, i = _cbor(data, i)
+            if not isinstance(k, int):
+                raise AddressError("not a Byron address (attributes)")
+            m[k] = v
+        return m, i
+    if major == 6:
+        v, i = _cbor(data, i)
+        return (n, v), i
+    raise AddressError("not a Byron address (encoding)")
+
+
+def byron(text):
+    """A Byron-era address (Base58): checked to its CRC32 and its parts. Returns (network, size in bytes)."""
+    if not 20 <= len(text) <= MAX_ADDRESS:
+        raise AddressError("not an address (length)")
+    raw = _base58(text)
+    outer, end = _cbor(raw, 0)
+    if end != len(raw) or not (isinstance(outer, list) and len(outer) == 2 and isinstance(outer[0], tuple)
+                               and outer[0][0] == 24 and isinstance(outer[0][1], bytes) and isinstance(outer[1], int)):
+        raise AddressError("not a Byron address (layout)")
+    payload, crc = outer[0][1], outer[1]
+    if zlib.crc32(payload) != crc:
+        raise AddressError("not a Byron address (the checksum is wrong: a character was changed)")
+    inner, end = _cbor(payload, 0)
+    if end != len(payload) or not (isinstance(inner, list) and len(inner) == 3 and isinstance(inner[0], bytes)
+                                   and len(inner[0]) == 28 and isinstance(inner[1], dict) and isinstance(inner[2], int)):
+        raise AddressError("not a Byron address (layout)")
+    if inner[2] != 0:
+        raise AddressError("a Byron %s address, not a wallet's (only key addresses are paid)" % ("script" if inner[2] == 1 else "redeem"))
+    magic = None
+    if 2 in inner[1]:
+        if not isinstance(inner[1][2], bytes):
+            raise AddressError("not a Byron address (protocol magic)")
+        magic, end = _cbor(inner[1][2], 0)
+        if not isinstance(magic, int) or end != len(inner[1][2]):
+            raise AddressError("not a Byron address (protocol magic)")
+    return ("mainnet" if magic in (None, BYRON_MAINNET_MAGIC) else "test"), len(raw)
+
+
 def classify(text):
     text = text.strip()
+    if BYRON_TEXT.match(text) and not text.startswith(("addr", "stake", "drep", "pool")):
+        network, _ = byron(text)
+        return Address("cardano", network, "address", text)  # as written: Base58 is case-sensitive
     if text.startswith(("mn_", "MN_")):
         hrp, words, const = decode(text)
         parts = hrp.split("_")
@@ -137,7 +229,7 @@ def classify(text):
         return Address("cardano", "mainnet" if net == 1 else "test", "address", text.lower())
     if text.startswith(("stake", "drep", "pool")):
         raise AddressError("a Cardano %s key or account, not a payment address" % text[:5])
-    raise AddressError("not a Midnight (mn_...) or Cardano (addr...) address")
+    raise AddressError("not a Midnight (mn_...) or Cardano (addr..., or a Byron-era Base58 one such as Ddz... or Ae2...) address")
 
 
 def for_network(addr, network):

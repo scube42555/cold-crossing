@@ -35,6 +35,8 @@ const flag = (name: string): string | undefined => {
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 const PLACE = /^(midnight|cardano)-(undeployed|preview|preprod|mainnet)$/;
+// A Byron-era Cardano address (Base58, case kept): tools/addresses.py checked its CRC32 before it was added.
+const BYRON = /^[1-9A-HJ-NP-Za-km-z]{40,200}$/;
 const MIDNIGHT_KINDS = { unshielded: UnshieldedAddress, shielded: ShieldedAddress, dust: DustAddress } as const;
 const FROM = new Set(['typed', 'phrase', 'hot']);
 
@@ -70,7 +72,7 @@ const checkBook = (value: unknown): Book => {
           } catch (e) {
             throw new BookError(`${name} ${place} ${kind}: not a valid ${kind} address for ${m[2]} (${(e as Error).message}).`);
           }
-        } else if (kind !== 'address' || !/^addr(_test)?1[02-9ac-hj-np-z]{50,200}$/.test(item.address)) {
+        } else if (kind !== 'address' || !(/^addr(_test)?1[02-9ac-hj-np-z]{50,200}$/.test(item.address) || BYRON.test(item.address))) {
           throw new BookError(`${name} ${place}: not a Cardano payment address.`);
         }
       }

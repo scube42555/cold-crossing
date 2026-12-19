@@ -102,6 +102,40 @@ export const deriveCardanoAccount = (csl: CSL, entropy: Uint8Array, mainnet = fa
   return { paymentKey: payment.to_raw_key(), paymentKeyHashHex: paymentHash.to_hex(), address };
 };
 
+/**
+ * A Cardano address from its text: Shelley (Bech32, addr1… / addr_test1…) or Byron-era (Base58, Ddz… / Ae2…, still
+ * payable on mainnet). Throws on anything else, or on a broken checksum.
+ */
+export const addressFromText = (csl: CSL, text: string): CSLNode.Address =>
+  csl.ByronAddress.is_valid(text) ? csl.ByronAddress.from_base58(text).to_address() : csl.Address.from_bech32(text);
+
+/** Whether an address is a Byron-era one. */
+export const isByronAddress = (csl: CSL, address: CSLNode.Address): boolean => csl.ByronAddress.from_address(address) !== undefined;
+
+/**
+ * An address as text: Base58 for a Byron-era address (Bech32 would make up an addr1s… string nobody can pay or check),
+ * else Bech32 with the network's prefix. Every address shown or compared goes through this.
+ */
+export const addressText = (csl: CSL, address: CSLNode.Address, prefix: string): string =>
+  csl.ByronAddress.from_address(address)?.to_base58() ?? address.to_bech32(prefix);
+
+/**
+ * A wallet address a payout may go to: on `network`, and paid to a key (a Shelley key address, or a Byron one; Byron
+ * script and redeem addresses are refused). Returns the address; throws saying what is wrong.
+ */
+export const payableAddress = (csl: CSL, text: string, network: CardanoNetwork): CSLNode.Address => {
+  const a = addressFromText(csl, text);
+  if (a.network_id() !== CARDANO_NETWORKS[network].id) throw new Error(`not a ${CARDANO_NETWORKS[network].label} address`);
+  const byron = csl.ByronAddress.from_address(a);
+  if (byron) {
+    if (byron.byron_address_kind() !== csl.ByronAddressType.ATPubKey) throw new Error('a Byron script or redeem address, not a wallet\'s');
+  } else if (a.payment_cred()?.to_keyhash() === undefined) {
+    const prefix = CARDANO_NETWORKS[network].prefix;
+    throw new Error(`not a key address (a wallet address ${prefix}1q... or ${prefix}1v..., or a Byron Ddz.../Ae2...)`);
+  }
+  return a;
+};
+
 /** The key hash that must sign to spend from `address` (its payment credential), or undefined for a script address. */
 export const paymentKeyHashOf = (csl: CSL, address: string): string | undefined =>
   csl.Address.from_bech32(address).payment_cred()?.to_keyhash()?.to_hex();

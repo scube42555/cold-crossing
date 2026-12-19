@@ -6,7 +6,7 @@
 //
 //   MIDNIGHT_NETWORK=preview
 //   read -rs COLD_MNEMONIC; export COLD_MNEMONIC
-//   node dist/bridge-burn.js <size: 1|10|100> <Cardano preprod address addr_test1...>
+//   node dist/bridge-burn.js <size: 1|10|100> <Cardano address of the bridge's network: addr1.../addr_test1..., or Byron Ddz.../Ae2...>
 //        [--config bridge-config.json] [--feed cold-contract.feed.json] [--zswap-feed cold-zswap.feed.json]
 //        [--keys prover-keys] [--bridge <folder with the bridge contract's files>] [--out tx.hex]
 import { randomBytes } from 'node:crypto';
@@ -17,7 +17,7 @@ import * as ledgerV9 from '@midnightntwrk/wallet-sdk/ledger/v9';
 import * as R from '@midnight-ntwrk/compact-runtime';
 import { bridgePinsFor } from './bridgecontracts.js';
 import { MAX_SEALED_PAYLOAD, bridgeIndexOf, sealToOperator } from './bridgeops.js';
-import { CARDANO_NETWORKS } from './cardano.js';
+import { CARDANO_NETWORKS, payableAddress } from './cardano.js';
 import { buildContractCall } from './coldcontract.js';
 import { balancesOf, planSpend, rebuildFromFeed, spendTtl } from './coldshielded.js';
 import { NETWORK } from './config.js';
@@ -58,7 +58,7 @@ const stop = (why: string): never => {
   console.error(why);
   process.exit(1);
 };
-if (!sizeText || !cardanoAddress) stop('Usage: node dist/bridge-burn.js <size: one of the bridge sizes, e.g. 1|10|100> <Cardano preprod address addr_test1...> [--zswap-feed <file>] [--feed <file>] [--bridge <dir>] [--out <file>]');
+if (!sizeText || !cardanoAddress) stop('Usage: node dist/bridge-burn.js <size: one of the bridge sizes, e.g. 1|10|100> <Cardano address of the bridge network: addr1.../addr_test1..., or Byron Ddz.../Ae2...> [--zswap-feed <file>] [--feed <file>] [--bridge <dir>] [--out <file>]');
 
 // ---- Untrusted inputs first, before any key is touched. ----
 const now = new Date();
@@ -83,14 +83,12 @@ const amount = BigInt(config.sizes[sizeIndex]);
 // The Cardano address to pay: an address of the bridge's Cardano network, sealed to the operator as its raw bytes.
 let destBytes: Uint8Array;
 try {
-  const a = CSL.Address.from_bech32(cardanoAddress!.trim());
-  if (a.network_id() !== CARDANO_NETWORKS[nets!.cardano].id) throw new Error(`not a ${CARDANO_NETWORKS[nets!.cardano].label} address`);
-  if (a.payment_cred()?.to_keyhash() === undefined) throw new Error(`not a key address (a wallet address ${nets!.prefix}1q... or ${nets!.prefix}1v...)`);
-  destBytes = a.to_bytes();
+  // A Shelley key address, or a Byron-era one (Base58): checked here, sealed as raw bytes, paid by bridge-payout.
+  destBytes = payableAddress(CSL, cardanoAddress!.trim(), nets!.cardano).to_bytes();
 } catch (e) {
   stop(`${cardanoAddress}: not a ${CARDANO_NETWORKS[nets!.cardano].label} wallet address (${e instanceof Error ? e.message : String(e)}).`);
 }
-if (destBytes!.length > MAX_SEALED_PAYLOAD) stop('That Cardano address is too long to seal.');
+if (destBytes!.length > MAX_SEALED_PAYLOAD) stop(`That Cardano address is ${destBytes!.length} bytes: the bridge seals at most ${MAX_SEALED_PAYLOAD} (some old Byron addresses are longer). Pay a shorter address of the same wallet.`);
 const sealed = sealToOperator(Uint8Array.from(Buffer.from(config.operator.encryptionPublicKeyHex, 'hex')), destBytes!);
 
 const { feed, states, ageMinutes } = readContractFeed(feedPath, NETWORK, now, pins!);

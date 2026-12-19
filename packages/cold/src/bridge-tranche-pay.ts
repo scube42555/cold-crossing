@@ -23,7 +23,7 @@ import { heldNow, readHeld, writeHeld } from './bridgeheld.js';
 import { bridgeIndexOf, deriveOperatorKeys, openAsOperator, operatorCommitmentOf, sealToOperator } from './bridgeops.js';
 import { type PayoutInput, buildPayout, signPayout } from './bridgepayout.js';
 import { type HeldPayout, type TrancheFile, HELD_FILE, TRANCHE_MAX, addHeld, pickWindows, WINDOW_MAX_MIN } from './bridgetranche.js';
-import { slotOf, timeOf } from './cardano.js';
+import { addressText, slotOf, timeOf } from './cardano.js';
 import { toHex } from './hex.js';
 import { sha256hex } from './mqr.js';
 import { localStamp } from './timefmt.js';
@@ -130,7 +130,7 @@ const made: Made[] = [];
 for (const [i, burn] of chosen.entries()) {
   let destination: string;
   try {
-    destination = CSL.Address.from_bytes(openAsOperator(op.encryptionSecret, burn.dest)).to_bech32(nets!.prefix);
+    destination = addressText(CSL, CSL.Address.from_bytes(openAsOperator(op.encryptionSecret, burn.dest)), nets!.prefix);
   } catch (e) {
     stop(`Burn ${burn.id.slice(0, 16)}…: its destination does not open (${e instanceof Error ? e.message : String(e)}). Nothing was signed.`);
   }

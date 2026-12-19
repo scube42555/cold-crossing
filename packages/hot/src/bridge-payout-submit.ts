@@ -13,7 +13,7 @@ import { validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { bridgeIndexOf, deriveHotShare } from './bridgeops.js';
 import { type PayoutSigned, assemblePayout, payoutWindow, signPayout, outputTotals } from './bridgepayout.js';
-import { amountText, slotOf, timeOf } from './cardano.js';
+import { addressText, amountText, slotOf, timeOf } from './cardano.js';
 import { demeter } from './demeter.js';
 import { localStamp } from './timefmt.js';
 import { netsOfConfig } from './bridgenetcli.js';
@@ -48,7 +48,7 @@ const outs = tx.body().outputs();
 console.log(`Payout for burn ${p.burnIdHex.slice(0, 16)}… (${p.amount} units), transaction ${p.bodyHashHex}:`);
 for (let i = 0; i < outs.len(); i++) {
   const o = outs.get(i);
-  const a = o.address().to_bech32(nets.prefix);
+  const a = addressText(CSL, o.address(), nets.prefix);
   const m = outputTotals(CSL, o, config.cardano.asset as string);
   const role = a === config.cardano.lockAddress ? 'Back to lock:' : a === hot.address ? 'Fee change:  ' : 'Pay to:      ';
   console.log(`  ${role} ${a}  ${amountText(m)}`);

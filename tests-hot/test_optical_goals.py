@@ -798,6 +798,10 @@ class G6AdaTest(GoalBase):
             json.dump({"kind": "cardano-public", "network": "preprod", "address": CARDANO_OTHER}, f)
         self.assertIn("is for %s" % CARDANO_OTHER, self.no_hot(lambda: self.cold("SIGN").ada(CARDANO_TO, "2")))
 
+    def test_an_ada_transfer_to_a_byron_address_stops_before_the_hot_side(self):
+        # a Byron address can be a bridge payout's recipient, but cardano-sign builds and checks Shelley transfers only
+        self.assertIn("Byron", self.no_hot(lambda: self.cold("SHARE\nSIGN").ada("KjgoiXJS2co4oo43KBxjT5bmAAuVRERo3GpRd2WoL9CbYJNgLpSndzkJrXe3vzNskzYSWa4XB12EDCGxpa1zyruTcz2Vzn3Q1onY8CbgN4xU", "2")))
+
     def test_without_share_nothing_is_saved_or_sent(self):
         self.no_hot(lambda: self.cold("no").ada(CARDANO_TO, "2"))
         self.assertFalse(os.path.exists("cold-cardano.json"))
@@ -979,6 +983,13 @@ class G6BridgeTest(BridgeBase):
         receipt = self.run_bridge(lambda: self.cold("BURN").burn("10", CARDANO_TO))
         self.assertEqual(receipt["result"], "submitted")
         self.assertEqual(self.logged(), ["bridge-burn operator=no cold=yes cardano=no network=preview"])
+
+    def test_a_burn_to_a_byron_address_passes_it_to_bridge_burn_as_written(self):
+        self.listed()
+        byron = "KjgoiXJS2co4oo43KBxjT5bmAAuVRERo3GpRd2WoL9CbYJNgLpSndzkJrXe3vzNskzYSWa4XB12EDCGxpa1zyruTcz2Vzn3Q1onY8CbgN4xU"  # a test-network Byron address (protocol magic 1), for this preprod bridge
+        receipt = self.run_bridge(lambda: self.cold("BURN").burn("10", byron))
+        self.assertEqual(receipt["result"], "submitted")
+        self.assertTrue(any(("Recipient: %s" % byron) in s for s in self.cold_said), self.cold_said)
 
     def test_payout_gets_the_hot_share_on_the_hot_side_only(self):
         with open("bridge-operator.json", "w") as f:
@@ -1354,6 +1365,35 @@ class AddressTest(unittest.TestCase):
                     ad.encode("mn_shield-esk_preprod", bytes(40)), "x" * 400):
             with self.assertRaises(ad.AddressError, msg=bad[:30]):
                 ad.classify(bad)
+
+    def test_byron_addresses_are_checked_and_kept_as_written(self):
+        # made up, accepted by CSL too (tests/bridgebyron.test.ts): Daedalus-style (76 bytes, as a real Ddz...), Icarus, test, script
+        ddz, ae2 = "DdzFFzCqrhsdnFjRQTso8EfpY4HcwsHCRyxhwE2aTzJGVBeLyGPdfnuwSqJ2CSX2HNiytrbfV6uazpnt7GcDXLmNt9tHPsSBZCZ2Ungk", "Ae2tdPwUPEZ1pHN4KoLM8WJQxEDuZh3ivxbVCpDaWJRTB2aGpZxbbrQKmWf"
+        test_net, script = "KjgoiXJS2co4oo43KBxjT5bmAAuVRERo3GpRd2WoL9CbYJNgLpSndzkJrXe3vzNskzYSWa4XB12EDCGxpa1zyruTcz2Vzn3Q1onY8CbgN4xU", "DdzFFzCqrhsdnFjRQTso8EfpY4HcwsHCRyxhwE2aTzJGVBeLyGPdfnuwSqJ2CSX2HNiytrbfV6uazpnt7GcDXLmNt9tHPsSBZhTTD2ki"
+        a = ad.classify(ddz)
+        self.assertEqual((a.chain, a.network, a.kind, a.text), ("cardano", "mainnet", "address", ddz), "Base58 is case-sensitive")
+        self.assertEqual(ad.byron(ddz), ("mainnet", 76))
+        self.assertEqual(ad.classify(ae2).network, "mainnet")
+        self.assertEqual(ad.classify(test_net).network, "test")
+        self.assertEqual(ad.for_network(a, "mainnet").place, "cardano-mainnet")
+        with self.assertRaises(ad.AddressError):
+            ad.for_network(a, "preprod")
+        with self.assertRaisesRegex(ad.AddressError, "script"):
+            ad.classify(script)
+        changed = ddz[:30] + ("x" if ddz[30] != "x" else "y") + ddz[31:]
+        with self.assertRaisesRegex(ad.AddressError, "checksum|layout|Base58"):
+            ad.classify(changed)
+        for bad in ("1" * 30, ddz.lower(), ddz + "0"):
+            with self.assertRaises(ad.AddressError, msg=bad[:20]):
+                ad.classify(bad)
+
+    def test_the_shielded_address_line_is_read_on_every_network(self):
+        # mainnet addresses have no network part (mn_shield-addr1...): the panel refused them before 2026-12-19
+        for hrp in ("mn_shield-addr_preview", "mn_shield-addr_preprod", "mn_shield-addr"):
+            addr = ad.encode(hrp, bytes(range(64)))
+            m = oc.SHIELDED.search("Network:          x\nShielded address: %s\nPayments to this address" % addr)
+            self.assertIsNotNone(m, hrp)
+            self.assertEqual(m.group(1), addr)
 
     def test_a_name_never_looks_like_an_address(self):
         for name in ("bob", "savings-2", "a.b_c"):

@@ -24,7 +24,7 @@ import { type PayoutInput, type PayoutSigned, buildPayout, signPayout } from './
 import { heldNow, readHeld, writeHeld } from './bridgeheld.js';
 import { BURN_ID } from './bridgesettle.js';
 import { HELD_FILE, addHeld } from './bridgetranche.js';
-import { slotOf } from './cardano.js';
+import { addressText, slotOf } from './cardano.js';
 import { toHex } from './hex.js';
 import { sha256hex } from './mqr.js';
 import { importPinnedContract, readContractFeed } from './wnightcold.js';
@@ -118,7 +118,7 @@ if (!burn) {
 }
 let destination: string;
 try {
-  destination = CSL.Address.from_bytes(openAsOperator(op.encryptionSecret, burn.dest)).to_bech32(nets!.prefix);
+  destination = addressText(CSL, CSL.Address.from_bytes(openAsOperator(op.encryptionSecret, burn.dest)), nets!.prefix);
 } catch (e) {
   stop(`Burn ${burn.id.slice(0, 16)}…: its destination does not open (${e instanceof Error ? e.message : String(e)}). Not paying it.`);
 }
