@@ -32,7 +32,8 @@ export type FeedTip = {
   timestamp: number;
   /** First free tree position after this block (exclusive end). */
   zswapEndIndex: number;
-  /** The indexer's root encoding: a one-byte tag then 32 bytes, little-endian field element. */
+  /** The indexer's root encoding: a tag byte, then the field element little-endian WITHOUT its high zero bytes: usually
+   * 32 bytes (66 hex, tag 73), fewer when the top byte is zero (2026-12-18 on Preview: tag 6f, 31 bytes, 64 hex). */
   zswapMerkleTreeRoot: string;
   protocolVersion: number;
 };
@@ -62,7 +63,7 @@ export type Feed = {
 
 const HEX = /^(?:[0-9a-f]{2})+$/;
 const HASH = /^[0-9a-f]{64}$/;
-const ROOT = /^[0-9a-f]{66}$/;
+const ROOT = /^(?:[0-9a-f]{2}){2,33}$/;
 const isIndex = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
 const fail = (msg: string): never => {
@@ -210,9 +211,15 @@ export const rootToHexLE = (root: bigint): string => {
   return be.match(/../g)!.reverse().join('');
 };
 
-/** Does the rebuilt tree's root equal the tip's? The indexer prefixes a tag byte; compare the 32 bytes after it. */
+/** The root's value from the indexer's encoding: the bytes after the tag byte, little-endian (high zero bytes left off). */
+export const indexerRootValue = (indexerRoot: string): bigint | undefined => {
+  if (!ROOT.test(indexerRoot)) return undefined;
+  return BigInt('0x' + (indexerRoot.slice(2).match(/../g)!.reverse().join('') || '0'));
+};
+
+/** Does the rebuilt tree's root equal the tip's? Compared as values, so a root with high zero bytes matches too. */
 export const rootMatches = (root: bigint | undefined, indexerRoot: string): boolean =>
-  root !== undefined && ROOT.test(indexerRoot) && indexerRoot.slice(2) === rootToHexLE(root);
+  root !== undefined && indexerRootValue(indexerRoot) === root;
 
 export const feedSummary = (feed: Feed): string[] => {
   const txs = feed.segments.filter((s): s is TxSegment => s.type === 'tx');

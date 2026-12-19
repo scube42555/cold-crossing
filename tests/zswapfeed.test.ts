@@ -84,6 +84,17 @@ test('roots compare in the indexer encoding (tag byte, then 32 bytes little-endi
   assert.equal(rootMatches(undefined, indexerRoot), false);
 });
 
+test('a root whose top byte is zero: the indexer leaves the zero bytes off (tag 6f, 31 bytes), and it still matches', () => {
+  // Measured on Preview on 2026-12-18 (tip 602869): the tree rebuilt from the feed, and the indexer's root for that tip.
+  const ledgerRoot = BigInt('0x001fe36f85150181fa6b6b6fddda8faf7ea2822a3b20b5fe1f2e03dfaaf56ab1');
+  const indexerRoot = '6fb16af5aadf032e1ffeb5203b2a82a27eaf8fdadd6f6b6bfa810115856fe31f';
+  assert.equal(indexerRoot.length, 64, 'one byte shorter than the usual 66');
+  assert.equal(rootMatches(ledgerRoot, indexerRoot), true);
+  assert.equal(rootMatches(ledgerRoot + 1n, indexerRoot), false);
+  assert.equal(rootMatches(ledgerRoot, '73' + rootToHexLE(ledgerRoot)), true, 'the full 32 bytes, with their zero, mean the same root');
+  for (const bad of ['', '73', '7g' + 'ab'.repeat(31), 'abc', '73' + 'ab'.repeat(33)]) assert.equal(rootMatches(ledgerRoot, bad), false, bad);
+});
+
 test('transaction lists and hashes', () => {
   const h = 'ab'.repeat(32);
   const id = '00' + 'cd'.repeat(32);
