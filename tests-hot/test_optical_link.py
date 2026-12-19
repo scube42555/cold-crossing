@@ -87,6 +87,29 @@ class Peer:
         return None
 
 
+class ReasonTest(unittest.TestCase):
+    """Why a script stopped, as the helpers report it: its error, not Node's version line (seen on 2026-12-18)."""
+
+    CRASH = ("Network: preview\n"
+             "file:///home/x/dist/zswapfeed.js:31\n"
+             "    throw new Error(`Not a valid zswap feed: ${msg}`);\n"
+             "          ^\n\n"
+             "Error: Not a valid zswap feed: tip root invalid\n"
+             "    at fail (file:///home/x/dist/zswapfeed.js:31:11)\n"
+             "    at inspectFeed (file:///home/x/dist/zswapfeed.js:115:9)\n\n"
+             "Node.js v22.23.4\n")
+
+    def test_a_node_crash_gives_its_error_message(self):
+        self.assertEqual(ol.reason(self.CRASH), "Not a valid zswap feed: tip root invalid")
+        self.assertEqual(ol.reason("TypeError [ERR_INVALID_ARG_TYPE]: bad argument\n    at x (y)\nNode.js v22.1.0"), "bad argument")
+
+    def test_a_script_that_says_why_keeps_its_last_line(self):
+        self.assertEqual(ol.reason("Wrote x.\nCancelled. Nothing was signed.\n"), "Cancelled. Nothing was signed.")
+        self.assertEqual(ol.reason("Something went wrong\n    at foo (bar)\nNode.js v22.1.0"), "Something went wrong")
+        self.assertEqual(ol.reason(""), "no output")
+        self.assertNotIn("\x1b", ol.reason("Error: \x1b[31mred\x1b[0m"), "printable only")
+
+
 class HotRefusesTest(unittest.TestCase):
     """The test plays a cold side by hand against a real hot Link, and against a real cold Link as a hot side."""
 

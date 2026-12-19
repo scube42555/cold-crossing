@@ -157,6 +157,25 @@ def max_chunks(cap):
     return -(-((compressed * 4 + 2) // 3) // CHUNK)
 
 
+# Lines of a Node crash that are not its reason: the version line, stack frames, the source line and its caret.
+_NOISE = re.compile(r"^(Node\.js v\d|at |\^+$|file:///|throw |\}\)?;?$|\{$)")
+_ERROR = re.compile(r"^(?:[A-Za-z]*Error)(?: \[[A-Z_]+\])?: (.+)$")
+
+
+def reason(text):
+    """Why a script stopped, from its output: the message of its last `Error: ...` line (a Node crash prints it above
+    the stack and ends with its version line), else the last line that is not part of a stack trace, else "no output"."""
+    lines = [x.strip() for x in text.split("\n") if x.strip()]
+    for line in reversed(lines):
+        m = _ERROR.match(line)
+        if m:
+            return printable(m.group(1)[:200])
+    for line in reversed(lines):
+        if not _NOISE.match(line):
+            return printable(line[:200])
+    return printable(lines[-1][:200]) if lines else "no output"
+
+
 def printable(text):
     return "".join(c if c.isprintable() else "?" for c in text)
 

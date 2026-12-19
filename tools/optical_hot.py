@@ -768,8 +768,8 @@ def other_sponsor_syncs(folder, own=None):
 
 
 def last_line(text):
-    lines = [x.strip() for x in text.split("\n") if x.strip()]
-    return ol.printable(lines[-1][:200]) if lines else "no output"
+    """Why a script stopped (optical_link.reason): its error message, not Node's version line."""
+    return ol.reason(text)
 
 
 def main(argv=None):

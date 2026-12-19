@@ -1375,7 +1375,9 @@ After a `lock`, the cold helper says when settle can mint it (10 blocks, about 4
 young locks ends with how deep they are and when to run it again. A payout's destination is sealed in the burn, so the
 payout scripts show it with its address-book name only if the helper can open the book: give `settle`, `payout` and
 `tranche-pay` the same `--book` as `burn` (the helper passes the names for the bridge's Cardano network as
-`BOOK_NAMES`, display only; without the book it says so once and shows the address alone). T69, 2026-12-18.
+`BOOK_NAMES`, display only; without the book it says so once and shows the address alone). The names passed over
+light in T69 (2026-12-18: the payout showed bob); the two reminders are helper-tested only (that run's lock and early
+settles were on the bundle before them). A step that fails now reports its error message, not Node's version line.
 
 **Payouts held for later** (G8; a tranche passed on Preprod, T67). `cold:bridge-payout --start-in <minutes>`
 signs a payout the chain refuses until that many minutes after the payout input was read (up to 30 days), valid
