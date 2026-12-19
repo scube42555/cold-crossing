@@ -99,6 +99,7 @@ const u = buildTransfer(CSL, {
   lovelace: 1_000_000n,
   metadata: { label: REGISTRATION_METADATA_LABEL, value: metadata },
   ttlSlot: t.slot + 30 * 60,
+  network: nets.cardano, // the bridge's own Cardano network (it was left to the preprod default before 2026-12-19)
 });
 console.log(`${CARDANO_NETWORKS[nets.cardano].label}, through Demeter (${d.host}). Registration of bridge ${index}, from its fee wallet back to itself:`);
 for (const l of describeUnsigned(CSL, u)) console.log(`  ${l}`);

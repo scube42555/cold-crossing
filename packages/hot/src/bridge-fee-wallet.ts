@@ -1,7 +1,7 @@
-// Hot: the bridge's fee wallet on Cardano preprod (BRIDGE-DESIGN.md phase B4, step b): the hot share's own key address.
+// Hot: the bridge's fee wallet on the config's Cardano network (BRIDGE-DESIGN.md phase B4, step b): the hot share's own key address.
 // It pays the payouts' Cardano fees and tops up their minimum ADA; its key is the hot share, so one hot signature covers
 // both its input and the lock script's hot half. Prints its address and what it holds (through Demeter); fund it from
-// another wallet with some tADA (about 20 covers many payouts). It must hold no bridged tokens.
+// another wallet with some ADA (tADA on a test network; about 10 covers many payouts). It must hold no bridged tokens.
 //   read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC
 //   node dist/bridge-fee-wallet.js [--config bridge-config.json]
 import { readFileSync } from 'node:fs';
@@ -34,7 +34,7 @@ if (hot.paymentKeyHashHex !== config.cardano.hotShareKeyHashHex) {
   process.exit(1);
 }
 console.log(`Fee wallet:  ${hot.address}`);
-console.log('             (the hot share\'s own address; fund it with tADA from another wallet)');
+console.log(`             (the hot share's own address; fund it with ${nets.mainnet ? 'ADA' : 'tADA'} from another wallet)`);
 const d = demeter(nets.cardano);
 const utxos = await utxosAt(d, hot.address);
 const total = new Map<string, bigint>();

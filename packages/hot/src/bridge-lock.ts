@@ -73,6 +73,7 @@ const u = buildTransfer(CSL, {
   ...(isAda(config.cardano.asset) ? { lovelace: quantity } : { assets: [{ unit: config.cardano.asset, quantity }] }),
   metadata: { label: BRIDGE_METADATA_LABEL, value: lockMetadata(sealed) },
   ttlSlot: t.slot + validMin * 60,
+  network: nets.cardano, // the bridge's own Cardano network (it was left to the preprod default before 2026-12-19)
 });
 const text = JSON.stringify(u, null, 2) + '\n';
 writeFileSync(out, text);
