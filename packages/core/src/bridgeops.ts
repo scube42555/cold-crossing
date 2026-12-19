@@ -398,7 +398,7 @@ export const registrationProblem = (r: BridgeRegistration, index: number, lockSc
         ? 'it names another lock address'
         : undefined;
 
-/** bridge-config.json, as hot:bridge-config and wnight-cli bridge-deploy write it together; bridge-discover rebuilds it. */
+/** bridge-config.json, as hot:bridge-config and bridge:deploy write it together; bridge-discover rebuilds it. */
 export const bridgeConfigOf = (
   op: OperatorPublic & { bridgeIndex: number },
   hotShareKeyHashHex: string,

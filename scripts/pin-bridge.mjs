@@ -1,6 +1,6 @@
 // ONLINE MACHINE, when bridge.compact is (re)compiled or (re)deployed. Writes packages/core/src/bridgepins.ts: the SHA-256
 // of every file the cold machine needs to build and prove a bridge call, and each deployed bridge's address on Midnight
-// Preview by its bridge number (from bridge-config.json, written by wnight-cli bridge-deploy). The cold scripts accept
+// Preview by its bridge number (from bridge-config.json, written by npm run bridge:deploy). The cold scripts accept
 // the files by hash only and refuse a contract feed for another address or with other verifier keys, as for wnight.
 // Bridges already pinned are kept; a bridge number already pinned to another address is refused unless --replace.
 //   node scripts/pin-bridge.mjs [bridge-config.json] [--replace]

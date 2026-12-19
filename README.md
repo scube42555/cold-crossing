@@ -291,6 +291,7 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T67 *new* | G8 tranche over light (Tails, bundle `14845cd`): `bridge-fee-split`, two burns, `tranche-pay` of 2 held payouts, the cold record lost and rebuilt from the hot report, `bridge-tranche-submit` alone at each opening, then `settle` marks both | **Passed** (2026-12-18). Fee wallet split to 5 coins. Burns `d1fcae95…` and `635c81bf…` (1 tUSDM each, to `bob` from the address book). `tranche-pay --count 2 --first 10 --last 40 --gap 15 --valid-min 60`: windows 19:16:02–20:16:02 and 19:35:02–20:35:02 UTC, one PAY, receipt HELD. `bridge-held.json` moved away, then `settle`: `Held: 2 payout(s) … from the hot side's report … added to it`, To pay 0, books 2 = 0 + 0 + 2 pending payouts, balanced; the rebuilt record equal to the original. Submitter (no one typing): payout 1 `88255b09…` at 19:16:22, block 5544853, on chain `invalid_before` 141938162 = its opening, `invalid_hereafter` 141941762; payout 2 `9b0730c6…` at 19:35:22, block 5544905 (141939302 / 141942902); `Tranche done: 2 paid now`, fee 0.193749 ADA each. `settle`: MARK `008724b1…` (58 s), then the next contract feed failed (the preview indexer's tip, a blip: fine a minute later); `settle` again: 1 to mark, MARK `00fb56f9…` (58 s), books 0 = 0 + 0 + 0 balanced. |
 | T68 *new* | An ADA bridge over light (Tails, bundle `ebaa5f5` plus bridge 1's pin): bridge 1 made with `bridge-config --asset lovelace` (sizes 5, 50, 500 ADA), deployed on Preview (`2c70f920…435d0c`), then `lock 5`, `settle` (mint), `burn 5 bob`, `settle` (pay, mark) | **Passed** (2026-12-18). The first `settle`, right after the lock, listed it as young and minted nothing (books balanced); the next minted 5. Lock `1a70f8d3…`: exactly 5 ADA alone to the lock address. Payout `1c6faf1a…`: the lock coin spent whole, exactly 5 ADA to bob, the fee (about 0.37 tADA) and its change with the fee wallet, nothing back to the lock; the lock address holds nothing after. Books `0 = 0 + 0 + 0 ADA`. `bridge-register` for bridge 1 not run yet |
 | T69 *new* | The networks change (`fc2af27`, each bridge on the networks its config names) on a test bridge over light: bridge 1 again, `lock 5`, `settle`, `burn 5 bob`, `settle`; then the coin-tree root fix, the lock and settle reminders and the payout's name, each in a new bundle | **Passed** (2026-12-18). Panels `Cardano preprod <-> Midnight preview` from the config. Two settles too soon (3, then 9 of 10 blocks) minted nothing and balanced; the third minted. The first burns stopped at `hot-zswap-feed`: the Preview tip's coin-tree root had a zero top byte, which the indexer leaves off (tag `6f`, 31 bytes), and the check took only 32-byte roots; with roots compared by value the feed matched the tip and the burn went through. One settle paid (`2ece14e1…`: exactly 5 ADA to bob, change with the fee wallet) and marked; the lock address holds nothing after |
+| T70 *new* | `bridge-deploy` from its own workspace (`packages/bridge-deploy`), run with `node` from a bridge folder: a throwaway bridge 2 (ADA, random operator and hot-share phrases, never pinned), paid by the Preview sponsor from the folder's `.wallet-state/` | **Passed** 2026-12-18 on Preview: resumed and synced in 7 s, deployed `12638258…0151`; operator and sizes checked on chain; `maintenance-key.json` written with mode 600 (a schnorr key, checked by shape only). Two launcher bugs found first and fixed: `npm --prefix` ran it in the wrong folder, and `MIDNIGHT_NETWORK` was not taken from the config |
 
 **How the new tests are run**
 
@@ -1295,9 +1296,23 @@ the proof server runs on another machine, reach it
 through `ssh -N -L 6300:127.0.0.1:6300 <host>`: a fee proof carries the sponsor's DUST key (section 2).
 
 **Once per bridge.** `cold:bridge-operator --index N` (writes `bridge-operator.json`, public) → `hot:bridge-config --asset
-<unit>` (the 2-of-2 lock address; `hot:cardano-balance` lists full units) → `wnight-cli bridge-deploy` (Midnight Preview) →
+<unit>` (the 2-of-2 lock address; `hot:cardano-balance` lists full units) → `bridge-deploy` (below) →
 `npm run pin:bridge` and rebuild → `hot:bridge-fee-wallet` (shows the fee wallet; send it some tADA) → `hot:bridge-register`
 (type SUBMIT; records the bridge on Cardano so it can be found again, below).
+
+**Deploying a bridge contract** (`packages/bridge-deploy`, since 2026-12-18; bridges 0 and 1 were deployed by the
+former `wnight-cli bridge-deploy`). Midnight.js lives in that workspace only, never in the cold bundle. Run it with `node` from the bridge's folder
+(its launcher keeps the folder you are in; `npm --prefix` would not), after `hot:bridge-config` and `npm run build`:
+```
+read -rs SPONSOR_MNEMONIC; export SPONSOR_MNEMONIC
+node <cold-crossing>/packages/bridge-deploy/bridge-deploy.mjs   # or give the config's path
+```
+The sponsor pays in DUST, resuming from the folder's `.wallet-state/` (run `hot:sponsor-sync` there first on a new
+network). It shows the network, the bridge and who pays, then asks for `DEPLOY`. It writes the contract address and the
+token color into the config, checks the operator commitment on chain, and writes the contract's **maintenance key** to
+`maintenance-key.json` in the folder (mode 600; it refuses to run while one is there and never prints it). Whoever
+holds that key can change the contract's circuits, so move it off the hot machine; it is the one secret a script
+writes to disk, by the owner's choice (2026-12-18). Passed on Preview (T70); not yet run on mainnet.
 
 **Several bridges, one pair of phrases.** Each bridge (one per token) has a number N: 0 for the first, then 1, 2, ... Both
 shares are the Cardano key of account N' of their phrase, and the operator's other secrets are derived for N, so every
@@ -1336,8 +1351,8 @@ config without it, and the cold panel says `** MAINNET: real funds **`. What cha
   signing wallet of the other network is refused. The cold helper passes the bridge's network; `ada` stays on preprod;
 - `cardano-build`, `cardano-balance` take the network from the addresses (`addr1...` is mainnet), `cardano-submit` from the
   unsigned file; `bridge-discover --cardano mainnet`; the registration names its contract's Midnight network;
-- `wnight-cli bridge-deploy` deploys to the config's Midnight network (`MIDNIGHT_NETWORK` must match; it defaults to
-  preview), and `npm run pin:bridge` pins the contract under that network.
+- `bridge-deploy` deploys to the config's Midnight network (taken from the config; a `MIDNIGHT_NETWORK` that is set must match), and
+  `npm run pin:bridge` pins the contract under that network.
 
 **If everything but the phrases is lost.** The numbers and files can be found again from public Cardano data:
 

@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    // The hot wallet layer, compiled into the repo root (npm run build there): types from dist-types/, code from dist/.
+    "paths": { "cold-crossing/*": ["../../dist-types/*", "../../dist/*"] }
+  },
+  "include": ["src/**/*.ts"]
+}

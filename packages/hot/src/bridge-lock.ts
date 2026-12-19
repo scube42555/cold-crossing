@@ -36,7 +36,7 @@ if (!from || !/^addr(?:_test)?1[0-9a-z]+$/.test(from) || !size || !toShielded ||
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
 const nets = netsOfConfig(config, configFile);
 if (config.kind !== 'bridge-config' || config.version !== 1 || !config.midnight?.contractAddress) {
-  console.error(`${configFile} is not a bridge-config file with a deployed contract (hot:bridge-config, then wnight-cli bridge-deploy).`);
+  console.error(`${configFile} is not a bridge-config file with a deployed contract (hot:bridge-config, then npm run bridge:deploy).`);
   process.exit(2);
 }
 const labels = sizeLabels(config.sizes);

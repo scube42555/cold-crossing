@@ -2,7 +2,7 @@
 // (core/bridgeops.ts, "a bridge's registration"; hot:bridge-discover reads it).
 //   read -rs BRIDGE_HOT_MNEMONIC; export BRIDGE_HOT_MNEMONIC
 //   node dist/bridge-register.js [--config bridge-config.json] [--again]
-// Run it once per bridge, after wnight-cli bridge-deploy, npm run pin:bridge and funding the fee wallet. It sends 1 tADA
+// Run it once per bridge, after npm run bridge:deploy, npm run pin:bridge and funding the fee wallet. It sends 1 tADA
 // from the bridge's fee wallet back to itself, with label 8547 metadata naming the bridge number, its lock script, its
 // Cardano token, its sizes, and its Midnight contract and token color: everything in bridge-config.json that the phrases
 // cannot give. Signed by the hot share alone (it is the fee wallet's key); costs one Cardano fee (about 0.18 tADA).
@@ -41,7 +41,7 @@ const stop = (why: string, code = 1): never => {
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
 const nets = netsOfConfig(config, configFile);
 if (config?.kind !== 'bridge-config' || !/^[0-9a-f]{64}$/.test(config.midnight?.contractAddress ?? '') || !/^[0-9a-f]{64}$/.test(config.midnight?.tokenColorHex ?? '')) {
-  stop(`${configFile} is not a bridge-config file with a deployed contract and its token color (run wnight-cli bridge-deploy first).`, 2);
+  stop(`${configFile} is not a bridge-config file with a deployed contract and its token color (run npm run bridge:deploy first).`, 2);
 }
 let index = 0;
 try {

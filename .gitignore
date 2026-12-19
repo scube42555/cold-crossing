@@ -61,3 +61,5 @@ optical-sessions/
 # recovery phrase and the built page
 spike/bridge-b0/managed/
 spike/bridge-b0/o3/work/
+# A deployed contract's maintenance key (npm run bridge:deploy): a secret, never committed.
+maintenance-key.json
