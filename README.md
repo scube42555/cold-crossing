@@ -292,6 +292,7 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T68 *new* | An ADA bridge over light (Tails, bundle `ebaa5f5` plus bridge 1's pin): bridge 1 made with `bridge-config --asset lovelace` (sizes 5, 50, 500 ADA), deployed on Preview (`2c70f920…435d0c`), then `lock 5`, `settle` (mint), `burn 5 bob`, `settle` (pay, mark) | **Passed** (2026-12-18). The first `settle`, right after the lock, listed it as young and minted nothing (books balanced); the next minted 5. Lock `1a70f8d3…`: exactly 5 ADA alone to the lock address. Payout `1c6faf1a…`: the lock coin spent whole, exactly 5 ADA to bob, the fee (about 0.37 tADA) and its change with the fee wallet, nothing back to the lock; the lock address holds nothing after. Books `0 = 0 + 0 + 0 ADA`. `bridge-register` for bridge 1 not run yet |
 | T69 *new* | The networks change (`fc2af27`, each bridge on the networks its config names) on a test bridge over light: bridge 1 again, `lock 5`, `settle`, `burn 5 bob`, `settle`; then the coin-tree root fix, the lock and settle reminders and the payout's name, each in a new bundle | **Passed** (2026-12-18). Panels `Cardano preprod <-> Midnight preview` from the config. Two settles too soon (3, then 9 of 10 blocks) minted nothing and balanced; the third minted. The first burns stopped at `hot-zswap-feed`: the Preview tip's coin-tree root had a zero top byte, which the indexer leaves off (tag `6f`, 31 bytes), and the check took only 32-byte roots; with roots compared by value the feed matched the tip and the burn went through. One settle paid (`2ece14e1…`: exactly 5 ADA to bob, change with the fee wallet) and marked; the lock address holds nothing after |
 | T70 *new* | `bridge-deploy` from its own workspace (`packages/bridge-deploy`), run with `node` from a bridge folder: a throwaway bridge 2 (ADA, random operator and hot-share phrases, never pinned), paid by the Preview sponsor from the folder's `.wallet-state/` | **Passed** 2026-12-18 on Preview: resumed and synced in 7 s, deployed `12638258…0151`; operator and sizes checked on chain; `maintenance-key.json` written with mode 600 (a schnorr key, checked by shape only). Two launcher bugs found first and fixed: `npm --prefix` ran it in the wrong folder, and `MIDNIGHT_NETWORK` was not taken from the config |
+| T71 *new* | **First mainnet round trip over light:** mainnet bridge 0 (ADA; contract `af626909…`, lock address `addr1w8dq8wq7…`), deployed by `bridge-deploy` and pinned (`5489ab0`); `lock 5` from a new cold Cardano wallet, `settle` (mint to a new cold Midnight wallet), `burn 5` to a wallet of the owner's, `settle` (payout and mark); the mainnet sponsor paid the DUST, the fee wallet the payout fee | **Passed** 2026-12-19 on Cardano and Midnight mainnet: lock `c7cd6943…0f16` (5 ADA, fee 0.180945), payout `06d1673d…4ced` of exactly 5 ADA (fee 0.191373 from the fee wallet), lock address empty after. Found and fixed on the way: light refused mainnet shielded addresses (`mn_shield-addr1…`), and `bridge-lock`/`bridge-register` built on the preprod default (hot only, fixed before the lock) |
 
 **How the new tests are run**
 
@@ -592,7 +593,10 @@ parsing it.
   (changed after T67: unit tests only).
 - **A bridge's networks (section 16): a test bridge passed on Preprod and Preview with it (2026-12-18, T69).** Each bridge
   takes its Cardano and Midnight networks from its config; mainnet behind `ALLOW_MAINNET=1`. Mainnet itself (`addr1`
-  addresses, its slot clock, the mainnet Demeter settings, `cardano-sign --network mainnet`) is not yet run: day 3.
+  addresses, its slot clock, the mainnet Demeter settings, `cardano-sign --network mainnet`): **one 5 ADA round trip
+  passed on mainnet (2026-12-19, T71).** Not yet run on mainnet: the 50 and 500 ADA sizes, `tranche-pay`, `bridge-register`.
+- **Byron payout addresses (section 16): not yet run (2026-12-19).** Burn recipients may be Byron (`Ddz…`, `Ae2…`) wallet
+  addresses; unit and helper tests only (made-up addresses checked by CSL and tools/addresses.py).
 - **An ADA bridge (section 16): passed on Preprod and Preview over light (2026-12-18, T68)**: bridge 1, one lock of 5 ADA,
   its mint, a burn, the payout of exactly 5 ADA and its mark. Not yet run: the 50 and 500 ADA sizes, a payout that has to
   split a larger lock coin, `tranche-pay` on an ADA bridge. Mainnet comes after the networks change (section 16).
@@ -1353,6 +1357,16 @@ config without it, and the cold panel says `** MAINNET: real funds **`. What cha
   unsigned file; `bridge-discover --cardano mainnet`; the registration names its contract's Midnight network;
 - `bridge-deploy` deploys to the config's Midnight network (taken from the config; a `MIDNIGHT_NETWORK` that is set must match), and
   `npm run pin:bridge` pins the contract under that network.
+
+**Byron-era payout addresses** (2026-12-19; not yet run). A burn's Cardano recipient may also be a Byron (legacy,
+Base58) wallet address, such as Daedalus's `DdzFF…` or Icarus's `Ae2…`: `burn 5 <Ddz…>`, or a name in the address book
+(`address-add <name> <Ddz…> --network mainnet`). The address book checks its CRC32 and protocol magic (no magic, or
+764824073, is mainnet), keeps it exactly as written (Base58 is case-sensitive) and refuses Byron script and redeem
+addresses; `bridge-burn` checks it again with CSL and seals its raw bytes. At most 78 bytes fit the seal: a Daedalus
+address is about 76, an Icarus one about 43; a longer one is refused with its size. Payouts and the hot screens show it in
+Base58 (CSL would make up an `addr1s…` string from it). The contract is unchanged: it stores only the sealed bytes. The
+plain `ada` goal still takes Shelley addresses only. Not yet run on any network: pay a small burn to a Byron address of
+your own before paying someone else's, since a burn's destination cannot be changed once it is sealed.
 
 **If everything but the phrases is lost.** The numbers and files can be found again from public Cardano data:
 
