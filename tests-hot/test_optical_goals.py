@@ -781,6 +781,36 @@ class G6AdaTest(GoalBase):
         for said in (self.hot_said, self.cold_said):
             self.assertFalse(any("marker-77" in s for s in said), "a secret was printed")
 
+    def test_a_message_goes_to_cardano_build_and_cardano_sign_checks_it(self):
+        os.environ["FAKE_ARGS_LOG"] = os.path.join(self.tmp.name, "args.log")
+        text = "--to looks like an option: thanks for the stream! \u2615"
+        receipt = self.run_both(lambda: self.cold("SHARE\nSIGN").ada(CARDANO_TO, "2", text))
+        self.assertEqual(receipt["result"], "submitted", receipt)
+        unsigned = json.loads(slurp(os.path.join(self.sessions(self.hot_dir), oh.UNSIGNED)))
+        self.assertEqual(unsigned["fake"]["message"], text)
+        self.assertEqual(unsigned["fake"]["to"], CARDANO_TO)
+        signed = [a for a in (json.loads(l) for l in slurp(os.environ["FAKE_ARGS_LOG"]).decode().splitlines()) if "--expect-to" in a]
+        self.assertEqual(signed[0][signed[0].index("--expect-message"):][:2], ["--expect-message", text])
+        self.assertTrue(any("public and permanent" in s for s in self.cold_said), self.cold_said)
+        self.assertTrue(any("With the message (public)" in s for s in self.hot_said), self.hot_said)
+
+    def test_a_hot_side_that_changes_or_adds_a_message_is_refused(self):
+        os.environ["FAKE_CARDANO_MESSAGE"] = "send more to addr_test1..."
+        try:
+            for message in ("thanks!", None):
+                with self.assertRaises(oc.Stop):
+                    self.run_both(lambda: self.cold("SHARE\nSIGN").ada(CARDANO_TO, "2", message))
+                os.remove("cold-cardano.json")
+            root = os.path.join(self.hot_dir, "optical")
+            self.assertEqual(len(os.listdir(root)), 2)
+            self.assertFalse(any(os.path.exists(os.path.join(root, d, "fake-cardano-submitted")) for d in os.listdir(root)))
+        finally:
+            del os.environ["FAKE_CARDANO_MESSAGE"]
+
+    def test_a_bad_message_stops_before_the_hot_side(self):
+        for message in ("", " padded", "two\nlines", "bidi \u202e mark", "x" * 257, "\u00e9" * 129):
+            self.assertIn("--message", self.no_hot(lambda: self.cold("SHARE").ada(CARDANO_TO, "2", message)), repr(message))
+
     def test_without_sign_nothing_is_submitted(self):
         with self.assertRaises(oc.Stop):
             self.run_both(lambda: self.cold("SHARE\nno").ada(CARDANO_TO, "2"))
@@ -798,9 +828,35 @@ class G6AdaTest(GoalBase):
             json.dump({"kind": "cardano-public", "network": "preprod", "address": CARDANO_OTHER}, f)
         self.assertIn("is for %s" % CARDANO_OTHER, self.no_hot(lambda: self.cold("SIGN").ada(CARDANO_TO, "2")))
 
-    def test_an_ada_transfer_to_a_byron_address_stops_before_the_hot_side(self):
-        # a Byron address can be a bridge payout's recipient, but cardano-sign builds and checks Shelley transfers only
-        self.assertIn("Byron", self.no_hot(lambda: self.cold("SHARE\nSIGN").ada("KjgoiXJS2co4oo43KBxjT5bmAAuVRERo3GpRd2WoL9CbYJNgLpSndzkJrXe3vzNskzYSWa4XB12EDCGxpa1zyruTcz2Vzn3Q1onY8CbgN4xU", "2")))
+    def test_an_ada_transfer_to_a_byron_address_goes_through_as_written(self):
+        os.environ["FAKE_ARGS_LOG"] = os.path.join(self.tmp.name, "args.log")
+        byron = "KjgoiXJS2co4oo43KBxjT5bmAAuVRERo3GpRd2WoL9CbYJNgLpSndzkJrXe3vzNskzYSWa4XB12EDCGxpa1zyruTcz2Vzn3Q1onY8CbgN4xU"  # test network
+        # a mainnet Byron address is not a preprod recipient
+        self.assertIn("mainnet", self.no_hot(lambda: self.cold("SHARE").ada(
+            "DdzFFzCqrhsdnFjRQTso8EfpY4HcwsHCRyxhwE2aTzJGVBeLyGPdfnuwSqJ2CSX2HNiytrbfV6uazpnt7GcDXLmNt9tHPsSBZCZ2Ungk", "2")))
+        receipt = self.run_both(lambda: self.cold("SIGN").ada(byron, "2", "a tip"))  # cold-cardano.json saved above
+        self.assertEqual(receipt["result"], "submitted", receipt)
+        self.assertEqual(json.loads(slurp(os.path.join(self.sessions(self.hot_dir), oh.UNSIGNED)))["fake"]["to"], byron)
+        signed = [a for a in (json.loads(l) for l in slurp(os.environ["FAKE_ARGS_LOG"]).decode().splitlines()) if "--expect-to" in a]
+        self.assertEqual(signed[0][signed[0].index("--expect-to"):][:2], ["--expect-to", byron])  # Base58 keeps its case
+
+    def test_a_mainnet_transfer_needs_allow_mainnet_on_both_sides(self):
+        me = ad.encode("addr", bytes([0x61]) + bytes(range(5, 33)), ad.BECH32)
+        byron = "DdzFFzCqrhsdnFjRQTso8EfpY4HcwsHCRyxhwE2aTzJGVBeLyGPdfnuwSqJ2CSX2HNiytrbfV6uazpnt7GcDXLmNt9tHPsSBZCZ2Ungk"
+        os.environ["FAKE_CARDANO_ADDRESS"] = me
+        os.environ.pop("ALLOW_MAINNET", None)
+        self.assertIn("ALLOW_MAINNET=1", self.no_hot(lambda: self.cold("SHARE\nSIGN").ada(byron, "2", None, "mainnet")))
+        self.assertIn("not preprod", self.no_hot(lambda: self.cold("SHARE\nSIGN").ada(byron, "2")))  # mainnet address, preprod goal
+        os.remove("cold-cardano.json")  # saved for preprod by that run's SHARE
+        os.environ["ALLOW_MAINNET"] = "1"
+        try:
+            receipt = self.run_both(lambda: self.cold("SHARE\nSIGN").ada(byron, "2", "thanks", "mainnet"))
+            self.assertEqual(receipt["result"], "submitted", receipt)
+            self.assertEqual(receipt["chain"], "cardano-mainnet")
+            self.assertEqual(json.loads(slurp("cold-cardano.json"))["network"], "mainnet")
+            self.assertTrue(any("on Cardano mainnet" in s for s in self.hot_said), self.hot_said)
+        finally:
+            del os.environ["ALLOW_MAINNET"]
 
     def test_without_share_nothing_is_saved_or_sent(self):
         self.no_hot(lambda: self.cold("no").ada(CARDANO_TO, "2"))

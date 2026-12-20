@@ -1,18 +1,27 @@
 // Hot: build a plain ADA transfer on Cardano for the cold machine to sign (BRIDGE-DESIGN.md phase B2). The network is
-// the addresses': preprod (addr_test1...) or mainnet (addr1..., with ALLOW_MAINNET=1); both must be of the same.
-//   node dist/cardano-build.js --from <addr...> --to <addr...> --ada <amount> [--valid-min 120] [--out cardano-unsigned.json]
+// the addresses': preprod (addr_test1...) or mainnet (addr1..., with ALLOW_MAINNET=1); both must be of the same. --to
+// may also be a Byron-era wallet address (Base58, Ddz.../Ae2...), on the network its protocol magic names.
+//   node dist/cardano-build.js --from <addr...> --to <addr...> --ada <amount> [--message <text>] [--valid-min 120] [--out cardano-unsigned.json]
 // Reads the sender's coins, the protocol parameters and the tip through Demeter; writes the unsigned transaction and
-// the coins it spends. Holds no key and signs nothing.
+// the coins it spends. Holds no key and signs nothing. --message: the transaction's CIP-20 message (label 674), which
+// wallets and explorers show; public and permanent, at most 256 bytes, split into 64-byte lines here.
 import { writeFileSync } from 'node:fs';
 import CSL from '@emurgo/cardano-serialization-lib-nodejs';
-import { type CardanoParams, CARDANO_NETWORKS, buildTransfer, describeUnsigned, networkOfAddressText } from './cardano.js';
+import { type CardanoParams, CARDANO_NETWORKS, buildTransfer, describeUnsigned, messageMetadata, networkOfAddressText } from './cardano.js';
 import { demeter, tip, utxosAt } from './demeter.js';
 import { sha256hex } from './mqr.js';
 
-const flag = (name: string): string | undefined => {
-  const i = process.argv.indexOf(`--${name}`);
-  return i > 0 ? process.argv[i + 1] : undefined;
-};
+// Each option takes the word after it, whatever it is: a message may itself look like an option.
+const opts: Record<string, string> = {};
+for (let i = 2; i < process.argv.length; i++) {
+  const a = process.argv[i]!;
+  if (!['--from', '--to', '--ada', '--message', '--valid-min', '--out'].includes(a) || process.argv[i + 1] === undefined) {
+    console.error(`${a}: not an option of cardano-build, or it has no value.`);
+    process.exit(2);
+  }
+  opts[a.slice(2)] = process.argv[++i]!;
+}
+const flag = (name: string): string | undefined => opts[name];
 const from = flag('from');
 const to = flag('to');
 const adaText = flag('ada');
@@ -21,13 +30,13 @@ const out = flag('out') ?? 'cardano-unsigned.json';
 let network: ReturnType<typeof networkOfAddressText>;
 try {
   network = networkOfAddressText(from, process.env.ALLOW_MAINNET === '1');
-  if (network && networkOfAddressText(to, process.env.ALLOW_MAINNET === '1') !== network) throw new Error('--from and --to are on different networks.');
+  if (network && networkOfAddressText(to, process.env.ALLOW_MAINNET === '1', CSL) !== network) throw new Error('--from and --to are on different networks.');
 } catch (e) {
   console.error(e instanceof Error ? e.message : String(e));
   process.exit(2);
 }
 if (!network || !from || !to || !adaText || !/^\d+(\.\d{1,6})?$/.test(adaText) || !(validMin >= 5 && validMin <= 1440)) {
-  console.error('Usage: node dist/cardano-build.js --from <addr...> --to <addr...> --ada <amount> [--valid-min 5..1440] [--out file]   (addr_test1 preprod, addr1 mainnet)');
+  console.error('Usage: node dist/cardano-build.js --from <addr...> --to <addr...> --ada <amount> [--message <text>] [--valid-min 5..1440] [--out file]   (addr_test1 preprod, addr1 mainnet; --to may be a Byron Ddz.../Ae2...)');
   process.exit(2);
 }
 const [whole, frac = ''] = adaText.split('.');
@@ -37,9 +46,17 @@ if (lovelace < 1_000_000n) {
   process.exit(2);
 }
 
+let metadata: ReturnType<typeof messageMetadata> | undefined;
+try {
+  metadata = opts.message === undefined ? undefined : messageMetadata(opts.message);
+} catch (e) {
+  console.error(`--message: ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(2);
+}
+
 const d = demeter(network);
 const [params, t, utxos] = await Promise.all([d.get<CardanoParams>('/epochs/latest/parameters'), tip(d), utxosAt(d, from)]);
-const u = buildTransfer(CSL, { params, utxos, from, to, lovelace, ttlSlot: t.slot + validMin * 60, network });
+const u = buildTransfer(CSL, { params, utxos, from, to, lovelace, metadata, ttlSlot: t.slot + validMin * 60, network });
 const text = JSON.stringify(u, null, 2) + '\n';
 writeFileSync(out, text);
 console.log(`${CARDANO_NETWORKS[network].label}, through Demeter (${d.host}); tip slot ${t.slot}.`);

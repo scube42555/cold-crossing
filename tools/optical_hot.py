@@ -8,7 +8,8 @@ session and answers it by running the hot scripts, the same ones the hot page ru
             adds the spend to that list, so the next feed has the change)
   wrap      as status, then hot-contract-feed (the pinned wnight contract) and send it; then as transfer
   redeem    as shielded for the feed, then hot-contract-feed; then as transfer
-  ada       G6, Cardano preprod: receive the payment asked for; cardano-build; send the unsigned transfer; receive
+  ada       G6, Cardano preprod (mainnet with ALLOW_MAINNET=1 here, when the cold side asks for it): receive the
+            payment asked for (and its message, if any); cardano-build; send the unsigned transfer; receive
             the signature; cardano-submit (its SUBMIT answered as sponsor-submit's); send a receipt. No sponsor
   with --bridge (in the hot bridge folder, MIDNIGHT_NETWORK=preview; README section 16), the bridge goals:
   lock      receive the lock asked for, with the destination the cold side sealed; bridge-lock --sealed; then as ada
@@ -428,30 +429,44 @@ class Hot:
         _, data = self.link.receive({"cardanoreq"})
         of.check_content("cardanoreq", data)
         req = json.loads(data)
+        mainnet = set()
         for which in ("from", "to"):
             try:
                 addr = ad.classify(req[which])
-                if addr.chain != "cardano" or addr.network == "mainnet":
-                    raise ad.AddressError("not a Cardano test-network address")
+                if addr.chain != "cardano":
+                    raise ad.AddressError("not a Cardano address")
+                if which == "from" and not addr.text.startswith("addr"):
+                    raise ad.AddressError("the cold wallet pays from a Shelley address (addr...)")
+                mainnet.add(addr.network == "mainnet")
             except ad.AddressError as e:
                 self.link.event("refused", "the %s address: %s" % (which, e))
                 raise Step("the cold side's %s address: %s" % (which, e))
-        self.echo("Asked for: %s ADA from %s to %s" % (req["ada"], req["from"], req["to"]))
+        if len(mainnet) != 1:
+            self.link.event("refused", "from and to are on different Cardano networks")
+            raise Step("the cold side asked to pay between two Cardano networks")
+        net = "mainnet" if mainnet.pop() else "preprod"
+        if net == "mainnet" and os.environ.get("ALLOW_MAINNET") != "1":
+            self.link.event("refused", "a mainnet transfer, and ALLOW_MAINNET=1 is not set on the hot side")
+            raise Step("the cold side asks for a Cardano MAINNET transfer, which moves real funds: set ALLOW_MAINNET=1 here to go on")
+        self.echo("Asked for: %s ADA from %s to %s, on Cardano %s" % (req["ada"], req["from"], req["to"], net))
+        message = ["--message", req["message"]] if "message" in req else []
+        if message:
+            self.echo("With the message (public): %s" % ol.printable(req["message"]))
         unsigned = os.path.join(folder, UNSIGNED)
         self.link.event("step", "cardano-build: the sender's coins and the parameters, through Demeter")
         self.echo("Running cardano-build...")
-        r = self.run([self.script("cardano-build"), "--from", req["from"], "--to", req["to"], "--ada", req["ada"], "--out", unsigned])
+        r = self.run([self.script("cardano-build"), "--from", req["from"], "--to", req["to"], "--ada", req["ada"]] + message + ["--out", unsigned])
         if r.wait() != 0 or not os.path.isfile(unsigned):
             raise Step("cardano-build failed: %s" % last_line(r.output()))
         data = of.read_for_sending("cunsigned", unsigned)
         self.link.event("step", "sending the unsigned transfer")
         self.link.send("cunsigned", data)
         self.echo("Unsigned transfer sent (%d bytes, SHA-256 %s...)." % (len(data), of.short_sha(data)))
-        return self.signed_submit(folder, [self.script("cardano-submit"), unsigned, os.path.join(folder, WITNESS)])
+        return self.signed_submit(folder, [self.script("cardano-submit"), unsigned, os.path.join(folder, WITNESS)], net=net)
 
-    def signed_submit(self, folder, argv, what="signature", kind="cwitness", name=WITNESS, hot_share=False, data=None):
+    def signed_submit(self, folder, argv, what="signature", kind="cwitness", name=WITNESS, hot_share=False, data=None, net=None):
         """The cold side's signature (or signed payout) back; the submit script, its SUBMIT answered; the receipt.
-        data: already received (settle)."""
+        data: already received (settle). net: the Cardano network, when not the bridge's (the ada goal)."""
         if data is None:
             self.echo("Waiting for the cold side to sign (it asks for its word there)...")
             self.link.event("step", "waiting for the %s" % what)
@@ -466,7 +481,7 @@ class Hot:
         m = CARDANO_SUBMITTED.search(r.output())
         if m:
             on_chain = "On chain:" in r.output()
-            return {"result": "submitted", "tx": m.group(1), "chain": "cardano-%s" % self.cardano_net,
+            return {"result": "submitted", "tx": m.group(1), "chain": "cardano-%s" % (net or self.cardano_net),
                     **({} if on_chain else {"note": last_line(r.output())})}
         if answered and self.confirm_submit and "Cancelled" in r.output():
             return {"result": "cancelled", "reason": "not confirmed on the hot machine"}

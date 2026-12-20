@@ -1,6 +1,6 @@
 // Stand-in for dist/cardano-sign.js in the optical link tests: no keys. --address prints FAKE_CARDANO_ADDRESS when
 // COLD_CARDANO_MNEMONIC is set. Otherwise it reads the stand-in unsigned file and refuses it unless its recipient and
-// amount are the --expect-to / --expect-ada ones, or it is a lock of the --expect-size with the --expect-sealed seal (as
+// amount are the --expect-to / --expect-ada ones (and its message the --expect-message, or none), or it is a lock of the --expect-size with the --expect-sealed seal (as
 // the real one does); then it shows it, asks for SIGN and writes a witness. FAKE_SIGN_LOG, if set, gets a line per run
 // saying which secrets reached it (never their values).
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
@@ -33,6 +33,10 @@ if (flag('--expect-lock') && (!u.fake.lock || u.fake.size !== flag('--expect-siz
 }
 if (flag('--expect-to') && (u.fake.to !== flag('--expect-to') || u.fake.ada !== flag('--expect-ada'))) {
   console.error('Not signing: it does not pay what was asked for.');
+  process.exit(1);
+}
+if (flag('--expect-to') && (u.fake.message ?? null) !== (flag('--expect-message') ?? null)) {
+  console.error(flag('--expect-message') ? 'Not signing: its message is not the one asked for.' : 'Not signing: it carries metadata, and none was asked for.');
   process.exit(1);
 }
 console.log(u.fake.lock ? `Lock: ${u.fake.size} tUSDM` : `To: ${u.fake.to}  ${u.fake.ada} ADA`);

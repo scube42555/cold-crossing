@@ -597,6 +597,8 @@ parsing it.
   passed on mainnet (2026-12-19, T71).** Not yet run on mainnet: the 50 and 500 ADA sizes, `tranche-pay`, `bridge-register`.
 - **Byron payout addresses (section 16): not yet run (2026-12-19).** Burn recipients may be Byron (`Ddz…`, `Ae2…`) wallet
   addresses; unit and helper tests only (made-up addresses checked by CSL and tools/addresses.py).
+- **The `ada` goal's `--message`, Byron recipients and `--network mainnet` (section 16): not yet run (2026-12-19).** Unit
+  tests (CIP-20 lines, the exact-message check, Byron outputs in Base58) and helper tests with stand-ins only.
 - **An ADA bridge (section 16): passed on Preprod and Preview over light (2026-12-18, T68)**: bridge 1, one lock of 5 ADA,
   its mint, a burn, the payout of exactly 5 ADA and its mark. Not yet run: the 50 and 500 ADA sizes, a payout that has to
   split a larger lock coin, `tranche-pay` on an ADA bridge. Mainnet comes after the networks change (section 16).
@@ -1352,7 +1354,8 @@ config without it, and the cold panel says `** MAINNET: real funds **`. What cha
   reads and sends nothing;
 - `cardano-sign` signs for preprod unless given `--network mainnet` (and `ALLOW_MAINNET=1`): the cold machine's choice,
   never the file's. A transfer for the other network, an output or an expected address of the other network, or a
-  signing wallet of the other network is refused. The cold helper passes the bridge's network; `ada` stays on preprod;
+  signing wallet of the other network is refused. The cold helper passes the bridge's network, and for `ada` its own
+  `--network` (preprod unless `--network mainnet`, which needs `ALLOW_MAINNET=1` on both machines);
 - `cardano-build`, `cardano-balance` take the network from the addresses (`addr1...` is mainnet), `cardano-submit` from the
   unsigned file; `bridge-discover --cardano mainnet`; the registration names its contract's Midnight network;
 - `bridge-deploy` deploys to the config's Midnight network (taken from the config; a `MIDNIGHT_NETWORK` that is set must match), and
@@ -1365,8 +1368,26 @@ Base58) wallet address, such as Daedalus's `DdzFF…` or Icarus's `Ae2…`: `bur
 addresses; `bridge-burn` checks it again with CSL and seals its raw bytes. At most 78 bytes fit the seal: a Daedalus
 address is about 76, an Icarus one about 43; a longer one is refused with its size. Payouts and the hot screens show it in
 Base58 (CSL would make up an `addr1s…` string from it). The contract is unchanged: it stores only the sealed bytes. The
-plain `ada` goal still takes Shelley addresses only. Not yet run on any network: pay a small burn to a Byron address of
-your own before paying someone else's, since a burn's destination cannot be changed once it is sealed.
+plain `ada` goal takes Byron wallet recipients too (below). Not yet run on any network: pay a small burn to a Byron
+address of your own before paying someone else's, since a burn's destination cannot be changed once it is sealed.
+
+**The `ada` goal: a message, Byron recipients, mainnet** (2026-12-19; not yet run). A plain ADA payment from the cold
+Cardano wallet, with no bridge in between:
+
+    python3 tools/optical_cold.py ada <recipient or name> <amount in ADA> [--message "<text>"] [--network mainnet]
+
+- `--message`: the transaction's CIP-20 message (metadata label 674, `{"msg": [lines]}`), which Eternl, Cardanoscan and
+  most wallets show. At most 256 bytes (UTF-8), split into 64-byte lines after a space where one is near; control
+  characters, line breaks, zero-width and direction marks are refused, so what `cardano-sign` shows is what wallets show.
+  `cardano-sign --expect-message` refuses a transfer without exactly that message; without `--message` it now refuses
+  any transfer carrying metadata. **A message is public and permanent**, tied to the payment and to your wallet.
+- The recipient may be a Byron wallet address (`Ddz…`, `Ae2…`) of the goal's network, checked as for burns and shown in
+  Base58. The message is in the transaction itself, so a Byron address leaves it all its room (unlike a bridge payout,
+  whose only channel is the 78 sealed bytes: payouts carry no message).
+- `--network mainnet` (with `ALLOW_MAINNET=1` in the cold terminal, and on the hot side, which also needs the mainnet
+  Demeter settings): run it in a folder whose `cold-cardano.json` is the mainnet wallet's, such as the cold bridge-mainnet
+  folder. `cardano-sign` signs with `--network mainnet`.
+- Privacy: this is a public payment from your Cardano wallet to theirs; only the bridge hides that link.
 
 **If everything but the phrases is lost.** The numbers and files can be found again from public Cardano data:
 

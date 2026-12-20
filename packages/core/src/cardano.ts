@@ -20,10 +20,12 @@ import type * as CSLNode from '@emurgo/cardano-serialization-lib-nodejs';
  * The network of a Cardano address by its prefix, for scripts given only an address: addr_test1… is preprod, addr1… is
  * mainnet (with `allowMainnet` only). Undefined for anything that is not shaped like either.
  */
-export const networkOfAddressText = (address: string | undefined, allowMainnet: boolean): CardanoNetwork | undefined => {
+export const networkOfAddressText = (address: string | undefined, allowMainnet: boolean, csl?: CSL): CardanoNetwork | undefined => {
   if (!address) return undefined;
   if (/^addr_test1[0-9a-z]+$/.test(address)) return 'preprod';
   if (/^addr1[0-9a-z]+$/.test(address)) return cardanoNetworkOf('mainnet', allowMainnet);
+  // A Byron-era address (Base58), when the caller can decode one: its network from its protocol magic.
+  if (csl?.ByronAddress.is_valid(address)) return csl.ByronAddress.from_base58(address).network_id() === 1 ? cardanoNetworkOf('mainnet', allowMainnet) : 'preprod';
   return undefined;
 };
 
@@ -133,6 +135,23 @@ export const payableAddress = (csl: CSL, text: string, network: CardanoNetwork):
     const prefix = CARDANO_NETWORKS[network].prefix;
     throw new Error(`not a key address (a wallet address ${prefix}1q... or ${prefix}1v..., or a Byron Ddz.../Ae2...)`);
   }
+  return a;
+};
+
+/**
+ * A transfer's recipient (the ada goal): on `network`; a Shelley address of any kind, or a Byron wallet address (a
+ * Byron script or redeem address is refused). Returns the address; throws saying what is wrong.
+ */
+export const recipientAddress = (csl: CSL, text: string, network: CardanoNetwork): CSLNode.Address => {
+  let a: CSLNode.Address;
+  try {
+    a = addressFromText(csl, text);
+  } catch {
+    throw new Error(`${text.slice(0, 20)}… is not a Cardano address.`);
+  }
+  if (a.network_id() !== CARDANO_NETWORKS[network].id) throw new Error(`${text.slice(0, 20)}… is not a ${CARDANO_NETWORKS[network].label} address.`);
+  const byron = csl.ByronAddress.from_address(a);
+  if (byron && byron.byron_address_kind() !== csl.ByronAddressType.ATPubKey) throw new Error('a Byron script or redeem address, not a wallet\'s.');
   return a;
 };
 
@@ -279,6 +298,55 @@ const metadatum = (csl: CSL, v: MetadataValue): CSLNode.TransactionMetadatum => 
   return csl.TransactionMetadatum.new_map(map);
 };
 
+// ---------------------------------------------------------------- a transaction message (CIP-20)
+
+/** CIP-20's metadata label: { msg: [lines of at most 64 bytes] }, which wallets and explorers show as the message. */
+export const CIP20_LABEL = 674;
+/** The longest message this builds and signs, in UTF-8 bytes (four lines). It is public and permanent on chain. */
+export const MAX_MESSAGE_BYTES = 256;
+// Control characters, zero-width and direction marks: they could make the text a person reads before SIGN differ from
+// what wallets show. tools/optical_cold.py and optical_file.py refuse the same ones.
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u;
+const utf8Length = (s: string): number => new TextEncoder().encode(s).length;
+
+/** `text` as CIP-20 lines: at most 64 bytes each, broken after a space where one is near; joined, they give `text` back. */
+export const messageLines = (text: string): string[] => {
+  if (text.trim() === '' || text !== text.trim()) throw new Error('A message must have text, with no space at its start or end.');
+  if (HIDDEN.test(text)) throw new Error('A message may not hold control characters, line breaks, zero-width or direction marks.');
+  if (utf8Length(text) > MAX_MESSAGE_BYTES) throw new Error(`A message is at most ${MAX_MESSAGE_BYTES} bytes (UTF-8); this one is ${utf8Length(text)}.`);
+  const lines: string[] = [];
+  let rest = text;
+  while (utf8Length(rest) > 64) {
+    let cut = 0;
+    let bytes = 0;
+    for (const ch of rest) {
+      if (bytes + utf8Length(ch) > 64) break;
+      bytes += utf8Length(ch);
+      cut += ch.length;
+    }
+    const space = rest.lastIndexOf(' ', cut - 1);
+    if (space > 0) cut = space + 1; // the space stays at the end of this line
+    lines.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  lines.push(rest);
+  return lines;
+};
+
+/** The metadata of a transaction carrying `text` as its CIP-20 message. */
+export const messageMetadata = (text: string): { label: number; value: MetadataValue } => ({ label: CIP20_LABEL, value: { msg: messageLines(text) } });
+
+/** A CIP-20 message's lines as a person may read them (anything hidden shown as ?), or undefined if it is not one. */
+const messageOf = (json: string): string[] | undefined => {
+  try {
+    const v = JSON.parse(json) as { msg?: unknown };
+    if (!Array.isArray(v.msg) || !v.msg.every((l) => typeof l === 'string')) return undefined;
+    return (v.msg as string[]).map((l) => l.replace(new RegExp(HIDDEN.source, 'gu'), '?'));
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * A transfer from `from` (a key address) to `to`, change back to `from`, valid until `ttlSlot`: `lovelace` ADA, or with
  * `assets` the tokens plus `lovelace` if given, else the minimum ADA the output needs. Optional `metadata` under one label.
@@ -301,9 +369,8 @@ export const buildTransfer = (
 ): CardanoUnsigned => {
   const p = opts.params;
   const network = opts.network ?? CARDANO_NETWORK;
-  for (const a of [opts.from, opts.to]) {
-    if (csl.Address.from_bech32(a).network_id() !== CARDANO_NETWORKS[network].id) throw new Error(`${a.slice(0, 20)}… is not a ${CARDANO_NETWORKS[network].label} address.`);
-  }
+  if (csl.Address.from_bech32(opts.from).network_id() !== CARDANO_NETWORKS[network].id) throw new Error(`${opts.from.slice(0, 20)}… is not a ${CARDANO_NETWORKS[network].label} address.`);
+  const to = recipientAddress(csl, opts.to, network); // a Byron-era recipient (Base58) too
   const refCost = Math.round(Number(p.min_fee_ref_script_cost_per_byte ?? 15));
   const config = csl.TransactionBuilderConfigBuilder.new()
     .fee_algo(csl.LinearFee.new(csl.BigNum.from_str(String(p.min_fee_a)), csl.BigNum.from_str(String(p.min_fee_b))))
@@ -334,7 +401,6 @@ export const buildTransfer = (
     address: opts.to,
     amount: [{ unit: 'lovelace', quantity: (opts.lovelace ?? 0n).toString() }, ...assets.map((a) => ({ unit: a.unit, quantity: a.quantity.toString() }))],
   });
-  const to = csl.Address.from_bech32(opts.to);
   if (opts.lovelace === undefined) {
     // The least ADA an output holding these tokens must carry.
     const minAda = csl.min_ada_for_output(csl.TransactionOutput.new(to, value), csl.DataCost.new_coins_per_byte(csl.BigNum.from_str(p.coins_per_utxo_size)));
@@ -379,7 +445,8 @@ export type CheckedTransfer = {
 /**
  * What the person asked for, when the cold side started the transfer itself (the optical goals): exactly one payment
  * besides change, to `to`; `lovelace` exact, or at most `maxLovelace` (the minimum ADA beside a token); `asset` the
- * only token, in exactly that quantity; `metadata` the transaction's only metadata, exactly this value.
+ * only token, in exactly that quantity; `metadata` the transaction's only metadata, exactly this value (without it, the
+ * transaction may carry none).
  */
 export type ExpectedPayment = {
   to: string;
@@ -461,8 +528,8 @@ export const checkTransfer = (
     if (o.has_data_hash() || o.has_plutus_data() || o.has_script_ref()) fail(`output ${i} carries a datum or a script.`);
     const t = totalsOfValue(o.amount());
     for (const [unit, q] of t) add(sent, unit, q);
-    const bech = addr.to_bech32(net.prefix);
-    const own = paymentKeyHashOf(csl, bech) === signer.paymentKeyHashHex;
+    const bech = addressText(csl, addr, net.prefix); // Base58 for a Byron-era address
+    const own = addr.payment_cred()?.to_keyhash()?.to_hex() === signer.paymentKeyHashHex; // none for Byron: never change
     if (!own) paid.push({ to: bech, t });
     lines.push(`${own ? 'Change:  ' : 'To:      '} ${bech}  ${amountText(t)}${own ? '  (back to this wallet)' : ''}`);
   }
@@ -470,12 +537,11 @@ export const checkTransfer = (
     // Exactly one payment, to the address asked for, of the amount asked for, in ADA alone.
     let askedTo: CSLNode.Address;
     try {
-      askedTo = csl.Address.from_bech32(expect.to);
-    } catch {
-      return fail('the address asked for is not a Cardano address.');
+      askedTo = recipientAddress(csl, expect.to, network);
+    } catch (e) {
+      return fail(`the address asked for: ${e instanceof Error ? e.message : String(e)}`);
     }
-    if (askedTo.network_id() !== net.id) fail(`the address asked for is not a ${net.label} address.`);
-    const want = askedTo.to_bech32(net.prefix);
+    const want = addressText(csl, askedTo, net.prefix);
     if (paid.length !== 1) fail(`it pays ${paid.length} outputs other than change; one was asked for.`);
     if (paid[0]!.to !== want) fail(`it pays ${paid[0]!.to}, not the address asked for, ${want}.`);
     const got = paid[0]!.t;
@@ -486,13 +552,13 @@ export const checkTransfer = (
     }
     if (expect.lovelace !== undefined && lovelace !== expect.lovelace) fail(`it pays ${amountText(got)}, not the ${ada(expect.lovelace)} asked for.`);
     if (expect.maxLovelace !== undefined && lovelace > expect.maxLovelace) fail(`it pays ${ada(lovelace)} beside the token, over the ${ada(expect.maxLovelace)} allowed.`);
+    const md = tx.auxiliary_data()?.metadata();
     if (expect.metadata) {
-      const md = tx.auxiliary_data()?.metadata();
       const want = metadatum(csl, expect.metadata.value).to_hex();
       if (md?.len() !== 1 || md.get(csl.BigNum.from_str(String(expect.metadata.label)))?.to_hex() !== want) {
-        fail(`its metadata is not the one asked for (label ${expect.metadata.label}).`);
+        fail(expect.metadata.label === CIP20_LABEL ? 'its message is not the one asked for.' : `its metadata is not the one asked for (label ${expect.metadata.label}).`);
       }
-    }
+    } else if ((md?.len() ?? 0) > 0) fail('it carries metadata, and none was asked for.');
   }
   const fee = BigInt(body.fee().to_str());
   if (fee > MAX_FEE_LOVELACE) fail(`its fee is ${ada(fee)}, over the ${ada(MAX_FEE_LOVELACE)} this signs.`);
@@ -519,7 +585,14 @@ export const checkTransfer = (
     if (body.auxiliary_data_hash()?.to_hex() !== csl.hash_auxiliary_data(aux).to_hex()) fail('its metadata does not match the hash in its body.');
     const md = aux.metadata();
     const labels = md?.keys();
-    for (let i = 0; i < (labels?.len() ?? 0); i++) lines.push(`Metadata: label ${labels!.get(i).to_str()}`);
+    for (let i = 0; i < (labels?.len() ?? 0); i++) {
+      const label = labels!.get(i);
+      const message = label.to_str() === String(CIP20_LABEL) ? messageOf(csl.decode_metadatum_to_json_str(md!.get(label)!, csl.MetadataJsonSchema.NoConversions)) : undefined;
+      if (message) {
+        lines.push(`Message:  (label ${CIP20_LABEL}, public and permanent on chain)`);
+        for (const l of message) lines.push(`          "${l}"`);
+      } else lines.push(`Metadata: label ${label.to_str()}`);
+    }
   } else if (body.auxiliary_data_hash()) fail('its body names metadata that is not there.');
   lines.push('Note:     the amounts spent come from the hot machine. The chain refuses the transaction unless they are exact,');
   lines.push('          so it cannot move more than the outputs above show.');
@@ -578,7 +651,7 @@ export const describeUnsigned = (csl: CSL, u: CardanoUnsigned): string[] => {
   const from = new Set(u.inputs.map((x) => x.address));
   for (let i = 0; i < outs.len(); i++) {
     const o = outs.get(i);
-    const bech = o.address().to_bech32(CARDANO_NETWORKS[u.network].prefix);
+    const bech = addressText(csl, o.address(), CARDANO_NETWORKS[u.network].prefix);
     lines.push(`${from.has(bech) ? 'Change:  ' : 'To:      '} ${bech}  ${amountText(totalsOfValue(o.amount()))}`);
   }
   lines.push(`Fee:      ${ada(BigInt(body.fee().to_str()))}`);

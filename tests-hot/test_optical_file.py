@@ -26,6 +26,14 @@ class ContentTest(unittest.TestCase):
             with self.assertRaises(of.FileError, msg="%s %r" % (kind, bad)):
                 of.check_content(kind, bad)
 
+    def test_a_cardano_request_s_message_is_checked(self):
+        req = {"kind": "cardano-request", "from": "addr_test1a", "to": "addr_test1b", "ada": "2"}
+        of.check_content("cardanoreq", json.dumps(req).encode())
+        of.check_content("cardanoreq", json.dumps(dict(req, message="thanks for the stream! \u2615")).encode())
+        for bad in ("", " x", "a\nb", "x\u200by", "y" * 257, 5):
+            with self.assertRaises(of.FileError, msg=repr(bad)):
+                of.check_content("cardanoreq", json.dumps(dict(req, message=bad)).encode())
+
     def test_an_output_is_written_whole_and_never_over_a_file_without_force(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "out.json")

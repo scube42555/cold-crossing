@@ -3,10 +3,11 @@
 //   read -rs COLD_CARDANO_MNEMONIC; export COLD_CARDANO_MNEMONIC
 //   read -rs COLD_CARDANO_PASSPHRASE; export COLD_CARDANO_PASSPHRASE   only if the wallet has a "25th word" (cardano-address
 //                                                                       --passphrase from-utf8); compare the address first
-//   node dist/cardano-sign.js [cardano-unsigned.json] [--out cardano-witness.json] [--network preprod|mainnet] [--expect-to <addr...> --expect-ada <amount>]
+//   node dist/cardano-sign.js [cardano-unsigned.json] [--out cardano-witness.json] [--network preprod|mainnet] [--expect-to <addr...> --expect-ada <amount> [--expect-message <text>]]
 //   node dist/cardano-sign.js --address        prints this wallet's Cardano address (of --network) and signs nothing
 // --expect-to/--expect-ada (the optical `ada` goal, where the cold side asked for the payment): refused unless the
-// transaction makes exactly that one payment, in ADA, besides change.
+// transaction makes exactly that one payment, in ADA, besides change, and carries no metadata; with --expect-message,
+// exactly that CIP-20 message (label 674) and nothing else.
 //   ... --expect-lock bridge-config.json --expect-size <a size: 1|10|100 for tUSDM> --expect-sealed <hex>     (the optical `lock` goal)
 // refused unless it makes exactly one payment besides change: that size of the bridged token to this machine's
 // config's lock address, with at most 5 ADA beside it, and carries only the lock metadata with the destination sealed
@@ -19,14 +20,14 @@ import { createInterface } from 'node:readline/promises';
 import CSL from '@emurgo/cardano-serialization-lib-nodejs';
 import { mnemonicToEntropy, validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { type CardanoNetwork, type CardanoUnsigned, type ExpectedPayment, CARDANO_NETWORKS, cardanoNetworkOf, checkTransfer, deriveCardanoAccount, signTransfer } from './cardano.js';
+import { type CardanoNetwork, type CardanoUnsigned, type ExpectedPayment, CARDANO_NETWORKS, cardanoNetworkOf, checkTransfer, deriveCardanoAccount, messageMetadata, signTransfer } from './cardano.js';
 import { sha256hex } from './mqr.js';
 import { BRIDGE_METADATA_LABEL, lockMetadata } from './bridgeops.js';
 import { nameNote, takeName } from './recipientname.js';
 import { isAda, isBridgeAsset, sizeLabels } from './bridgeunit.js';
 
 const args = process.argv.slice(2);
-const valued = new Set(['--out', '--network', '--name', '--expect-to', '--expect-ada', '--expect-lock', '--expect-size', '--expect-sealed']);
+const valued = new Set(['--out', '--network', '--name', '--expect-to', '--expect-ada', '--expect-message', '--expect-lock', '--expect-size', '--expect-sealed']);
 const opts: Record<string, string> = {};
 const positional: string[] = [];
 for (let i = 0; i < args.length; i++) {
@@ -69,6 +70,17 @@ if ('--expect-to' in opts || '--expect-ada' in opts) {
   }
   const [whole, frac = ''] = adaText.split('.');
   expect = { to: opts['--expect-to'], lovelace: BigInt(whole!) * 1_000_000n + BigInt(frac.padEnd(6, '0')) };
+  if ('--expect-message' in opts) {
+    try {
+      expect.metadata = messageMetadata(opts['--expect-message']!);
+    } catch (e) {
+      console.error(`--expect-message: ${e instanceof Error ? e.message : String(e)}`);
+      process.exit(2);
+    }
+  }
+} else if ('--expect-message' in opts) {
+  console.error('--expect-message goes with --expect-to and --expect-ada.');
+  process.exit(2);
 }
 if ('--expect-lock' in opts || '--expect-size' in opts || '--expect-sealed' in opts) {
   const sealed = opts['--expect-sealed'] ?? '';

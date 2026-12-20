@@ -18,10 +18,13 @@ and runs the cold scripts with fixed arguments; it never touches a key and never
         wallet's own unshielded address unless --to
     wrap and redeem use prover-keys/ and wnight/ in this folder, as when run by hand
     read -rs COLD_CARDANO_MNEMONIC; export COLD_CARDANO_MNEMONIC (the Cardano wallet's phrase; cardano-sign reads it)
-    python3 tools/optical_cold.py ada    [--port <p>] <recipient addr_test1... or name> <amount in ADA>
-        Cardano preprod (G6): this wallet's Cardano address (cold-cardano.json, saved on SHARE the first time) and the
+    python3 tools/optical_cold.py ada    [--port <p>] <recipient or name> <amount in ADA> [--message <text>] [--network mainnet]
+        Cardano preprod, or mainnet with --network mainnet and ALLOW_MAINNET=1 in this terminal (G6); the recipient an
+        addr_test1.../addr1... or a Byron-era wallet address (Ddz.../Ae2...) of that network. This wallet's Cardano address (cold-cardano.json, saved on SHARE the first time) and the
         payment go to the hot side, which builds the transfer (cardano-build); cardano-sign here refuses anything but
-        that payment, shows it and asks for SIGN; only the signature goes back; the hot side submits (cardano-submit)
+        that payment, shows it and asks for SIGN; only the signature goes back; the hot side submits (cardano-submit).
+        --message: the transaction's CIP-20 message, which wallets show (public and permanent; at most 256 bytes);
+        cardano-sign refuses a transfer without exactly that message, and one with any metadata when none was given
 
 The bridge (G6), run in the cold bridge folder (bridge-config.json, prover-keys/, bridge/), on the networks its config names
 (Cardano preprod <-> Midnight preview for a test bridge; mainnet needs ALLOW_MAINNET=1);
@@ -766,28 +769,39 @@ class Cold:
         self.say("Recipient: %s (%s)" % (addr.text, "in the address book as %s" % name if name else "not in the address book"))
         return addr.text
 
-    def ada(self, to, amount):
-        """G6: a plain ADA transfer on Cardano preprod. The hot side builds it (cardano-build); cardano-sign here checks it
-        pays exactly what was asked, shows it and asks for SIGN; only the signature crosses back; the hot side submits."""
+    def ada(self, to, amount, message=None, network="preprod"):
+        """G6: a plain ADA transfer on Cardano preprod or mainnet (`network`, mainnet only with ALLOW_MAINNET=1). The hot side builds it (cardano-build); cardano-sign here checks it
+        pays exactly what was asked, with exactly the message asked for (or no metadata), shows it and asks for SIGN; only
+        the signature crosses back; the hot side submits."""
         self.need_cardano()
-        self.cardano_net = "preprod"  # ada is a Cardano preprod transfer; the bridge goals take their network from the config
+        if network not in ("preprod", "mainnet"):
+            raise Stop("--network is preprod or mainnet (Cardano)")
+        if network == "mainnet" and os.environ.get("ALLOW_MAINNET") != "1":
+            raise Stop("a Cardano MAINNET transfer moves real funds: set ALLOW_MAINNET=1 in this terminal to go on. Nothing was sent.")
+        self.cardano_net = network  # the ada goal's own choice; the bridge goals take their network from the config
         if not ADA_AMOUNT.match(amount) or float(amount) < 1:
             raise Stop("the amount is in ADA, at least 1, with up to 6 decimals (e.g. 2.5)")
+        if message is not None and of.message_problem(message):
+            raise Stop("--message: %s" % of.message_problem(message))
         script = self.script("cardano-sign")
         if os.path.exists(self.book_path) and not self.have_secret() and ad.NAME.match(to) and not to.startswith("addr"):
             raise Stop("a name from the address book needs COLD_MNEMONIC too (the book is sealed with the Midnight wallet's key)")
         me = self.cardano_panel()
         to = self.cardano_recipient(to)
-        if not to.startswith("addr"):
-            raise Stop("a Byron-era address (Ddz.../Ae2...) can be a bridge payout's recipient (burn), not an ada transfer's")
         if to == me:
             raise Stop("that is this wallet's own address")
         folder = self.open("ada")
         req = {"kind": "cardano-request", "version": 1, "from": me, "to": to, "ada": amount}
+        if message is not None:
+            req["message"] = message
+            self.say("Message: %s\n  (public and permanent on Cardano: anyone can read it, and it is tied to this payment)" % message)
         self.link.send("cardanoreq", json.dumps(req).encode())
         unsigned = self.get_file(folder, "cunsigned", UNSIGNED, "the unsigned transfer (the hot side runs cardano-build)")
-        self.say("\nRunning cardano-sign here. It refuses anything but %s ADA to %s; check its summary; it asks for SIGN.\n" % (amount, to))
-        return self.cardano_sign(folder, [script, unsigned, "--expect-to", to, "--expect-ada", amount] + self.named())
+        self.say("\nRunning cardano-sign here. It refuses anything but %s ADA to %s%s, on Cardano %s; check its summary; it asks for SIGN.\n"
+                 % (amount, to, " with that message" if message is not None else "", network))
+        expect_message = ["--expect-message", message] if message is not None else []
+        return self.cardano_sign(folder, [script, unsigned, "--expect-to", to, "--expect-ada", amount] + expect_message
+                                 + ["--network", network] + self.named())
 
     # -- G6: the bridge (its networks from its bridge-config.json), run in the cold bridge folder --
 
@@ -1332,10 +1346,12 @@ def main(argv=None):
                            help="the hot machine proposes the recipient; a new one is compared by you and named or used once")
         p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
         p.add_argument("--public", default="cold-public.json")
-    p = sub.add_parser("ada", usage="%(prog)s [options] <recipient> <amount>",
-                       help="an ADA transfer on Cardano preprod (COLD_CARDANO_MNEMONIC)")
-    p.add_argument("recipient", help="addr_test1... or a name in the address book with a Cardano preprod address")
+    p = sub.add_parser("ada", usage="%(prog)s [options] <recipient> <amount> [--message <text>] [--network mainnet]",
+                       help="an ADA transfer on Cardano preprod or mainnet (COLD_CARDANO_MNEMONIC)")
+    p.add_argument("recipient", help="addr_test1.../addr1..., a Byron Ddz.../Ae2..., or a name in the address book with a Cardano address of the network")
+    p.add_argument("--network", default="preprod", choices=("preprod", "mainnet"), help="Cardano preprod (default) or mainnet (needs ALLOW_MAINNET=1)")
     p.add_argument("amount", help="in ADA, at least 1, up to 6 decimals")
+    p.add_argument("--message", help="the transaction's CIP-20 message (public and permanent; at most 256 bytes)")
     p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
     p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
     p.add_argument("--public", default="cold-public.json")
@@ -1417,7 +1433,7 @@ def main(argv=None):
         elif a.goal == "wrap":
             cold.guarded(cold.wrap, a.amount)
         elif a.goal == "ada":
-            cold.guarded(cold.ada, a.recipient, a.amount)
+            cold.guarded(cold.ada, a.recipient, a.amount, a.message, a.network)
         elif a.goal == "lock":
             cold.guarded(cold.lock, a.size, a.to)
         elif a.goal == "mint":

@@ -47,6 +47,22 @@ TRANCHE_MAX = 20  # payouts in one tranche (core/bridgetranche.ts)
 SETTLE_MAX = 100  # acts of one kind in one settle round: far more than a round needs, few enough to bound a session
 
 
+# A Cardano transfer's CIP-20 message (the ada goal's --message): the same rules as messageLines in core/cardano.ts.
+MAX_MESSAGE_BYTES = 256
+HIDDEN = re.compile("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]")
+
+
+def message_problem(text):
+    """Why `text` cannot be a transaction message, or None if it can."""
+    if not isinstance(text, str) or not text.strip() or text != text.strip():
+        return "a message must have text, with no space at its start or end"
+    if HIDDEN.search(text):
+        return "a message may not hold control characters, line breaks, zero-width or direction marks"
+    if len(text.encode("utf-8")) > MAX_MESSAGE_BYTES:
+        return "a message is at most %d bytes (UTF-8); this one is %d" % (MAX_MESSAGE_BYTES, len(text.encode("utf-8")))
+    return None
+
+
 class FileError(Exception):
     """The file is not what its kind must be, or cannot be written."""
 
@@ -70,6 +86,8 @@ def check_content(kind, data):
     if kind == "cardanoreq" and not (all(isinstance(value.get(k), str) for k in ("from", "to", "ada"))
                                      and re.fullmatch(r"\d{1,12}(\.\d{1,6})?", value["ada"])):
         raise FileError('a cardanoreq must be {"kind": "cardano-request", "from", "to", "ada": "<amount>"}')
+    if kind == "cardanoreq" and "message" in value and message_problem(value["message"]):
+        raise FileError("a cardanoreq's message: %s" % message_problem(value["message"]))
     if kind == "lockreq" and not (all(isinstance(value.get(k), str) for k in ("from", "toShielded", "sealed"))
                                   and isinstance(value.get("size"), str) and SIZE_NAME.fullmatch(value["size"])
                                   and re.fullmatch(r"(?:[0-9a-f]{2}){128}", value["sealed"])):

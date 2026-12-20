@@ -16,6 +16,8 @@ import {
   buildTransfer,
   checkTransfer,
   deriveCardanoAccount,
+  messageLines,
+  messageMetadata,
   preprodSlotOf,
   signTransfer,
 } from 'cold-crossing/cardano.js';
@@ -194,4 +196,53 @@ test('an expected lock (the optical lock goal): the token, its size, the ADA bes
     params: PARAMS, utxos: [utxo(me.address, 30_000_000n, 500n)], from: me.address, to: lock.address, assets: [{ unit, quantity: 10n }], ttlSlot: ttl(),
   });
   assert.throws(() => checkTransfer(CSL, bare, me, new Date(), want), /metadata is not the one asked for/);
+});
+
+test('a message (CIP-20, the ada goal\'s --message): lines of at most 64 bytes that join back to the text', () => {
+  assert.deepEqual(messageLines('thanks!'), ['thanks!']);
+  const long = 'Thanks for the stream last night, the deep dive on native scripts was great. Keep it up!';
+  const lines = messageLines(long);
+  assert.equal(lines.join(''), long);
+  assert.ok(lines.every((l) => Buffer.byteLength(l) <= 64));
+  assert.ok(lines[0]!.endsWith(' '), 'broken after a space');
+  const wide = '\u2615'.repeat(80); // 3 bytes each, no spaces: never split inside a character
+  assert.equal(messageLines(wide).join(''), wide);
+  assert.ok(messageLines(wide).every((l) => Buffer.byteLength(l) <= 64));
+  for (const bad of ['', ' x', 'x ', 'a\nb', 'tab\there', 'x\u202ey', 'z\u200bw', 'y'.repeat(257)]) assert.throws(() => messageLines(bad), /message/, JSON.stringify(bad));
+});
+
+test('an expected payment with a message: exactly that message; and without one, no metadata at all', () => {
+  const me = account();
+  const you = account();
+  const build = (metadata?: ReturnType<typeof messageMetadata>) =>
+    buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 30_000_000n)], from: me.address, to: you.address, lovelace: 5_000_000n, metadata, ttlSlot: ttl() });
+  const text = 'Thanks for the stream last night, the deep dive on native scripts was great!';
+  const u = build(messageMetadata(text));
+  const ok = checkTransfer(CSL, u, me, new Date(), { to: you.address, lovelace: 5_000_000n, metadata: messageMetadata(text) });
+  assert.ok(ok.lines.some((l) => l.startsWith('Message:')), ok.lines.join('\n'));
+  assert.equal(ok.lines.filter((l) => /^ {10}"/.test(l)).map((l) => l.trim().slice(1, -1)).join(''), text);
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: you.address, lovelace: 5_000_000n, metadata: messageMetadata('other') }), /message is not the one asked for/);
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: you.address, lovelace: 5_000_000n }), /carries metadata, and none was asked for/);
+  assert.throws(() => checkTransfer(CSL, build(), me, new Date(), { to: you.address, lovelace: 5_000_000n, metadata: messageMetadata(text) }), /message is not the one asked for/);
+  // A message under another label is not one.
+  const other = build({ label: 675, value: { msg: [text.slice(0, 60)] } });
+  assert.throws(() => checkTransfer(CSL, other, me, new Date(), { to: you.address, lovelace: 5_000_000n, metadata: messageMetadata(text.slice(0, 60)) }), /message is not the one asked for/);
+  // Without an expectation (no goal), hidden characters in a hot-built message are shown as ?.
+  const sneaky = build({ label: 674, value: { msg: ['pay \u202eevil'] } });
+  assert.ok(checkTransfer(CSL, sneaky, me, new Date()).lines.includes('          "pay ?evil"'));
+});
+
+test('a Byron-era recipient (the ada goal): built, shown and checked in Base58; a mainnet one is not a preprod recipient', () => {
+  const me = account();
+  // Made-up Byron wallet addresses (tests/bridgebyron.test.ts): one on a test network, one on mainnet.
+  const testByron = 'KjgoiXJS2co4oo43KBxjT5bmAAuVRERo3GpRd2WoL9CbYJNgLpSndzkJrXe3vzNskzYSWa4XB12EDCGxpa1zyruTcz2Vzn3Q1onY8CbgN4xU';
+  const mainByron = 'DdzFFzCqrhsdnFjRQTso8EfpY4HcwsHCRyxhwE2aTzJGVBeLyGPdfnuwSqJ2CSX2HNiytrbfV6uazpnt7GcDXLmNt9tHPsSBZCZ2Ungk';
+  const u = buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 30_000_000n)], from: me.address, to: testByron, lovelace: 5_000_000n, metadata: messageMetadata('a tip'), ttlSlot: ttl() });
+  const ok = checkTransfer(CSL, u, me, new Date(), { to: testByron, lovelace: 5_000_000n, metadata: messageMetadata('a tip') });
+  assert.ok(ok.lines.some((l) => l.startsWith(`To:       ${testByron} `)), ok.lines.join('\n'));
+  assert.ok(ok.lines.some((l) => l.startsWith('Change:')), 'the change is still this wallet\'s');
+  assert.ok(!ok.lines.some((l) => l.includes('addr_test1s')), 'never a made-up Bech32 form of a Byron address');
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: account().address, lovelace: 5_000_000n, metadata: messageMetadata('a tip') }), /not the address asked for/);
+  assert.throws(() => buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 30_000_000n)], from: me.address, to: mainByron, lovelace: 5_000_000n, ttlSlot: ttl() }), /not a Cardano Preprod address/i);
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: mainByron, lovelace: 5_000_000n }), /not a Cardano Preprod address/i);
 });
