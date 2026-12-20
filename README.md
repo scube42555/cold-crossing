@@ -293,6 +293,8 @@ after the upgrade. "Not yet run" means nobody has run it on that version. Tests 
 | T69 *new* | The networks change (`fc2af27`, each bridge on the networks its config names) on a test bridge over light: bridge 1 again, `lock 5`, `settle`, `burn 5 bob`, `settle`; then the coin-tree root fix, the lock and settle reminders and the payout's name, each in a new bundle | **Passed** (2026-12-18). Panels `Cardano preprod <-> Midnight preview` from the config. Two settles too soon (3, then 9 of 10 blocks) minted nothing and balanced; the third minted. The first burns stopped at `hot-zswap-feed`: the Preview tip's coin-tree root had a zero top byte, which the indexer leaves off (tag `6f`, 31 bytes), and the check took only 32-byte roots; with roots compared by value the feed matched the tip and the burn went through. One settle paid (`2ece14e1…`: exactly 5 ADA to bob, change with the fee wallet) and marked; the lock address holds nothing after |
 | T70 *new* | `bridge-deploy` from its own workspace (`packages/bridge-deploy`), run with `node` from a bridge folder: a throwaway bridge 2 (ADA, random operator and hot-share phrases, never pinned), paid by the Preview sponsor from the folder's `.wallet-state/` | **Passed** 2026-12-18 on Preview: resumed and synced in 7 s, deployed `12638258…0151`; operator and sizes checked on chain; `maintenance-key.json` written with mode 600 (a schnorr key, checked by shape only). Two launcher bugs found first and fixed: `npm --prefix` ran it in the wrong folder, and `MIDNIGHT_NETWORK` was not taken from the config |
 | T71 *new* | **First mainnet round trip over light:** mainnet bridge 0 (ADA; contract `af626909…`, lock address `addr1w8dq8wq7…`), deployed by `bridge-deploy` and pinned (`5489ab0`); `lock 5` from a new cold Cardano wallet, `settle` (mint to a new cold Midnight wallet), `burn 5` to a wallet of the owner's, `settle` (payout and mark); the mainnet sponsor paid the DUST, the fee wallet the payout fee | **Passed** 2026-12-19 on Cardano and Midnight mainnet: lock `c7cd6943…0f16` (5 ADA, fee 0.180945), payout `06d1673d…4ced` of exactly 5 ADA (fee 0.191373 from the fee wallet), lock address empty after. Found and fixed on the way: light refused mainnet shielded addresses (`mn_shield-addr1…`), and `bridge-lock`/`bridge-register` built on the preprod default (hot only, fixed before the lock) |
+| T72 *new* | The `ada` goal on **mainnet** with an **encrypted message** (`--message … --encrypt --network mainnet`): 1 ADA from the cold Cardano wallet to a wallet of the owner's, over light; the message encrypted on Tails (`cardano-message`), only the ciphertext sent to the hot side | **Passed** 2026-12-19: `61f89360…6c19`, block 14,352,067, fee 0.176765 ADA; the metadata on Cardanoscan is label 674 `{"enc":"basic","msg":[two 64-character lines]}` |
+| T73 *new* | The `ada` goal to a **Byron** (Daedalus `Ddz…`) recipient on mainnet, with an encrypted message: 1.1 ADA | **Passed** 2026-12-19: `d4075abc…14ba`, block 14,352,108, fee 0.188337 ADA (364 characters of ciphertext). Found first: 1 ADA is below the minimum for an output to a 76-byte address (1.051640 ADA), and `cardano-build` crashed on it instead of saying so (fixed: it now names the minimum) |
 
 **How the new tests are run**
 
@@ -597,9 +599,10 @@ parsing it.
   passed on mainnet (2026-12-19, T71).** Not yet run on mainnet: the 50 and 500 ADA sizes, `tranche-pay`, `bridge-register`.
 - **Byron payout addresses (section 16): not yet run (2026-12-19).** Burn recipients may be Byron (`Ddz…`, `Ae2…`) wallet
   addresses; unit and helper tests only (made-up addresses checked by CSL and tools/addresses.py).
-- **The `ada` goal's `--message`, `--encrypt`, Byron recipients and `--network mainnet` (section 16): not yet run
-  (2026-12-19).** Unit tests (CIP-20 lines, the exact-message check, Byron outputs in Base58, CIP-83 against an OpenSSL
-  vector and the CIP's example) and helper tests with stand-ins only.
+- **The `ada` goal's `--encrypt`, a Byron recipient and `--network mainnet` (section 16): passed on mainnet over light
+  (2026-12-19, T72, T73).** An encrypted message to a wallet of the owner's, then 1.1 ADA with an encrypted message to a
+  Daedalus `Ddz…` address. Not yet run: a plain (unencrypted) `--message`, an `Ae2…` recipient, the `ada` goal's preprod
+  path with a message. An output to a long address needs more than 1 ADA (1.051640 for a Daedalus one).
 - **An ADA bridge (section 16): passed on Preprod and Preview over light (2026-12-18, T68)**: bridge 1, one lock of 5 ADA,
   its mint, a burn, the payout of exactly 5 ADA and its mark. Not yet run: the 50 and 500 ADA sizes, a payout that has to
   split a larger lock coin, `tranche-pay` on an ADA bridge. Mainnet comes after the networks change (section 16).
@@ -1372,7 +1375,7 @@ Base58 (CSL would make up an `addr1s…` string from it). The contract is unchan
 plain `ada` goal takes Byron wallet recipients too (below). Not yet run on any network: pay a small burn to a Byron
 address of your own before paying someone else's, since a burn's destination cannot be changed once it is sealed.
 
-**The `ada` goal: a message, Byron recipients, mainnet** (2026-12-19; not yet run). A plain ADA payment from the cold
+**The `ada` goal: a message, Byron recipients, mainnet** (2026-12-19; passed on mainnet, T72 and T73). A plain ADA payment from the cold
 Cardano wallet, with no bridge in between:
 
     python3 tools/optical_cold.py ada <recipient or name> <amount in ADA> [--message "<text>" [--encrypt]] [--network mainnet]

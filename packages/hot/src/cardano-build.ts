@@ -63,7 +63,14 @@ try {
 
 const d = demeter(network);
 const [params, t, utxos] = await Promise.all([d.get<CardanoParams>('/epochs/latest/parameters'), tip(d), utxosAt(d, from)]);
-const u = buildTransfer(CSL, { params, utxos, from, to, lovelace, metadata, ttlSlot: t.slot + validMin * 60, network });
+let u: ReturnType<typeof buildTransfer>;
+try {
+  u = buildTransfer(CSL, { params, utxos, from, to, lovelace, metadata, ttlSlot: t.slot + validMin * 60, network });
+} catch (e) {
+  // On one line: the cold side shows the last line of what failed.
+  console.error(`Not built: ${e instanceof Error ? e.message : String(e)}`.replace(/\s+/g, ' '));
+  process.exit(1);
+}
 const text = JSON.stringify(u, null, 2) + '\n';
 writeFileSync(out, text);
 console.log(`${CARDANO_NETWORKS[network].label}, through Demeter (${d.host}); tip slot ${t.slot}.`);

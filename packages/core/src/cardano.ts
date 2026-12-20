@@ -418,10 +418,12 @@ export const buildTransfer = (
     address: opts.to,
     amount: [{ unit: 'lovelace', quantity: (opts.lovelace ?? 0n).toString() }, ...assets.map((a) => ({ unit: a.unit, quantity: a.quantity.toString() }))],
   });
-  if (opts.lovelace === undefined) {
-    // The least ADA an output holding these tokens must carry.
-    const minAda = csl.min_ada_for_output(csl.TransactionOutput.new(to, value), csl.DataCost.new_coins_per_byte(csl.BigNum.from_str(p.coins_per_utxo_size)));
-    value.set_coin(minAda);
+  // The least ADA this output must carry: it grows with its size, so a long address (a Daedalus Byron one, about 76
+  // bytes) needs more than the usual 1 ADA or so.
+  const minAda = csl.min_ada_for_output(csl.TransactionOutput.new(to, value), csl.DataCost.new_coins_per_byte(csl.BigNum.from_str(p.coins_per_utxo_size)));
+  if (opts.lovelace === undefined) value.set_coin(minAda);
+  else if (opts.lovelace < BigInt(minAda.to_str())) {
+    throw new Error(`An output to this address must hold at least ${ada(BigInt(minAda.to_str()))} (the chain's minimum for its size): send at least that.`);
   }
   builder.add_output(csl.TransactionOutput.new(to, value));
   if (opts.metadata) {

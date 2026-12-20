@@ -262,3 +262,13 @@ test('an expected encrypted message (the ada goal\'s --encrypt): exactly that ci
   assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: you.address, lovelace: 5_000_000n, metadata: encryptedMessageMetadata(other) }), /message is not the one asked for/);
   assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: you.address, lovelace: 5_000_000n, metadata: messageMetadata('for your eyes only') }), /message is not the one asked for/);
 });
+
+test('an amount below the output minimum for a long address is refused with the minimum (a Daedalus Byron one)', () => {
+  const me = account();
+  const byron = 'KjgoiXJS2co4oo43KBxjT5bmAAuVRERo3GpRd2WoL9CbYJNgLpSndzkJrXe3vzNskzYSWa4XB12EDCGxpa1zyruTcz2Vzn3Q1onY8CbgN4xU';
+  const build = (lovelace: bigint) => buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 30_000_000n)], from: me.address, to: byron, lovelace, ttlSlot: ttl() });
+  assert.throws(() => build(1_000_000n), /must hold at least 1\.\d{6} ADA/);
+  assert.doesNotThrow(() => build(1_200_000n));
+  // An ordinary address takes 1 ADA, as before.
+  assert.doesNotThrow(() => buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 30_000_000n)], from: me.address, to: account().address, lovelace: 1_000_000n, ttlSlot: ttl() }));
+});
