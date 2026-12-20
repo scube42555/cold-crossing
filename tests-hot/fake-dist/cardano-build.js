@@ -14,7 +14,7 @@ if (!/^addr(_test)?1/.test(from ?? '') || !/^(addr(_test)?1|[1-9A-HJ-NP-Za-km-z]
   process.exit(2);
 }
 const u = { kind: 'cardano-unsigned', version: 1, network: 'preprod', txHex: 'ab'.repeat(40),
-  inputs: [], fake: { from, to: process.env.FAKE_CARDANO_TO ?? to, ada, message: process.env.FAKE_CARDANO_MESSAGE ?? flag('message') } };
+  inputs: [], fake: { from, to: process.env.FAKE_CARDANO_TO ?? to, ada, message: process.env.FAKE_CARDANO_MESSAGE ?? flag('message'), encrypted: flag('encrypted-message') } };
 writeFileSync(out, JSON.stringify(u, null, 2) + '\n');
 console.log(`Wrote ${out}.`);
 process.exit(0);

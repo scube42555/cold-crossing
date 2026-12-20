@@ -4,10 +4,12 @@
 //   node dist/cardano-build.js --from <addr...> --to <addr...> --ada <amount> [--message <text>] [--valid-min 120] [--out cardano-unsigned.json]
 // Reads the sender's coins, the protocol parameters and the tip through Demeter; writes the unsigned transaction and
 // the coins it spends. Holds no key and signs nothing. --message: the transaction's CIP-20 message (label 674), which
-// wallets and explorers show; public and permanent, at most 256 bytes, split into 64-byte lines here.
+// wallets and explorers show; public and permanent, at most 1024 bytes, split into 64-byte lines here.
+// --encrypted-message <base64>: instead, a CIP-83 encrypted message the cold side made (cardano-message --encrypt); this
+// machine never sees its text or passphrase, and puts the ciphertext in as it came.
 import { writeFileSync } from 'node:fs';
 import CSL from '@emurgo/cardano-serialization-lib-nodejs';
-import { type CardanoParams, CARDANO_NETWORKS, buildTransfer, describeUnsigned, messageMetadata, networkOfAddressText } from './cardano.js';
+import { type CardanoParams, CARDANO_NETWORKS, buildTransfer, describeUnsigned, encryptedMessageMetadata, messageMetadata, networkOfAddressText } from './cardano.js';
 import { demeter, tip, utxosAt } from './demeter.js';
 import { sha256hex } from './mqr.js';
 
@@ -15,7 +17,7 @@ import { sha256hex } from './mqr.js';
 const opts: Record<string, string> = {};
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i]!;
-  if (!['--from', '--to', '--ada', '--message', '--valid-min', '--out'].includes(a) || process.argv[i + 1] === undefined) {
+  if (!['--from', '--to', '--ada', '--message', '--encrypted-message', '--valid-min', '--out'].includes(a) || process.argv[i + 1] === undefined) {
     console.error(`${a}: not an option of cardano-build, or it has no value.`);
     process.exit(2);
   }
@@ -36,7 +38,7 @@ try {
   process.exit(2);
 }
 if (!network || !from || !to || !adaText || !/^\d+(\.\d{1,6})?$/.test(adaText) || !(validMin >= 5 && validMin <= 1440)) {
-  console.error('Usage: node dist/cardano-build.js --from <addr...> --to <addr...> --ada <amount> [--message <text>] [--valid-min 5..1440] [--out file]   (addr_test1 preprod, addr1 mainnet; --to may be a Byron Ddz.../Ae2...)');
+  console.error('Usage: node dist/cardano-build.js --from <addr...> --to <addr...> --ada <amount> [--message <text> | --encrypted-message <base64>] [--valid-min 5..1440] [--out file]   (addr_test1 preprod, addr1 mainnet; --to may be a Byron Ddz.../Ae2...)');
   process.exit(2);
 }
 const [whole, frac = ''] = adaText.split('.');
@@ -47,10 +49,15 @@ if (lovelace < 1_000_000n) {
 }
 
 let metadata: ReturnType<typeof messageMetadata> | undefined;
+if (opts.message !== undefined && opts['encrypted-message'] !== undefined) {
+  console.error('--message or --encrypted-message, not both.');
+  process.exit(2);
+}
 try {
-  metadata = opts.message === undefined ? undefined : messageMetadata(opts.message);
+  if (opts.message !== undefined) metadata = messageMetadata(opts.message);
+  if (opts['encrypted-message'] !== undefined) metadata = encryptedMessageMetadata(opts['encrypted-message']);
 } catch (e) {
-  console.error(`--message: ${e instanceof Error ? e.message : String(e)}`);
+  console.error(`${opts.message !== undefined ? '--message' : '--encrypted-message'}: ${e instanceof Error ? e.message : String(e)}`);
   process.exit(2);
 }
 

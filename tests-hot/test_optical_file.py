@@ -30,7 +30,12 @@ class ContentTest(unittest.TestCase):
         req = {"kind": "cardano-request", "from": "addr_test1a", "to": "addr_test1b", "ada": "2"}
         of.check_content("cardanoreq", json.dumps(req).encode())
         of.check_content("cardanoreq", json.dumps(dict(req, message="thanks for the stream! \u2615")).encode())
-        for bad in ("", " x", "a\nb", "x\u200by", "y" * 257, 5):
+        of.check_content("cardanoreq", json.dumps(dict(req, encryptedMessage="U2FsdGVkX1" + "A" * 54)).encode())
+        for bad in ({"encryptedMessage": "notbase64!"}, {"encryptedMessage": "QUJD"}, {"encryptedMessage": "U2FsdGVkX1" + "A" * 3000},
+                    {"encryptedMessage": "U2FsdGVkX1AAAA", "message": "both"}, {"encryptedMessage": 7}):
+            with self.assertRaises(of.FileError, msg=repr(bad)):
+                of.check_content("cardanoreq", json.dumps(dict(req, **bad)).encode())
+        for bad in ("", " x", "a\nb", "x\u200by", "y" * 1025, 5):
             with self.assertRaises(of.FileError, msg=repr(bad)):
                 of.check_content("cardanoreq", json.dumps(dict(req, message=bad)).encode())
 

@@ -449,9 +449,12 @@ class Hot:
             self.link.event("refused", "a mainnet transfer, and ALLOW_MAINNET=1 is not set on the hot side")
             raise Step("the cold side asks for a Cardano MAINNET transfer, which moves real funds: set ALLOW_MAINNET=1 here to go on")
         self.echo("Asked for: %s ADA from %s to %s, on Cardano %s" % (req["ada"], req["from"], req["to"], net))
-        message = ["--message", req["message"]] if "message" in req else []
-        if message:
+        message = (["--message", req["message"]] if "message" in req
+                   else ["--encrypted-message", req["encryptedMessage"]] if "encryptedMessage" in req else [])
+        if "message" in req:
             self.echo("With the message (public): %s" % ol.printable(req["message"]))
+        elif "encryptedMessage" in req:
+            self.echo("With an encrypted message (CIP-83, %d characters; its text and passphrase stay on the cold side)" % len(req["encryptedMessage"]))
         unsigned = os.path.join(folder, UNSIGNED)
         self.link.event("step", "cardano-build: the sender's coins and the parameters, through Demeter")
         self.echo("Running cardano-build...")

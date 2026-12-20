@@ -208,7 +208,8 @@ test('a message (CIP-20, the ada goal\'s --message): lines of at most 64 bytes t
   const wide = '\u2615'.repeat(80); // 3 bytes each, no spaces: never split inside a character
   assert.equal(messageLines(wide).join(''), wide);
   assert.ok(messageLines(wide).every((l) => Buffer.byteLength(l) <= 64));
-  for (const bad of ['', ' x', 'x ', 'a\nb', 'tab\there', 'x\u202ey', 'z\u200bw', 'y'.repeat(257)]) assert.throws(() => messageLines(bad), /message/, JSON.stringify(bad));
+  assert.equal(messageLines('\u2615'.repeat(341)).length, 17, 'up to 1024 bytes: 21 three-byte characters a line');
+  for (const bad of ['', ' x', 'x ', 'a\nb', 'tab\there', 'x\u202ey', 'z\u200bw', 'y'.repeat(1025)]) assert.throws(() => messageLines(bad), /message/, JSON.stringify(bad));
 });
 
 test('an expected payment with a message: exactly that message; and without one, no metadata at all', () => {
@@ -245,4 +246,19 @@ test('a Byron-era recipient (the ada goal): built, shown and checked in Base58; 
   assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: account().address, lovelace: 5_000_000n, metadata: messageMetadata('a tip') }), /not the address asked for/);
   assert.throws(() => buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 30_000_000n)], from: me.address, to: mainByron, lovelace: 5_000_000n, ttlSlot: ttl() }), /not a Cardano Preprod address/i);
   assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: mainByron, lovelace: 5_000_000n }), /not a Cardano Preprod address/i);
+});
+
+test('an expected encrypted message (the ada goal\'s --encrypt): exactly that ciphertext, shown only as encrypted', async () => {
+  const { encryptMessage } = await import('cold-crossing/cip83.js');
+  const { encryptedMessageMetadata } = await import('cold-crossing/cardano.js');
+  const me = account();
+  const you = account();
+  const b64 = encryptMessage(messageLines('for your eyes only'), 'throwaway-one');
+  const u = buildTransfer(CSL, { params: PARAMS, utxos: [utxo(me.address, 30_000_000n)], from: me.address, to: you.address, lovelace: 5_000_000n, metadata: encryptedMessageMetadata(b64), ttlSlot: ttl() });
+  const ok = checkTransfer(CSL, u, me, new Date(), { to: you.address, lovelace: 5_000_000n, metadata: encryptedMessageMetadata(b64) });
+  assert.ok(ok.lines.some((l) => l.includes('encrypted, CIP-83 "basic"')), ok.lines.join('\n'));
+  assert.ok(!ok.lines.some((l) => l.includes(b64.slice(0, 20))), 'the ciphertext is not shown as if it were text');
+  const other = encryptMessage(messageLines('for your eyes only'), 'throwaway-one');
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: you.address, lovelace: 5_000_000n, metadata: encryptedMessageMetadata(other) }), /message is not the one asked for/);
+  assert.throws(() => checkTransfer(CSL, u, me, new Date(), { to: you.address, lovelace: 5_000_000n, metadata: messageMetadata('for your eyes only') }), /message is not the one asked for/);
 });

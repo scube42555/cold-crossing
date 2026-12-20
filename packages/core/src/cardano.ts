@@ -15,6 +15,7 @@
 // Anything other than a plain transfer (certificates, withdrawals, minting, scripts, collateral, governance) is refused.
 
 import type * as CSLNode from '@emurgo/cardano-serialization-lib-nodejs';
+import { CIP83_METHOD, encryptedLines, isEncryptedMessage } from './cip83.js';
 
 /**
  * The network of a Cardano address by its prefix, for scripts given only an address: addr_test1… is preprod, addr1… is
@@ -302,8 +303,10 @@ const metadatum = (csl: CSL, v: MetadataValue): CSLNode.TransactionMetadatum => 
 
 /** CIP-20's metadata label: { msg: [lines of at most 64 bytes] }, which wallets and explorers show as the message. */
 export const CIP20_LABEL = 674;
-/** The longest message this builds and signs, in UTF-8 bytes (four lines). It is public and permanent on chain. */
-export const MAX_MESSAGE_BYTES = 256;
+/** The longest message this builds and signs, in UTF-8 bytes. It is public and permanent on chain (encrypted or not). */
+export const MAX_MESSAGE_BYTES = 1024;
+/** The longest CIP-83 ciphertext (base64) this builds and signs: a 1024-byte message in its JSON, encrypted, fits. */
+export const MAX_ENCRYPTED_CHARS = 2048;
 // Control characters, zero-width and direction marks: they could make the text a person reads before SIGN differ from
 // what wallets show. tools/optical_cold.py and optical_file.py refuse the same ones.
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u;
@@ -336,11 +339,25 @@ export const messageLines = (text: string): string[] => {
 /** The metadata of a transaction carrying `text` as its CIP-20 message. */
 export const messageMetadata = (text: string): { label: number; value: MetadataValue } => ({ label: CIP20_LABEL, value: { msg: messageLines(text) } });
 
-/** A CIP-20 message's lines as a person may read them (anything hidden shown as ?), or undefined if it is not one. */
+/**
+ * The metadata of a transaction carrying `b64` (cip83.ts's encryptMessage, made on the cold side) as its CIP-83 encrypted
+ * message: { enc: "basic", msg: [64-character lines] }.
+ */
+export const encryptedMessageMetadata = (b64: string): { label: number; value: MetadataValue } => {
+  if (!isEncryptedMessage(b64)) throw new Error('Not a CIP-83 encrypted message (base64 of "Salted__", a salt and AES blocks).');
+  if (b64.length > MAX_ENCRYPTED_CHARS) throw new Error(`An encrypted message is at most ${MAX_ENCRYPTED_CHARS} base64 characters; this one is ${b64.length}.`);
+  return { label: CIP20_LABEL, value: { enc: CIP83_METHOD, msg: encryptedLines(b64) } };
+};
+
+/**
+ * A CIP-20 message's lines as a person may read them (anything hidden shown as ?), or undefined if it is not one. An
+ * encrypted one (CIP-83) is not shown: only that it is there.
+ */
 const messageOf = (json: string): string[] | undefined => {
   try {
-    const v = JSON.parse(json) as { msg?: unknown };
+    const v = JSON.parse(json) as { msg?: unknown; enc?: unknown };
     if (!Array.isArray(v.msg) || !v.msg.every((l) => typeof l === 'string')) return undefined;
+    if (v.enc !== undefined) return [`(encrypted, CIP-83 "${String(v.enc).replace(/[^ -~]/g, '?').slice(0, 16)}": ${v.msg.length} line(s) of ciphertext; the passphrase opens it)`];
     return (v.msg as string[]).map((l) => l.replace(new RegExp(HIDDEN.source, 'gu'), '?'));
   } catch {
     return undefined;

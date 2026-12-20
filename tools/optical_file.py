@@ -47,8 +47,11 @@ TRANCHE_MAX = 20  # payouts in one tranche (core/bridgetranche.ts)
 SETTLE_MAX = 100  # acts of one kind in one settle round: far more than a round needs, few enough to bound a session
 
 
-# A Cardano transfer's CIP-20 message (the ada goal's --message): the same rules as messageLines in core/cardano.ts.
-MAX_MESSAGE_BYTES = 256
+# A Cardano transfer's CIP-20 message (the ada goal's --message): the same rules as messageLines in core/cardano.ts;
+# encrypted (--encrypt), CIP-83 ciphertext in base64, as encryptedMessageMetadata takes it.
+MAX_MESSAGE_BYTES = 1024
+MAX_ENCRYPTED_CHARS = 2048
+ENCRYPTED_MESSAGE = re.compile(r"U2FsdGVkX1[A-Za-z0-9+/]+={0,2}")
 HIDDEN = re.compile("[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]")
 
 
@@ -88,6 +91,11 @@ def check_content(kind, data):
         raise FileError('a cardanoreq must be {"kind": "cardano-request", "from", "to", "ada": "<amount>"}')
     if kind == "cardanoreq" and "message" in value and message_problem(value["message"]):
         raise FileError("a cardanoreq's message: %s" % message_problem(value["message"]))
+    if kind == "cardanoreq" and "encryptedMessage" in value and not (
+            "message" not in value and isinstance(value["encryptedMessage"], str)
+            and ENCRYPTED_MESSAGE.fullmatch(value["encryptedMessage"]) and len(value["encryptedMessage"]) <= MAX_ENCRYPTED_CHARS):
+        raise FileError("a cardanoreq's encryptedMessage must be CIP-83 base64 (U2FsdGVkX1..., at most %d characters), "
+                        "without a message beside it" % MAX_ENCRYPTED_CHARS)
     if kind == "lockreq" and not (all(isinstance(value.get(k), str) for k in ("from", "toShielded", "sealed"))
                                   and isinstance(value.get("size"), str) and SIZE_NAME.fullmatch(value["size"])
                                   and re.fullmatch(r"(?:[0-9a-f]{2}){128}", value["sealed"])):

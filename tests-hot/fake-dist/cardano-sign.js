@@ -35,6 +35,10 @@ if (flag('--expect-to') && (u.fake.to !== flag('--expect-to') || u.fake.ada !== 
   console.error('Not signing: it does not pay what was asked for.');
   process.exit(1);
 }
+if (flag('--expect-to') && (u.fake.encrypted ?? null) !== (flag('--expect-encrypted-message') ?? null)) {
+  console.error('Not signing: its encrypted message is not the one made here.');
+  process.exit(1);
+}
 if (flag('--expect-to') && (u.fake.message ?? null) !== (flag('--expect-message') ?? null)) {
   console.error(flag('--expect-message') ? 'Not signing: its message is not the one asked for.' : 'Not signing: it carries metadata, and none was asked for.');
   process.exit(1);

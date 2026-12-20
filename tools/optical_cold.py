@@ -23,8 +23,10 @@ and runs the cold scripts with fixed arguments; it never touches a key and never
         addr_test1.../addr1... or a Byron-era wallet address (Ddz.../Ae2...) of that network. This wallet's Cardano address (cold-cardano.json, saved on SHARE the first time) and the
         payment go to the hot side, which builds the transfer (cardano-build); cardano-sign here refuses anything but
         that payment, shows it and asks for SIGN; only the signature goes back; the hot side submits (cardano-submit).
-        --message: the transaction's CIP-20 message, which wallets show (public and permanent; at most 256 bytes);
-        cardano-sign refuses a transfer without exactly that message, and one with any metadata when none was given
+        --message: the transaction's CIP-20 message, which wallets show (public and permanent; at most 1024 bytes);
+        cardano-sign refuses a transfer without exactly that message, and one with any metadata when none was given.
+        --encrypt (with --message): encrypted here for CIP-83 (cardano-message) under a passphrase you type (or
+        MESSAGE_PASSPHRASE); only the ciphertext goes to the hot side; the recipient needs the passphrase to read it
 
 The bridge (G6), run in the cold bridge folder (bridge-config.json, prover-keys/, bridge/), on the networks its config names
 (Cardano preprod <-> Midnight preview for a test bridge; mainnet needs ALLOW_MAINNET=1);
@@ -76,6 +78,7 @@ the hot side builds that transfer, so it is told the payment, and the cold side 
 """
 import argparse
 import calendar
+import getpass
 import json
 import os
 import random
@@ -103,10 +106,11 @@ RECIPIENT_NAMES = RECIPIENT_SECRETS + ("RECIPIENT_PASSPHRASE",)  # removed from 
 CARDANO_SECRETS = ("COLD_CARDANO_MNEMONIC",)  # the cold Cardano wallet (G6): only cardano-sign gets it
 CARDANO_NAMES = CARDANO_SECRETS + ("COLD_CARDANO_PASSPHRASE",)  # with its "25th word", if it has one (G9)
 OPERATOR_SECRETS = ("BRIDGE_OPERATOR_MNEMONIC",)  # the bridge operator (G6): only its scripts get it
+MESSAGE_SECRETS = ("MESSAGE_PASSPHRASE",)  # the ada goal's --encrypt: only cardano-message gets it, never the hot side
 HOT_SHARE_SECRETS = ("BRIDGE_HOT_MNEMONIC",)  # the hot share: never on this machine, never passed on if it is
 # G9 --secrets <file>: the names such a file may hold. Read here, kept in FILE_SECRETS (never in os.environ, so a program
 # started by hand in this terminal never sees them), and given to a script only in the environment of its own run.
-SECRETS_FILE_NAMES = COLD_NAMES + CARDANO_NAMES + OPERATOR_SECRETS
+SECRETS_FILE_NAMES = COLD_NAMES + CARDANO_NAMES + OPERATOR_SECRETS + MESSAGE_SECRETS
 FILE_SECRETS = {}
 SECRET_LINE = re.compile(r"^(?:export\s+)?([A-Z][A-Z0-9_]*)=(.*)$")
 BRIDGE_CONFIG, OPERATOR_PUBLIC = "bridge-config.json", "bridge-operator.json"  # in the cold bridge folder
@@ -124,6 +128,7 @@ BRIDGE_PAIRS = {"preprod": ("preview", "preprod"), "mainnet": ("mainnet",)}
 LOCK_DEPTH = 10  # blocks before a lock is minted (bridge-scan's --confirmations, as the hot helper runs it)
 BLOCK_SECONDS = 20  # Cardano's average time between blocks, preprod and mainnet alike
 ADA_AMOUNT = re.compile(r"^\d{1,12}(\.\d{1,6})?$")
+ENCRYPTED = re.compile(r"^(U2FsdGVkX1[A-Za-z0-9+/]+={0,2})$", re.M)  # cardano-message --encrypt's ciphertext line
 CARDANO_ADDRESS = re.compile(r"^Cardano address: (addr(?:_test)?1[02-9ac-hj-np-z]+)$", re.M)
 UNSIGNED, WITNESS = "cardano-unsigned.json", "cardano-witness.json"
 BOOK = "address-book.enc"
@@ -769,7 +774,36 @@ class Cold:
         self.say("Recipient: %s (%s)" % (addr.text, "in the address book as %s" % name if name else "not in the address book"))
         return addr.text
 
-    def ada(self, to, amount, message=None, network="preprod"):
+    def typed_passphrase(self):
+        """The passphrase for an encrypted message, typed twice, hidden (when MESSAGE_PASSPHRASE is not given)."""
+        self.say("The message is encrypted (CIP-83) under a passphrase the recipient will need: give it to them another way.\n"
+                 "CIP-83 uses only 10,000 PBKDF2 rounds, so make it long and random (several random words).")
+        first = getpass.getpass("Passphrase for the message (hidden): ")
+        if not first:
+            raise Stop("no passphrase given; nothing was sent")
+        if getpass.getpass("The same again: ") != first:
+            raise Stop("the two passphrases differ; nothing was sent")
+        return first
+
+    def encrypt_message(self, message):
+        """cardano-message --encrypt on this machine: the ciphertext (base64), the passphrase only in its environment
+        (a given MESSAGE_PASSPHRASE passes through unread; a typed one is put there)."""
+        env = only_env(MESSAGE_SECRETS)
+        if is_set("MESSAGE_PASSPHRASE"):
+            self.say("Message passphrase: from %s." % source("MESSAGE_PASSPHRASE"))
+        else:
+            env["MESSAGE_PASSPHRASE"] = self.typed_passphrase()
+        p = subprocess.run([self.node, self.script("cardano-message"), "--encrypt"], env=env, input=message, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        env.clear()
+        m = ENCRYPTED.search(p.stdout)
+        if p.returncode != 0 or not m:
+            raise Stop("cardano-message --encrypt failed: %s" % last_line(p.stderr or p.stdout))
+        for line in p.stderr.splitlines():
+            self.say(line)  # its note on the default passphrase
+        return m.group(1)
+
+    def ada(self, to, amount, message=None, network="preprod", encrypt=False):
         """G6: a plain ADA transfer on Cardano preprod or mainnet (`network`, mainnet only with ALLOW_MAINNET=1). The hot side builds it (cardano-build); cardano-sign here checks it
         pays exactly what was asked, with exactly the message asked for (or no metadata), shows it and asks for SIGN; only
         the signature crosses back; the hot side submits."""
@@ -783,6 +817,8 @@ class Cold:
             raise Stop("the amount is in ADA, at least 1, with up to 6 decimals (e.g. 2.5)")
         if message is not None and of.message_problem(message):
             raise Stop("--message: %s" % of.message_problem(message))
+        if encrypt and message is None:
+            raise Stop("--encrypt encrypts the --message: give one")
         script = self.script("cardano-sign")
         if os.path.exists(self.book_path) and not self.have_secret() and ad.NAME.match(to) and not to.startswith("addr"):
             raise Stop("a name from the address book needs COLD_MNEMONIC too (the book is sealed with the Midnight wallet's key)")
@@ -790,16 +826,22 @@ class Cold:
         to = self.cardano_recipient(to)
         if to == me:
             raise Stop("that is this wallet's own address")
+        encrypted = self.encrypt_message(message) if encrypt else None  # before the session: a mistyped passphrase stops here
         folder = self.open("ada")
         req = {"kind": "cardano-request", "version": 1, "from": me, "to": to, "ada": amount}
-        if message is not None:
+        if encrypted is not None:
+            req["encryptedMessage"] = encrypted
+            self.say("Message: encrypted here (CIP-83, %d characters of ciphertext); only the ciphertext goes to the hot side.\n"
+                     "  (the ciphertext is permanent on Cardano: its safety is the passphrase's)" % len(encrypted))
+        elif message is not None:
             req["message"] = message
             self.say("Message: %s\n  (public and permanent on Cardano: anyone can read it, and it is tied to this payment)" % message)
         self.link.send("cardanoreq", json.dumps(req).encode())
         unsigned = self.get_file(folder, "cunsigned", UNSIGNED, "the unsigned transfer (the hot side runs cardano-build)")
         self.say("\nRunning cardano-sign here. It refuses anything but %s ADA to %s%s, on Cardano %s; check its summary; it asks for SIGN.\n"
                  % (amount, to, " with that message" if message is not None else "", network))
-        expect_message = ["--expect-message", message] if message is not None else []
+        expect_message = (["--expect-encrypted-message", encrypted] if encrypted is not None
+                          else ["--expect-message", message] if message is not None else [])
         return self.cardano_sign(folder, [script, unsigned, "--expect-to", to, "--expect-ada", amount] + expect_message
                                  + ["--network", network] + self.named())
 
@@ -1198,7 +1240,7 @@ def only_env(keep):
     """This environment without any phrase but the ones in `keep`: each cold script gets only its own, from this
     terminal or from the --secrets file."""
     env = dict(os.environ)
-    for n in COLD_NAMES + RECIPIENT_NAMES + CARDANO_NAMES + OPERATOR_SECRETS + HOT_SHARE_SECRETS:
+    for n in COLD_NAMES + RECIPIENT_NAMES + CARDANO_NAMES + OPERATOR_SECRETS + HOT_SHARE_SECRETS + MESSAGE_SECRETS:
         if n not in keep:
             env.pop(n, None)
     for n in keep:
@@ -1346,12 +1388,13 @@ def main(argv=None):
                            help="the hot machine proposes the recipient; a new one is compared by you and named or used once")
         p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
         p.add_argument("--public", default="cold-public.json")
-    p = sub.add_parser("ada", usage="%(prog)s [options] <recipient> <amount> [--message <text>] [--network mainnet]",
+    p = sub.add_parser("ada", usage="%(prog)s [options] <recipient> <amount> [--message <text> [--encrypt]] [--network mainnet]",
                        help="an ADA transfer on Cardano preprod or mainnet (COLD_CARDANO_MNEMONIC)")
     p.add_argument("recipient", help="addr_test1.../addr1..., a Byron Ddz.../Ae2..., or a name in the address book with a Cardano address of the network")
     p.add_argument("--network", default="preprod", choices=("preprod", "mainnet"), help="Cardano preprod (default) or mainnet (needs ALLOW_MAINNET=1)")
     p.add_argument("amount", help="in ADA, at least 1, up to 6 decimals")
-    p.add_argument("--message", help="the transaction's CIP-20 message (public and permanent; at most 256 bytes)")
+    p.add_argument("--message", help="the transaction's CIP-20 message (public and permanent; at most 1024 bytes)")
+    p.add_argument("--encrypt", action="store_true", help="encrypt the message here (CIP-83) under a passphrase you type; the recipient needs it")
     p.add_argument("--port", help="the USB serial adapter (default: the only one plugged in)")
     p.add_argument("--baud", type=int, default=38400, help="the same on both sides (default 38400, the speed every run over light used)")
     p.add_argument("--public", default="cold-public.json")
@@ -1433,7 +1476,7 @@ def main(argv=None):
         elif a.goal == "wrap":
             cold.guarded(cold.wrap, a.amount)
         elif a.goal == "ada":
-            cold.guarded(cold.ada, a.recipient, a.amount, a.message, a.network)
+            cold.guarded(cold.ada, a.recipient, a.amount, a.message, a.network, a.encrypt)
         elif a.goal == "lock":
             cold.guarded(cold.lock, a.size, a.to)
         elif a.goal == "mint":

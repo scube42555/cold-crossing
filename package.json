@@ -53,6 +53,7 @@
     "hot:cardano-balance": "node dist/cardano-balance.js",
     "hot:cardano-build": "node dist/cardano-build.js",
     "cold:cardano-sign": "node dist/cardano-sign.js",
+    "cold:cardano-message": "node dist/cardano-message.js",
     "hot:cardano-submit": "node dist/cardano-submit.js",
     "cold:bridge-operator": "node dist/bridge-operator.js",
     "hot:bridge-config": "node dist/bridge-config.js",

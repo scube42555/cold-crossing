@@ -794,6 +794,54 @@ class G6AdaTest(GoalBase):
         self.assertTrue(any("public and permanent" in s for s in self.cold_said), self.cold_said)
         self.assertTrue(any("With the message (public)" in s for s in self.hot_said), self.hot_said)
 
+    def test_an_encrypted_message_crosses_as_ciphertext_only(self):
+        os.environ["FAKE_ARGS_LOG"] = os.path.join(self.tmp.name, "args.log")
+        os.environ["FAKE_MESSAGE_LOG"] = os.path.join(self.tmp.name, "message.log")
+        os.environ["MESSAGE_PASSPHRASE"] = "message-marker-77"  # allow-secret
+        try:
+            text = "for your eyes only"
+            receipt = self.run_both(lambda: self.cold("SHARE\nSIGN").ada(CARDANO_TO, "2", text, "preprod", True))
+        finally:
+            del os.environ["MESSAGE_PASSPHRASE"]
+        self.assertEqual(receipt["result"], "submitted", receipt)
+        hot_session = self.sessions(self.hot_dir)
+        unsigned = json.loads(slurp(os.path.join(hot_session, oh.UNSIGNED)))
+        self.assertTrue(unsigned["fake"]["encrypted"].startswith("U2FsdGVkX1"))
+        self.assertIsNone(unsigned["fake"].get("message"))
+        signed = [a for a in (json.loads(l) for l in slurp(os.environ["FAKE_ARGS_LOG"]).decode().splitlines()) if "--expect-to" in a]
+        self.assertEqual(signed[0][signed[0].index("--expect-encrypted-message") + 1], unsigned["fake"]["encrypted"])
+        self.assertNotIn("--expect-message", signed[0])
+        # The text and the passphrase never reached the hot side or another script; only cardano-message got the passphrase.
+        for root, _, files in os.walk(self.hot_dir):
+            for f in files:
+                data = slurp(os.path.join(root, f))
+                self.assertNotIn(text.encode(), data, f)
+                self.assertNotIn(b"marker-77", data, f)
+        for said in (self.hot_said, self.cold_said):
+            self.assertFalse(any(text in s or "marker-77" in s for s in said), said)
+        self.assertEqual(slurp(os.environ["FAKE_MESSAGE_LOG"]).decode().splitlines(), ["passphrase=yes cardano=no cold=no"])
+        self.assertTrue(all(l.startswith("cardano=yes") for l in slurp(self.log).decode().splitlines()), "cardano-sign never got it")
+
+    def test_a_typed_passphrase_must_match_and_is_asked_before_the_session(self):
+        os.environ.pop("MESSAGE_PASSPHRASE", None)
+        typed = iter(["throwaway-typed-1", "throwaway-typed-2"])  # allow-secret
+        old = oc.getpass.getpass
+        oc.getpass.getpass = lambda prompt="": next(typed)
+        try:
+            self.assertIn("differ", self.no_hot(lambda: self.cold("SHARE").ada(CARDANO_TO, "2", "hi", "preprod", True)))
+            os.environ["FAKE_MESSAGE_LOG"] = os.path.join(self.tmp.name, "message.log")
+            typed = iter(["throwaway-typed-1"] * 2)  # allow-secret
+            receipt = self.run_both(lambda: self.cold("SIGN").ada(CARDANO_TO, "2", "hi", "preprod", True))
+        finally:
+            oc.getpass.getpass = old
+        self.assertEqual(receipt["result"], "submitted", receipt)
+        self.assertEqual(slurp(os.environ["FAKE_MESSAGE_LOG"]).decode().splitlines(), ["passphrase=yes cardano=no cold=no"])
+        for said in (self.hot_said, self.cold_said):
+            self.assertFalse(any("throwaway-typed" in s for s in said), said)
+
+    def test_encrypt_needs_a_message(self):
+        self.assertIn("--encrypt", self.no_hot(lambda: self.cold("SHARE").ada(CARDANO_TO, "2", None, "preprod", True)))
+
     def test_a_hot_side_that_changes_or_adds_a_message_is_refused(self):
         os.environ["FAKE_CARDANO_MESSAGE"] = "send more to addr_test1..."
         try:
@@ -808,7 +856,7 @@ class G6AdaTest(GoalBase):
             del os.environ["FAKE_CARDANO_MESSAGE"]
 
     def test_a_bad_message_stops_before_the_hot_side(self):
-        for message in ("", " padded", "two\nlines", "bidi \u202e mark", "x" * 257, "\u00e9" * 129):
+        for message in ("", " padded", "two\nlines", "bidi \u202e mark", "x" * 1025, "\u00e9" * 513):
             self.assertIn("--message", self.no_hot(lambda: self.cold("SHARE").ada(CARDANO_TO, "2", message)), repr(message))
 
     def test_without_sign_nothing_is_submitted(self):
@@ -1483,7 +1531,8 @@ class SourceTest(unittest.TestCase):
             uses = re.findall(r"[A-Z]+_(?:MNEMONIC|SEED|PASSPHRASE)", code.split('"""', 2)[2])
             allowed = {"COLD_MNEMONIC", "COLD_SEED", "COLD_PASSPHRASE", "SPONSOR_MNEMONIC", "SPONSOR_SEED",
                        "RECIPIENT_MNEMONIC", "RECIPIENT_SEED", "RECIPIENT_PASSPHRASE", "CARDANO_MNEMONIC",
-                       "CARDANO_PASSPHRASE", "OPERATOR_MNEMONIC", "HOT_MNEMONIC"}  # CARDANO_PASSPHRASE: G9, 2026-12-15
+                       "CARDANO_PASSPHRASE", "OPERATOR_MNEMONIC", "HOT_MNEMONIC",  # CARDANO_PASSPHRASE: G9, 2026-12-15
+                       "MESSAGE_PASSPHRASE"}  # the ada goal's --encrypt, 2026-12-19: passed through, or typed and put in
             self.assertTrue(set(uses) <= allowed, (name, uses))
             for line in code.split("\n"):
                 if re.search(r"_(MNEMONIC|SEED|PASSPHRASE)", line) and "SECRETS = (" not in line and '"""' not in line:

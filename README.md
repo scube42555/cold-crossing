@@ -597,8 +597,9 @@ parsing it.
   passed on mainnet (2026-12-19, T71).** Not yet run on mainnet: the 50 and 500 ADA sizes, `tranche-pay`, `bridge-register`.
 - **Byron payout addresses (section 16): not yet run (2026-12-19).** Burn recipients may be Byron (`Ddz…`, `Ae2…`) wallet
   addresses; unit and helper tests only (made-up addresses checked by CSL and tools/addresses.py).
-- **The `ada` goal's `--message`, Byron recipients and `--network mainnet` (section 16): not yet run (2026-12-19).** Unit
-  tests (CIP-20 lines, the exact-message check, Byron outputs in Base58) and helper tests with stand-ins only.
+- **The `ada` goal's `--message`, `--encrypt`, Byron recipients and `--network mainnet` (section 16): not yet run
+  (2026-12-19).** Unit tests (CIP-20 lines, the exact-message check, Byron outputs in Base58, CIP-83 against an OpenSSL
+  vector and the CIP's example) and helper tests with stand-ins only.
 - **An ADA bridge (section 16): passed on Preprod and Preview over light (2026-12-18, T68)**: bridge 1, one lock of 5 ADA,
   its mint, a burn, the payout of exactly 5 ADA and its mark. Not yet run: the 50 and 500 ADA sizes, a payout that has to
   split a larger lock coin, `tranche-pay` on an ADA bridge. Mainnet comes after the networks change (section 16).
@@ -1374,13 +1375,25 @@ address of your own before paying someone else's, since a burn's destination can
 **The `ada` goal: a message, Byron recipients, mainnet** (2026-12-19; not yet run). A plain ADA payment from the cold
 Cardano wallet, with no bridge in between:
 
-    python3 tools/optical_cold.py ada <recipient or name> <amount in ADA> [--message "<text>"] [--network mainnet]
+    python3 tools/optical_cold.py ada <recipient or name> <amount in ADA> [--message "<text>" [--encrypt]] [--network mainnet]
 
 - `--message`: the transaction's CIP-20 message (metadata label 674, `{"msg": [lines]}`), which Eternl, Cardanoscan and
-  most wallets show. At most 256 bytes (UTF-8), split into 64-byte lines after a space where one is near; control
+  most wallets show. At most 1024 bytes (UTF-8), split into 64-byte lines after a space where one is near; control
   characters, line breaks, zero-width and direction marks are refused, so what `cardano-sign` shows is what wallets show.
   `cardano-sign --expect-message` refuses a transfer without exactly that message; without `--message` it now refuses
   any transfer carrying metadata. **A message is public and permanent**, tied to the payment and to your wallet.
+- `--encrypt`: the message is encrypted on the cold machine for **CIP-83** (`{"enc": "basic", "msg": [base64 lines]}`)
+  by the new cold script `cardano-message --encrypt`, under a passphrase typed twice, hidden (or `MESSAGE_PASSPHRASE`
+  from the terminal or the `--secrets` file, passed through unread). Only the ciphertext goes to the hot side and into
+  the transaction; `cardano-sign --expect-encrypted-message` refuses any other ciphertext and shows it only as
+  "encrypted". The recipient opens it in a wallet that supports CIP-83 (Eternl), or with
+  `openssl enc -d -aes-256-cbc -pbkdf2 -iter 10000 -a -A` (it prints the lines as a JSON array), or with
+  `MESSAGE_PASSPHRASE=… node dist/cardano-message.js --decrypt < ciphertext`. The format is OpenSSL's: checked against
+  OpenSSL 4.1.0 both ways and against the CIP's own example. CIP-83 fixes 10,000 PBKDF2 rounds, weak against guessing:
+  use a long random passphrase and give it to the recipient another way; its default, `cardano`, hides nothing.
+  A second layer of your own (encrypt the text first, for example with
+  `openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -a -A`, and give the one-line base64 as `--message`) needs a
+  second passphrase to read; the 1024-byte cap leaves about 700 characters of text for it.
 - The recipient may be a Byron wallet address (`Ddz…`, `Ae2…`) of the goal's network, checked as for burns and shown in
   Base58. The message is in the transaction itself, so a Byron address leaves it all its room (unlike a bridge payout,
   whose only channel is the 78 sealed bytes: payouts carry no message).
