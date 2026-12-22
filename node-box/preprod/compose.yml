@@ -110,7 +110,9 @@ services:
       BOOTNODES: /dns/bootnode-1.preprod.midnight.network/tcp/30333/ws/p2p/12D3KooWQxxUgq7ndPfAaCFNbAxtcKYxrAzTxDfRGNktF75SxdX5
       NODE_KEY: ${NODE_KEY:?set NODE_KEY in .env}
       DB_SYNC_POSTGRES_CONNECTION_STRING: postgresql://midnight:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/cexplorer?sslmode=require
-      APPEND_ARGS: --allow-private-ip --pool-limit 10 --trie-cache-size 0 --prometheus-external --rpc-external --rpc-cors all
+      # A 1 GiB cache of chain state (it was 0, none): the indexer's catch-up waited on the node in long stretches
+      # where it used 6-7 cores per block (magenta2, 2026-12-21). NODE-BOX.md, "The indexer's catch-up is slow".
+      APPEND_ARGS: --allow-private-ip --pool-limit 10 --trie-cache-size 1073741824 --prometheus-external --rpc-external --rpc-cors all
     ports:
       - "${BOX_IP:?set BOX_IP in .env}:9945:9944"
       - "30334:30333"
@@ -136,6 +138,10 @@ services:
       APP__INFRA__NODE__URL: ws://midnight-node:9944
       APP__INFRA__SPO_NODE__URL: ws://midnight-node:9944
       APP__INFRA__SPO_NODE__BLOCKFROST_ID: dummy-not-using-spo    # placeholder: no stake-pool data used
+      # Its garbage collection runs every 500 blocks while catching up, for up to gc_bound per block (default 200ms:
+      # 100 s), and indexing waits meanwhile. On magenta2 (2026-12-20) those pauses were most of the catch-up time.
+      # Less collection while catching up; ledger-db.sqlite grows more meanwhile.
+      APP__APPLICATION__GC_BOUND: "20ms"
       APP__INFRA__SECRET: ${INDEXER_SECRET:?set INDEXER_SECRET in .env}
     ports:
       - "${BOX_IP:?set BOX_IP in .env}:8089:8088"

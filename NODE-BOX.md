@@ -210,6 +210,25 @@ curl -s http://<BOX_IP>:1338/health
 - If the node's log complains about TLS or the connection string, check `sslmode=require` reaches Postgres:
   `docker compose exec postgres psql -U midnight -d cexplorer -c 'SHOW ssl;'` must say `on`.
 
+**The indexer's catch-up is slow** (magenta2, 2026-12-20/21). Its height is
+`curl -s -H 'content-type: application/json' -d '{"query":"{ block { height } }"}' http://<BOX_IP>:8089/api/v4/graphql`.
+From 2026-12-17 it reached 1.67 million of 3.92 million blocks in four days, then about 1.6 blocks/s (135,000
+blocks in a day), so weeks to the tip. Two things take turns, neither of them the disk or memory:
+- **The indexer's garbage collection.** While catching up it collects every 500 blocks (`gc_catch_up_interval`), for
+  up to `gc_bound` per block (default 200 ms, so up to 100 s), and indexing waits: its height froze at every
+  …499 and …999 for 1.5-3 minutes. The compose file now sets `APP__APPLICATION__GC_BOUND: "20ms"` (2026-12-21); the
+  indexer resumed from its height after `docker compose up -d indexer`, and the next ten minutes showed no such
+  pause. `ledger-db.sqlite` grows faster meanwhile; watch the `indexer-data` volume.
+- **The Midnight node.** In long stretches the node uses 6-7 cores for each block the indexer asks for, and the
+  indexer waits (0.2 blocks/s there, about 9 blocks/s outside them); after the gc change it was most of the time.
+  The box has 4 cores (8 threads), so that is nearly all of it. The Preprod compose file ran the node with
+  `--trie-cache-size 0` (no cache of chain state); it gives 1 GiB since 2026-12-22 (the node reads `APPEND_ARGS`
+  itself: the `trie_cache_*` metrics on 127.0.0.1:9616 appear only with a cache). The first ten minutes showed the
+  same stretches (the node's memory grew only from 0.9 to 1.3 GB): the node seems to compute, not wait on reads.
+  Compare blocks per hour over hours before deciding; the mainnet file still says 0.
+- Since the gc change the indexer did about 3.1 blocks/s over three hours (1,807,563 to 1,840,423), twice the day
+  before.
+
 **Firewall.** Step 6's `DOCKER-USER` rule with this project's ports:
 `--dports 6301,8089,1338,9945` (and the mainnet set added when it exists).
 
@@ -222,7 +241,7 @@ docker stop midnight-indexer midnight-node
 docker run --rm -v midnight-node-docker_midnight-data-testnet:/v:ro alpine tar -C /v -cf - . \
   | ssh <newbox> 'docker run --rm -i -v midnight-preprod_midnight-data:/v alpine tar -C /v -xf -'
 ```
-then `docker compose up -d` on the new box. The indexer starts fresh (it catches up fast). Tela's Cardano
+then `docker compose up -d` on the new box. The indexer starts fresh (slowly: see "The indexer's catch-up is slow" above). Tela's Cardano
 database (node 11.1.2) and db-sync's Postgres are tied to that node version: start those from scratch here (db-sync
 took about a day on tela), or the Cardano node from a Mithril snapshot (step 1).
 
