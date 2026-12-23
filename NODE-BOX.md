@@ -250,7 +250,12 @@ then `docker compose up -d` on the new box. The indexer starts fresh (slowly: se
 database (node 11.1.2) and db-sync's Postgres are tied to that node version: start those from scratch here (db-sync
 took about a day on tela), or the Cardano node from a Mithril snapshot (step 1).
 
-## New box: mainnet with `node-box/mainnet/compose.yml` (written 2026-12-18, not yet run)
+## New box: mainnet with `node-box/mainnet/compose.yml` (written 2026-12-18; started 2026-12-23)
+
+**2026-12-23:** with Demeter serving Midnight Preprod (README, T74), the owner stopped the Preprod project on magenta2
+(`docker compose stop` in `~/midnight-preprod`: containers and volumes kept, its indexer at 2,353,250; `docker compose
+start` resumes it) and started step 1 below: the mainnet Cardano node replaying the Mithril chain. Before step 3, give
+this indexer the Preprod file's `APP__APPLICATION__GC_BOUND` ("The indexer's catch-up is slow").
 
 Beside the Preprod project on magenta2, to have mainnet endpoints when Blockfrost stops (2026-12-30). The same pinned
 images as Preprod: Midnight's docs pair mainnet with cardano-node 11.0.1 and db-sync 13.7.1.0, and its support matrix
@@ -689,7 +694,7 @@ export PROOF_SERVER_URL=http://<box>:6300
 three settings, the key as the first label of each host: `INDEXER_HTTP_URL=https://<key>.midnight-preprod.midnight-graphql-m1.dmtr.host/api/v4/graphql`,
 `INDEXER_WS_URL` the same with `wss://` and `/ws`, `NODE_URL=wss://<key>.midnight-preprod.midnight-rpc-m1.dmtr.host`
 (the keys are `DEMETER_MIDNIGHT_PREPROD_GRAPHQL_KEY` and `_RPC_KEY` in `.env`). `hot-watch` passed through them (README, T74).
-Those URLs hold the key, and `redact.ts` does not strip it: never print them.
+Those URLs hold the key: `redact.ts` strips it from the scripts' output (since 2026-12-23), but never print them.
 
 First checks, read-only, in this order:
 1. The box's indexer and Blockfrost give the same block hash at the same height, and the box is at the tip.
