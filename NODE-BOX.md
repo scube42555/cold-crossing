@@ -228,6 +228,11 @@ blocks in a day), so weeks to the tip. Two things take turns, neither of them th
   Compare blocks per hour over hours before deciding; the mainnet file still says 0.
 - Since the gc change the indexer did about 3.1 blocks/s over three hours (1,807,563 to 1,840,423), twice the day
   before.
+- With the trie cache as well: about 3.4 blocks/s over 41.5 hours (1,843,542 on 2026-12-22 00:40 UTC to 2,349,437
+  on 2026-12-23 18:20 UTC), within the variation between stretches of blocks, so not credited to the cache. The node
+  was then at 3,962,137 and grows about 0.17 blocks/s: at that rate the indexer reaches the tip around 2026-12-29,
+  a day before Blockfrost's Preprod closes. No restarts or errors; its volume grew from 21.4 to 39.5 GB with the
+  shorter gc.
 
 **Firewall.** Step 6's `DOCKER-USER` rule with this project's ports:
 `--dports 6301,8089,1338,9945` (and the mainnet set added when it exists).
@@ -679,6 +684,12 @@ export PROOF_SERVER_URL=http://<box>:6300
 ```
 `NODE_URL` is turned into `ws://` for the wallet's connection. With all three set, no Blockfrost token is needed
 (`config.ts`, since 2026-12-15); with only some set, the rest still come from Blockfrost and the token is asked for.
+
+**Until the box's indexer is at the tip**, Demeter's Midnight Preprod endpoints (beta, 2026-12-23) serve the same
+three settings, the key as the first label of each host: `INDEXER_HTTP_URL=https://<key>.midnight-preprod.midnight-graphql-m1.dmtr.host/api/v4/graphql`,
+`INDEXER_WS_URL` the same with `wss://` and `/ws`, `NODE_URL=wss://<key>.midnight-preprod.midnight-rpc-m1.dmtr.host`
+(the keys are `DEMETER_MIDNIGHT_PREPROD_GRAPHQL_KEY` and `_RPC_KEY` in `.env`). `hot-watch` passed through them (README, T74).
+Those URLs hold the key, and `redact.ts` does not strip it: never print them.
 
 First checks, read-only, in this order:
 1. The box's indexer and Blockfrost give the same block hash at the same height, and the box is at the tip.
