@@ -266,11 +266,18 @@ its chain spec carries the four mainnet bootnodes, so no `BOOTNODES` is set. Por
 **The order is the point.** The Midnight node checks every block against db-sync's data and must wait until db-sync is
 at the tip (Midnight's docs), and the indexer follows the node. So: the Cardano node from Mithril, db-sync from IOG's
 snapshot, then the Midnight node from genesis, then the indexer. Two downloads make the first two take hours instead
-of weeks; neither needs RAM, so they can run while Preprod syncs:
+of weeks; neither needs RAM, so they can run while Preprod syncs.
+
+**Not the 13.7 snapshot.** IOG's only mainnet "schema 13.7" snapshot (block 14,120,216, 2026-10-26) was written by a
+newer db-sync than 13.7.1.0: its `schema_version` is at stage two 51, and from migration 49 (db-sync 13.7.2.x) `epoch`
+is a view over `epoch_finalized` and `epoch_current`. 13.7.1.0 restores it without complaint, runs no migration,
+syncs to the next epoch boundary and then loops on `cannot update view "epoch"` (magenta2, 2026-12-24: 199 restarts
+at block 14,162,972). db-sync 13.7.1.0 is documented as compatible with 13.6 snapshots and migrates them itself; the
+newest is eight months older, so db-sync catches up for days instead of hours:
 
 | Download | Size | Checked by |
 |---|---|---|
-| db-sync snapshot, schema 13.7 (= db-sync 13.7.1.0), block 14,120,216 (2026-10-26), from `update-cardano-mainnet.iohk.io/cardano-db-sync/13.7/` | 82 GB | its `.sha256sum` (`f7c7fbd8…54be`) |
+| db-sync snapshot, schema 13.6, block 13,334,131 (2026-04-24), from `update-cardano-mainnet.iohk.io/cardano-db-sync/13.6/` | 78 GB | its `.sha256sum` |
 | Mithril mainnet chain (epoch 674 on 2026-12-18), Mithril client 2650.0 | 239 GB unpacked | the client, against Mithril's mainnet genesis key |
 
 The download script on magenta2 is `~/midnight-mainnet/download.sh` (run in `screen -S mainnet-dl`, log
@@ -312,8 +319,8 @@ docker compose logs -f cardano-node        # replaying eight years of chain: man
 
 **2. db-sync from the snapshot** (once the node has its socket):
 ```
-mkdir -p snapshots && mv downloads/db-sync-snapshot-schema-13.7-block-14120216-x86_64.tgz snapshots/
-sed -i "s|^RESTORE_SNAPSHOT=.*|RESTORE_SNAPSHOT=/snapshots/db-sync-snapshot-schema-13.7-block-14120216-x86_64.tgz|" .env
+mkdir -p snapshots && mv downloads/db-sync-snapshot-schema-13.6-block-13334131-x86_64.tgz snapshots/
+sed -i "s|^RESTORE_SNAPSHOT=.*|RESTORE_SNAPSHOT=/snapshots/db-sync-snapshot-schema-13.6-block-13334131-x86_64.tgz|" .env
 grep -q '^DBSYNC_PASSWORD=' .env || echo "DBSYNC_PASSWORD=$(openssl rand -hex 16)" >> .env
 docker compose up -d postgres
 # db-sync's own role, owner of cexplorer (the password from .env, never shown):
@@ -321,16 +328,23 @@ P=$(grep '^DBSYNC_PASSWORD=' .env | cut -d= -f2-)
 echo "CREATE ROLE dbsync LOGIN CREATEDB PASSWORD :'pw';" | docker compose exec -T postgres psql -U midnight -d cexplorer -v pw="$P" -q
 echo "ALTER DATABASE cexplorer OWNER TO dbsync;" | docker compose exec -T postgres psql -U midnight -d cexplorer -q
 docker compose up -d cardano-db-sync ogmios proof-server
-docker compose logs -f cardano-db-sync     # the restore (hours), then it catches up from block 14,120,216
+docker compose logs -f cardano-db-sync     # the restore (hours), migrations 13.6 -> 13.7, then it catches up from block 13,334,131
 sed -i "s|^RESTORE_SNAPSHOT=.*|RESTORE_SNAPSHOT=|" .env     # once it syncs: the image deleted the file
 ```
 The restore first runs `DROP OWNED BY CURRENT_USER`, which Postgres refuses for `midnight`, the role it was set up
 with (it owns system objects): on 2026-12-24 db-sync looped on "cannot drop objects owned by role midnight because they
 are required by the database system". Hence db-sync's own role `dbsync` (the compose file since then); `pg_restore
 --no-owner` makes it the owner of every table, and the Midnight node reads as `midnight`, a superuser. The image
-unpacks the snapshot into the container's `/tmp` (82 GB, in about two minutes on magenta2) before `pg_restore`.
-The restore drops and refills the database, and the restored database is several times the 82 GB download. Leaving
-`RESTORE_SNAPSHOT` set is harmless while the same container runs, but a recreated one would try again and fail.
+unpacks the snapshot into the container's `/tmp` (the 13.7 one, 82 GB, in about two minutes on magenta2) before
+`pg_restore`. The restore drops and refills the database, and the restored database is several times the download
+(526 GB from the 13.7 one). Its "done" marker is named after the snapshot file, so a snapshot with another name is
+restored even into a database that had one. Leaving `RESTORE_SNAPSHOT` set is harmless while the same container runs,
+but a recreated one would try again and fail. A second restore also needs an empty ledger state folder: the image
+removes only `*.lstate`, not the per-slot folders db-sync 13.7 writes, and stops with "Ledger state directory
+(/var/lib/cexplorer) is not empty" (2026-12-24). With db-sync stopped:
+```
+docker run --rm -v midnight-mainnet_db-sync-data:/v alpine sh -c 'ls -la /v/cexplorer && rm -rf /v/cexplorer/*'
+```
 
 **3. Midnight node, then the indexer**, once db-sync is at the tip
 (`psql … -c "select max(block_no), max(time) from block;"` against the newest block on an explorer):

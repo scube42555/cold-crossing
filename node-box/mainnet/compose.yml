@@ -86,8 +86,9 @@ services:
       # (NODE-BOX.md, mainnet step 2); the Midnight node keeps reading as `midnight`, a superuser.
       POSTGRES_USER: dbsync
       POSTGRES_PASSWORD: ${DBSYNC_PASSWORD:?set DBSYNC_PASSWORD in .env}
-      # First start only: the image restores this snapshot (schema 13.7), then DELETES the file and keeps its "done"
-      # marker inside the container. Empty it in .env once restored, or a recreated container tries again and fails.
+      # First start only: the image restores this snapshot (schema 13.6: IOG's 13.7 one needs a newer db-sync,
+      # NODE-BOX.md), then DELETES the file and keeps its "done" marker inside the container. Empty it in .env once
+      # restored, or a recreated container tries again and fails.
       RESTORE_SNAPSHOT: ${RESTORE_SNAPSHOT:-}
     volumes:
       - cardano-ipc:/node-ipc
