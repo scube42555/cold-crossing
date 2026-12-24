@@ -81,8 +81,11 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: cexplorer
-      POSTGRES_USER: midnight
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      # A role of its own, owner of cexplorer: restoring a snapshot first runs DROP OWNED BY CURRENT_USER, which
+      # Postgres refuses for `midnight`, the role it was set up with (it owns system objects). Made once by hand
+      # (NODE-BOX.md, mainnet step 2); the Midnight node keeps reading as `midnight`, a superuser.
+      POSTGRES_USER: dbsync
+      POSTGRES_PASSWORD: ${DBSYNC_PASSWORD:?set DBSYNC_PASSWORD in .env}
       # First start only: the image restores this snapshot (schema 13.7), then DELETES the file and keeps its "done"
       # marker inside the container. Empty it in .env once restored, or a recreated container tries again and fails.
       RESTORE_SNAPSHOT: ${RESTORE_SNAPSHOT:-}

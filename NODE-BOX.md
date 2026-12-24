@@ -314,10 +314,21 @@ docker compose logs -f cardano-node        # replaying eight years of chain: man
 ```
 mkdir -p snapshots && mv downloads/db-sync-snapshot-schema-13.7-block-14120216-x86_64.tgz snapshots/
 sed -i "s|^RESTORE_SNAPSHOT=.*|RESTORE_SNAPSHOT=/snapshots/db-sync-snapshot-schema-13.7-block-14120216-x86_64.tgz|" .env
-docker compose up -d postgres cardano-db-sync ogmios proof-server
+grep -q '^DBSYNC_PASSWORD=' .env || echo "DBSYNC_PASSWORD=$(openssl rand -hex 16)" >> .env
+docker compose up -d postgres
+# db-sync's own role, owner of cexplorer (the password from .env, never shown):
+P=$(grep '^DBSYNC_PASSWORD=' .env | cut -d= -f2-)
+echo "CREATE ROLE dbsync LOGIN CREATEDB PASSWORD :'pw';" | docker compose exec -T postgres psql -U midnight -d cexplorer -v pw="$P" -q
+echo "ALTER DATABASE cexplorer OWNER TO dbsync;" | docker compose exec -T postgres psql -U midnight -d cexplorer -q
+docker compose up -d cardano-db-sync ogmios proof-server
 docker compose logs -f cardano-db-sync     # the restore (hours), then it catches up from block 14,120,216
 sed -i "s|^RESTORE_SNAPSHOT=.*|RESTORE_SNAPSHOT=|" .env     # once it syncs: the image deleted the file
 ```
+The restore first runs `DROP OWNED BY CURRENT_USER`, which Postgres refuses for `midnight`, the role it was set up
+with (it owns system objects): on 2026-12-24 db-sync looped on "cannot drop objects owned by role midnight because they
+are required by the database system". Hence db-sync's own role `dbsync` (the compose file since then); `pg_restore
+--no-owner` makes it the owner of every table, and the Midnight node reads as `midnight`, a superuser. The image
+unpacks the snapshot into the container's `/tmp` (82 GB, in about two minutes on magenta2) before `pg_restore`.
 The restore drops and refills the database, and the restored database is several times the 82 GB download. Leaving
 `RESTORE_SNAPSHOT` set is harmless while the same container runs, but a recreated one would try again and fail.
 
