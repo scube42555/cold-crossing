@@ -347,7 +347,21 @@ docker run --rm -v midnight-mainnet_db-sync-data:/v alpine sh -c 'ls -la /v/cexp
 ```
 
 **3. Midnight node, then the indexer**, once db-sync is at the tip
-(`psql … -c "select max(block_no), max(time) from block;"` against the newest block on an explorer):
+(`psql … -c "select max(block_no), max(time) from block;"` against the newest block on an explorer).
+
+First its indexes on db-sync's tables, built ahead (`node-indexes.sh` and `node-indexes.sql` from `node-box/mainnet/`). The node creates
+them itself at startup, but without `CONCURRENTLY`: on 2026-12-25 its hash index on `tx_out(address)` (368 million
+rows) ran for three hours, slowed to about 900 rows/s at 42%, and held db-sync's `INSERT INTO tx_out` the whole time,
+so db-sync stood still. Built concurrently under the same names, db-sync keeps writing, and the node's `IF NOT EXISTS`
+finds them. A failed concurrent build leaves an invalid index that the node would then skip: the script stops at the
+first error and lists invalid ones (drop and rebuild any). The list is from the node binary (`grep -a 'CREATE INDEX'`);
+re-check it for a new node version.
+```
+nohup ./node-indexes.sh > node-indexes.log 2>&1 < /dev/null &     # node-indexes.sql through psql, then lists invalid indexes
+tail node-indexes.log
+docker compose exec -T postgres psql -U midnight -d cexplorer -c "select index_relid::regclass, phase, blocks_done, blocks_total, tuples_done, tuples_total from pg_stat_progress_create_index;"
+```
+Once the log ends with no invalid index:
 ```
 docker compose up -d midnight-node
 docker compose logs -f midnight-node       # importing from genesis; "Verification failed for block": db-sync not caught up

@@ -147,6 +147,10 @@ services:
       APP__INFRA__NODE__URL: ws://midnight-node:9944
       APP__INFRA__SPO_NODE__URL: ws://midnight-node:9944
       APP__INFRA__SPO_NODE__BLOCKFROST_ID: dummy-not-using-spo    # placeholder: no stake-pool data used
+      # Its garbage collection runs every 500 blocks while catching up, for up to gc_bound per block (default 200ms:
+      # 100 s), and indexing waits meanwhile. On magenta2's Preprod (2026-12-20) those pauses were most of the
+      # catch-up time; 20ms doubled its rate. Less collection while catching up; ledger-db.sqlite grows more meanwhile.
+      APP__APPLICATION__GC_BOUND: "20ms"
       APP__INFRA__SECRET: ${INDEXER_SECRET:?set INDEXER_SECRET in .env}
     ports:
       - "${BOX_IP:?set BOX_IP in .env}:8088:8088"
