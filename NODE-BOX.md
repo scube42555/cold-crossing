@@ -235,7 +235,7 @@ blocks in a day), so weeks to the tip. Two things take turns, neither of them th
   shorter gc.
 
 **Firewall.** Step 6's `DOCKER-USER` rule with this project's ports:
-`--dports 6301,8089,1338,9945` (and the mainnet set added when it exists).
+`--dports 6301,8089,1338,9945`. With the mainnet project beside it, one line carries both sets (mainnet, step 4).
 
 **Starting from tela's data instead of genesis** (saves the Midnight node's day and a half): once tela's Midnight
 node is at the tip (or as far as it got), copy its data volume into this project's before the Midnight node first
@@ -353,9 +353,10 @@ First its indexes on db-sync's tables, built ahead (`node-indexes.sh` and `node-
 them itself at startup, but without `CONCURRENTLY`: on 2026-12-25 its hash index on `tx_out(address)` (368 million
 rows) ran for three hours, slowed to about 900 rows/s at 42%, and held db-sync's `INSERT INTO tx_out` the whole time,
 so db-sync stood still. Built concurrently under the same names, db-sync keeps writing, and the node's `IF NOT EXISTS`
-finds them. A failed concurrent build leaves an invalid index that the node would then skip: the script stops at the
-first error and lists invalid ones (drop and rebuild any). The list is from the node binary (`grep -a 'CREATE INDEX'`);
-re-check it for a new node version.
+finds them. On magenta2 (2026-12-25) the four B-trees took 19 minutes together and the hash index 6 h 34 min, with
+db-sync at the tip throughout. A failed concurrent build leaves an invalid index that the node would then skip: the
+script stops at the first error and lists invalid ones (drop and rebuild any). The list is from the node binary
+(`grep -a 'CREATE INDEX'`); re-check it for a new node version.
 ```
 nohup ./node-indexes.sh > node-indexes.log 2>&1 < /dev/null &     # node-indexes.sql through psql, then lists invalid indexes
 tail node-indexes.log
@@ -368,7 +369,16 @@ docker compose logs -f midnight-node       # importing from genesis; "Verificati
 docker compose up -d indexer
 ```
 
-**4. Firewall:** add 9944, 8088, 6300 and 1337 to the DOCKER-USER rule beside Preprod's (step 6).
+**4. Firewall:** add 9944, 8088, 6300 and 1337 to the DOCKER-USER rule beside Preprod's (step 6): one line in
+`/etc/ufw/after.rules` for both projects, then `sudo ufw reload`:
+```
+-A DOCKER-USER -i enp89s0 -p tcp -m multiport --dports 9945,8089,6301,1338,9944,8088,6300,1337 ! -s 192.168.42.30 -j DROP
+```
+`sudo iptables -L DOCKER-USER -n -v --line-numbers` should then show one DROP line with all eight ports. ufw's own
+rules do not help here: magenta2's `ALLOW IN from 192.168.42.0/24` lets the whole LAN in, and Docker's ports skip
+them anyway. Done on magenta2 on 2026-12-26: from the hot machine the RPC, indexer, proof server and Ogmios answer;
+from another LAN machine `curl -m 5 http://192.168.42.252:6300/version` timed out. Midnight p2p (30333) stays open
+to all, as peers need.
 
 ## Hardware and system
 

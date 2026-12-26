@@ -1,6 +1,6 @@
 -- The Midnight node 2.1.300 creates these at startup without CONCURRENTLY, which locks db-sync out of the table for
--- the whole build (tx_out address hash index on mainnet: hours to days). Built ahead, same names and definitions, so
--- the node finds them (IF NOT EXISTS) and db-sync keeps writing. 2026-12-25.
+-- the whole build (tx_out address hash index on mainnet: 6.5 h concurrently on magenta2). Built ahead, same names and
+-- definitions, so the node finds them (IF NOT EXISTS) and db-sync keeps writing. 2026-12-25.
 \set ON_ERROR_STOP on
 \timing on
 SET maintenance_work_mem = '2GB';

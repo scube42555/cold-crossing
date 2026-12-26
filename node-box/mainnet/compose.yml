@@ -35,8 +35,9 @@ services:
   postgres:
     image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     restart: unless-stopped
-    # TLS: the Midnight node connects only over TLS. Sized for a 64 GB box shared with the Preprod project: Midnight's
-    # docs give 16 GB / 48 GB for a mainnet box of its own.
+    # TLS: the Midnight node connects only over TLS. Midnight's docs give 16 GB / 48 GB for a mainnet box of its own.
+    # shared_buffers 4GB, not 8GB: on magenta2 (47 GB) the full mainnet stack left 4 GB free with swap full while the
+    # Midnight node and indexer synced (2026-12-26).
     command:
       - postgres
       - -c
@@ -46,7 +47,7 @@ services:
       - -c
       - ssl_key_file=/certs/server.key
       - -c
-      - shared_buffers=8GB
+      - shared_buffers=4GB
       - -c
       - effective_cache_size=20GB
       - -c
